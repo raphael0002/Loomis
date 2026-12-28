@@ -9,9 +9,12 @@ use domain::{
 };
 use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+mod files;
 mod voice;
 
+pub use files::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,17 +490,56 @@ pub enum Call {
         #[serde(default)]
         quiet: bool,
     },
+    /// Puts the file at `path` on a task in the same way; its page shows it in `going`.
+    AddFile {
+        task: IssueId,
+        name: String,
+        path: String,
+    },
     /// Tries a file in `going` again.
     RetryFile {
-        id: MessageId,
+        id: Uuid,
     },
     /// Takes a file in `going` back. Replies with a `Draft` of what it replied to.
     CancelFile {
-        id: MessageId,
+        id: Uuid,
     },
-    /// Replies with a link to the file that works for a few minutes.
-    FileLink {
+    /// An ending that is not typed stays.
+    RenameFile {
         id: AttachmentId,
+        name: String,
+    },
+    /// Moves a file of a task to the trash, or brings it back.
+    TrashFile {
+        id: AttachmentId,
+        on: bool,
+    },
+    /// Replies with where on this phone a picture of the file lies: itself made smaller, or a page
+    /// of it, from 1.
+    ShowFile {
+        id: AttachmentId,
+        #[serde(default)]
+        page: Option<u32>,
+        small: bool,
+        /// The file itself will do on a server that makes no smaller pictures.
+        #[serde(default)]
+        itself: bool,
+    },
+    /// Replies with `FileWords`.
+    ReadFile {
+        id: AttachmentId,
+    },
+    /// Replies with `FileFacts`.
+    AboutFile {
+        id: AttachmentId,
+    },
+    /// Writes the file into `folder` and replies with where it lies. One for the app that opens its
+    /// kind `outside` is refused when that could run it.
+    SaveFile {
+        id: AttachmentId,
+        name: String,
+        folder: String,
+        outside: bool,
     },
     /// Replies with the id of the task with this key, or nothing while it may still arrive.
     FindTask {
@@ -1150,6 +1192,12 @@ pub struct TaskData {
     pub blocking: Vec<Task>,
     pub logged_minutes: u32,
     pub options: Options,
+    /// Oldest first. Whoever can comment can add one.
+    pub files: Vec<TaskFile>,
+    /// Its files in the trash, by name.
+    pub trashed: Vec<TaskFile>,
+    /// Those on their way onto it from this phone.
+    pub going: Vec<Going>,
     /// Oldest first.
     pub comments: Vec<Comment>,
     /// False until the server sent them.
@@ -1503,16 +1551,6 @@ pub struct Called {
     pub refused: Vec<NotRung>,
 }
 
-/// A file on its way into a chat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Going {
-    /// The id of its message to be.
-    pub id: MessageId,
-    pub name: String,
-    /// Why it was not sent, until it is tried again.
-    pub error: Option<String>,
-}
-
 /// How many people a message to all of them tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1728,13 +1766,6 @@ pub struct EmojiBook {
 pub struct EmojiGroup {
     pub name: String,
     pub emoji: Vec<Emoji>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct File {
-    pub id: AttachmentId,
-    pub name: String,
-    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

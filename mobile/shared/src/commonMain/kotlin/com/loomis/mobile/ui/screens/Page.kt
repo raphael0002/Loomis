@@ -49,6 +49,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
+import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Person
@@ -164,6 +165,9 @@ interface Go {
     /** Someone's shared screen on the whole phone, and from there back to the call. */
     fun watch(user: String)
     fun leaveWatch()
+
+    /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. */
+    fun files(files: List<File>, at: String, task: String? = null)
 
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)

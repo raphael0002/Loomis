@@ -77,7 +77,19 @@ class Picked(val name: String, val path: String)
 interface Phone {
     fun copy(text: String)
     fun photo(then: (Picked) -> Unit)
-    fun file(then: (Picked) -> Unit)
+
+    /** Files, or photos and videos, of which several can be chosen: [then] is called for each. */
+    fun files(then: (Picked) -> Unit)
+    fun media(then: (Picked) -> Unit)
+
+    /** A folder for the file with this [id], until it is with another app or in the downloads. */
+    fun outbox(id: String): String
+
+    /** Opens the file at [path] with another app; false when none can. */
+    fun open(path: String): Boolean
+
+    /** Moves the file at [path] into the phone's downloads. */
+    fun keep(path: String, then: (Boolean) -> Unit)
 
     /** One of the phone's own pictures. */
     fun picture(then: (Picked) -> Unit)

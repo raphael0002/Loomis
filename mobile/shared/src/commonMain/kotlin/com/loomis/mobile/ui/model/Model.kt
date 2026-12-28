@@ -330,6 +330,9 @@ data class TaskData(
     val milestone: PlanRef? = null,
     val release: PlanRef? = null,
     val blocking: List<Task> = emptyList(),
+    val files: List<File> = emptyList(),
+    val trashed: List<File> = emptyList(),
+    val going: List<Going> = emptyList(),
 )
 
 /** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
@@ -454,9 +457,9 @@ data class ChatData(
     val going: List<Going> = emptyList(),
 )
 
-/** A file on its way into a chat, or the [error] that keeps it. */
+/** A file on its way into a chat or onto a task: how far it is, or the [error] that keeps it. */
 @Serializable
-data class Going(val id: String, val name: String, val error: String? = null)
+data class Going(val id: String, val name: String, val percent: Int? = null, val error: String? = null)
 
 /** Everyone in a channel, or those who are here now. */
 @Serializable
@@ -599,7 +602,41 @@ data class EmojiBook(val tone: Tone, val often: List<String>, val groups: List<E
 data class EmojiGroup(val name: String, val emoji: List<Emoji>)
 
 @Serializable
-data class File(val id: String, val name: String, val size: Long)
+enum class FileKind {
+    @SerialName("picture") Picture,
+    @SerialName("pdf") Pdf,
+    @SerialName("text") Text,
+    @SerialName("word") Word,
+    @SerialName("excel") Excel,
+    @SerialName("power_point") PowerPoint,
+    @SerialName("video") Video,
+    @SerialName("sound") Sound,
+    @SerialName("other") Other,
+}
+
+/** A file of a chat, or of a task, where it is also known who put it there and whether this person may change it. */
+@Serializable
+data class File(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val kind: FileKind,
+    /** There are pictures of it. */
+    val pictured: Boolean,
+    /** Another app may be asked to open it. */
+    val opens: Boolean,
+    val by: Person? = null,
+    val createdMs: Long? = null,
+    val canChange: Boolean = false,
+)
+
+/** What stands in a text file; [cut] when there is more. */
+@Serializable
+data class FileWords(val text: String, val cut: Boolean)
+
+/** How many [pages] a PDF has, once they are counted. */
+@Serializable
+data class FileFacts(val pages: Int? = null)
 
 @Serializable
 data class EmojiCount(val emoji: String, val count: Int, val mine: Boolean)

@@ -3,18 +3,19 @@ use std::{cell::OnceCell, collections::HashMap};
 
 use client::{Hit, Model, Unread};
 use domain::{
-    Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, MilestoneKind,
-    ProjectId, REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
-    can_delete_comment, can_edit_comment, can_track_time, due_as, health, leaf_progress,
+    Action, AttachmentId, ChannelId, Day, DueGroup as Due, FileKind, Health, IssueId,
+    MembershipStatus, MilestoneKind, ProjectId, REACTIONS, StatusCategory, Target, UserId,
+    WorkflowStateId, can, can_change_file, can_create_project, can_delete_comment,
+    can_edit_comment, can_track_time, due_as, has_copies, health, leaf_progress, opens_outside,
     progress_percent, progress_step, shown_health,
 };
-use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
+use protocol::{AttachmentRow, IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
 use crate::{
     message::{
-        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, Label, Options, Person,
-        Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount, Screen,
-        SearchHits, State, Task, TaskData, TaskGroup, TasksData,
+        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Options,
+        Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount,
+        Screen, SearchHits, State, Task, TaskData, TaskFile, TaskGroup, TasksData,
     },
     rich::Texts,
 };
@@ -163,6 +164,30 @@ impl<'a> View<'a> {
             assignee,
         };
         !row.archived && can(&actor, action, &target)
+    }
+
+    /// Whether this person may rename `file`, move it to the trash or bring it back.
+    pub(crate) fn may_change(&self, file: &AttachmentRow) -> bool {
+        let project = self.model.project(file.project).filter(|row| !row.archived);
+        let (Some(row), Some(actor)) = (project, self.model.actor(Some(file.project))) else {
+            return false;
+        };
+        let task = file.issue.and_then(|id| self.model.issue(id));
+        let target = Target {
+            visibility: row.visibility,
+            assignee: task.and_then(|task| task.assignee),
+        };
+        can_change_file(&actor, file.issue.is_some(), file.uploader, &target)
+    }
+
+    fn task_files(&self, files: Vec<&AttachmentRow>) -> Vec<TaskFile> {
+        let one = |row: &AttachmentRow| TaskFile {
+            file: file(row.id, &row.name, row.size, &row.mime),
+            by: self.person(row.uploader),
+            created_ms: row.created_ms,
+            can_change: self.may_change(row),
+        };
+        files.into_iter().map(one).collect()
     }
 
     pub(crate) fn tracks(&self) -> bool {
@@ -416,6 +441,9 @@ impl<'a> View<'a> {
             blocking: self.known_all(self.model.blocking(id)),
             logged_minutes: issue.logged_minutes,
             options: self.options(issue.project),
+            files: self.task_files(self.model.attachments(id)),
+            trashed: self.task_files(self.model.trashed(issue.project, Some(id))),
+            going: Vec::new(),
             comments: self.comments(issue),
             comments_loaded: history.is_some(),
             news: history.is_some() && !self.model.unread_about(id).is_empty(),
@@ -525,6 +553,18 @@ fn label(row: &LabelRow) -> Label {
         id: row.id,
         name: row.name.clone(),
         color: row.color.clone(),
+    }
+}
+
+fn file(id: AttachmentId, name: &str, size: u64, mime: &str) -> File {
+    let kind = FileKind::of_type(mime);
+    File {
+        id,
+        name: name.to_owned(),
+        size,
+        kind,
+        pictured: kind == FileKind::Picture || has_copies(kind, mime),
+        opens: opens_outside(name, &[]),
     }
 }
 

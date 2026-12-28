@@ -471,10 +471,40 @@ sealed interface Call {
     @SerialName("CancelFile")
     data class CancelFile(val id: String) : Call
 
-    /** Replies with a link that works for a few minutes. */
+    /** Puts the file at [path] on a task in the same way. */
     @Serializable
-    @SerialName("FileLink")
-    data class FileLink(val id: String) : Call
+    @SerialName("AddFile")
+    data class AddFile(val task: String, val name: String, val path: String) : Call
+
+    /** An ending that is not typed stays. */
+    @Serializable
+    @SerialName("RenameFile")
+    data class RenameFile(val id: String, val name: String) : Call
+
+    /** Moves a file of a task to the trash, or brings it back. */
+    @Serializable
+    @SerialName("TrashFile")
+    data class TrashFile(val id: String, val on: Boolean) : Call
+
+    /** Replies with where on this phone a picture of the file lies, or of one [page] of it, from 1. The file [itself] will do on a server that makes no smaller pictures. */
+    @Serializable
+    @SerialName("ShowFile")
+    data class ShowFile(val id: String, val page: Int? = null, val small: Boolean, val itself: Boolean) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FileWords]. */
+    @Serializable
+    @SerialName("ReadFile")
+    data class ReadFile(val id: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FileFacts]. */
+    @Serializable
+    @SerialName("AboutFile")
+    data class AboutFile(val id: String) : Call
+
+    /** Writes the file into [folder] and replies with where it lies. Refused when another app that opens it [outside] could run it. */
+    @Serializable
+    @SerialName("SaveFile")
+    data class SaveFile(val id: String, val name: String, val folder: String, val outside: Boolean) : Call
 
     /** Replies with the id of the task with this key, or nothing while it may still arrive. */
     @Serializable

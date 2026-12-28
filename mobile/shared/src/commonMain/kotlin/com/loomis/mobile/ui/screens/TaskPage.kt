@@ -122,6 +122,7 @@ import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
+import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Square
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TextAction
@@ -188,6 +189,7 @@ internal fun TaskPage(id: String) {
     val write = remember { mutableStateOf(false) }
     var smile by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val files = remember { Sheets<FileOver>() }
     FocusOnce(write, about != null || smile, focus)
     LaunchedEffect(data?.news) {
         // What shows first can be from an earlier visit. It counts as read only once its comments are here again.
@@ -215,7 +217,7 @@ internal fun TaskPage(id: String) {
             Skeleton()
             return@Column
         }
-        Details(data, list, Modifier.weight(1f)) { if (data.canComment) about = it }
+        Details(data, list, Modifier.weight(1f), files) { if (data.canComment) about = it }
         if (!data.canComment) return@Column Spacer(Modifier.navigationBarsPadding())
         val changing = data.comments.find { it.id == writing.edits }
         val stop = { if (changing != null && words.text.trim().toString() != changing.body.trim()) stopping = true else writing.resume() }
@@ -253,6 +255,7 @@ internal fun TaskPage(id: String) {
             write.value = true
         }) { about = null }
     }
+    if (data != null) FileSheets(files, data)
     if (stopping) Confirm("Discard your change?", "The comment stays as it was, and what you wrote is lost.", "Discard", writing::resume, { stopping = false }, no = "Keep writing")
 }
 
@@ -328,7 +331,7 @@ private fun Modifier.topline(): Modifier {
 }
 
 @Composable
-private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, onComment: (Comment) -> Unit) {
+private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, sheets: Sheets<FileOver>, onComment: (Comment) -> Unit) {
     val task = data.task
     val go = LocalGo.current
     val actions = LocalActions.current
@@ -374,6 +377,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, onC
             items(data.subtasks, key = { "step ${it.id}" }) { StepRow(it, moves()) }
             if (task.canEdit && !data.archived) item("add") { AddStep(task) }
         }
+        files(data, sheets)
         item("comments") { Heading("Comments", Modifier.padding(top = 24.dp, bottom = 8.dp)) }
         if (data.olderComments) {
             item("older") { TextAction("Show older", { actions.send(Call.LoadOlderComments(task.id)) }, Modifier.offset(x = (-12).dp)) }

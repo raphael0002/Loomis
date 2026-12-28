@@ -16,15 +16,16 @@ use crate::{
 };
 
 mod chat;
+mod files;
 mod people;
 mod plans;
 mod tasks;
 mod time;
 
 pub(crate) use chat::{
-    belong, create_channel, draft, file_message, may_upload, open_direct, read_chat, save_draft,
-    task_from_message,
+    belong, create_channel, draft, open_direct, read_chat, save_draft, task_from_message,
 };
+pub(crate) use files::{file_message, may_upload};
 pub(crate) use tasks::{make_label, ties};
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
@@ -145,6 +146,9 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::LetIn { .. }) => people::ops(&model, &view, call)?,
         call @ (Call::EditComment { .. } | Call::DeleteComment { .. } | Call::WaitFor { .. }) => {
             tasks::ops(&model, &view, call)?
+        }
+        call @ (Call::RenameFile { .. } | Call::TrashFile { .. }) => {
+            files::ops(&model, &view, call)?
         }
         call @ (Call::MakePlan { .. }
         | Call::EditPlan { .. }

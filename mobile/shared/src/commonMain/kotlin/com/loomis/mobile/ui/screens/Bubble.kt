@@ -2,6 +2,7 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -44,9 +46,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -70,6 +72,7 @@ import com.loomis.mobile.ui.model.Block
 import com.loomis.mobile.ui.model.CallLine
 import com.loomis.mobile.ui.model.CallWent
 import com.loomis.mobile.ui.model.File
+import com.loomis.mobile.ui.model.FileKind
 import com.loomis.mobile.ui.model.Message
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Quote
@@ -81,7 +84,6 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Clear
 import com.loomis.mobile.ui.parts.EmojiPill
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
@@ -105,7 +107,6 @@ import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
-import kotlinx.serialization.builtins.serializer
 
 private val TheirShape = RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp)
 private val OwnShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
@@ -206,7 +207,7 @@ private fun Said(message: Message, talk: Talk) {
         }
     }
     message.task?.let { TaskTile(it) { go.task(it.id) } }
-    message.files.forEach { FileTile(it) }
+    message.files.forEach { FileTile(it, message.files) }
     if (message.decided) Mark(Icons.Check, "Decision", colors.ok.text)
     if (message.pinned) Mark(Icons.Pin, "Pinned", colors.quiet)
     if (message.reactions.isNotEmpty()) Reactions(message, talk)
@@ -442,7 +443,7 @@ private fun Passed(quote: Quote, ink: Color, own: Boolean, talk: Talk, touch: To
                 Text(quote.author + at, color = second, style = type(13f, Strong))
             }
             if (quote.body.isNotEmpty()) Words(quote.body, ink, own, touch, talk::follow, "shared ")
-            quote.files.forEach { FileTile(it) }
+            quote.files.forEach { FileTile(it, quote.files) }
         }
         if (quote.place != null) {
             Row(
@@ -582,21 +583,26 @@ private fun TaskTile(task: Task, onOpen: () -> Unit) {
     }
 }
 
+/** A picture shows itself, any other file its name. */
 @Composable
-private fun FileTile(file: File) {
+private fun FileTile(file: File, beside: List<File>) {
     val colors = LoomisTheme.colors
-    val actions = LocalActions.current
-    val browser = LocalUriHandler.current
+    val go = LocalGo.current
+    val open = { go.files(beside, file.id) }
+    if (file.kind == FileKind.Picture && file.pictured) {
+        Box(Modifier.press(open, Corners.Control, label = "Open").semantics { contentDescription = "Picture ${file.name}" }.clip(Corners.Control).background(colors.soft).border(1.5.dp, colors.line, Corners.Control).size(232.dp, 174.dp), Alignment.Center) {
+            val shot = shot(file, small = true)
+            if (shot.picture != null) Image(shot.picture, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            else if (shot.error != null) Quiet(file.name, Modifier.padding(14.dp), 13.5f)
+        }
+        return
+    }
     Row(
-        Modifier.press(
-            { actions.send(Call.FileLink(file.id)) { reply -> reply.read(String.serializer())?.let(browser::openUri) } },
-            Corners.Control,
-            label = "Open",
-        ).background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).heightIn(min = 56.dp).padding(start = 9.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+        Modifier.press(open, Corners.Control, label = "Open").background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).heightIn(min = 56.dp).padding(start = 9.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
         Arrangement.spacedBy(11.dp),
         Alignment.CenterVertically,
     ) {
-        Letters(file.name.substringAfterLast('.', "file").uppercase().take(4), colors.info.fill, colors.info.text, size = 38.dp, shape = Corners.Small, scale = 0.29f)
+        FileMark(file, 38.dp)
         Column(Modifier.weight(1f, fill = false)) {
             Text(file.name, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Quiet(fileSize(file.size), size = 12.5f)
