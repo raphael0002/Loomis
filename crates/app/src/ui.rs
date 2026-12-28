@@ -3,6 +3,7 @@
 //! handler, focus.
 mod avatar;
 pub(crate) mod level;
+pub(crate) mod pictures;
 pub(crate) mod tokens;
 
 pub(crate) use avatar::{Face, avatar, avatar_on, avatar_plain, sign};

@@ -2,9 +2,9 @@
 use domain::{
     Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
     Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
-    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PlanItem,
-    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId,
-    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
+    RoleId, RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
     WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
@@ -248,6 +248,9 @@ pub struct MemberRow {
     /// The hours they agreed to work a week, in minutes.
     #[serde(default = "usual_week")]
     pub week_minutes: u16,
+    /// Their picture; without one they are shown by their initials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
 }
 
 /// The agreed week of someone nobody set another for: 40 hours.
@@ -742,6 +745,11 @@ pub struct WorkspaceRow {
     pub idle_days: Option<u16>,
     /// The sign-in methods that open it; never empty.
     pub providers: Vec<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
+    /// The number of its look, which is shown when it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
 /// An IANA name such as `Asia/Karachi`.

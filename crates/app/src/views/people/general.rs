@@ -11,6 +11,7 @@ use super::{
     super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
         menu::{self, Side, Text},
+        portraits,
     },
     Open, WALK, calendar, email, kit, with_menu,
 };
@@ -161,8 +162,12 @@ fn workspace(
         let runs = actor.is_some_and(|actor| can_run_workspace(&actor));
         (model.time_zone().to_owned(), currency, runs)
     };
+    let line = "A shape, or a picture of your own";
+    let picture = this.open_space().map(|space| {
+        kit::setting("Picture", line, true, page).child(portraits::theirs(&space, runs, page, cx))
+    });
     let line = "Shown in the sidebar and on invitations";
-    let name = kit::setting("Workspace name", line, true, page);
+    let name = kit::setting("Workspace name", line, false, page);
     let field = this.people.as_ref().and_then(|people| people.name.as_ref());
     let name = match field.filter(|_| runs) {
         Some(field) => name.child(field.show(page)),
@@ -197,6 +202,7 @@ fn workspace(
         row.child(kit::select(id, "Currency", code, page, change, cx))
     });
     kit::card(page)
+        .children(picture)
         .child(name)
         .child(zone_row)
         .children(currency)

@@ -39,6 +39,7 @@ use crate::{
     mail::escape,
     notices,
     pages::{self, page},
+    pictures,
     push::{self, Firebase},
     status,
     sync::{Connection, Hub},
@@ -250,6 +251,19 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             get(crate::people::person),
         )
         .route("/workspaces", post(crate::settings::create_workspace))
+        .route(
+            "/me/picture",
+            put(pictures::set_mine).delete(pictures::remove_mine),
+        )
+        .route("/pictures/{id}", get(pictures::picture))
+        .route(
+            "/workspaces/{workspace}/picture",
+            put(pictures::set_workspace),
+        )
+        .route(
+            "/workspaces/{workspace}/look/{look}",
+            put(pictures::set_look),
+        )
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(

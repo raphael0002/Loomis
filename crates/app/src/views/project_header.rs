@@ -183,7 +183,13 @@ pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, ui::Face> {
         .enumerate()
         .map(|(slot, user)| {
             let presence = model.presence(user);
-            (user, ui::Face { slot, presence })
+            let picture = model.member(user).and_then(|member| member.picture);
+            let face = ui::Face {
+                slot,
+                presence,
+                picture,
+            };
+            (user, face)
         })
         .collect()
 }

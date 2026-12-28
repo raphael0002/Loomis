@@ -1,5 +1,9 @@
 //! A workspace's own settings: its name and who it lets in, for how long; and who may make one.
+mod look;
+
 use crate::{DomainError, WorkspaceRole, member::one_line};
+
+pub use look::{Look, WORKSPACE_COLOURS, WORKSPACE_LOOKS, usual_look, workspace_look};
 
 pub const WORKSPACE_NAME_MAX: usize = 100;
 /// The most workspaces one person owns.

@@ -1,12 +1,17 @@
 //! The workspaces this person is in: the list, going to another one, making one and renaming the
 //! open one. The server says which there are; until it answers, only the open one is known.
+use std::sync::Arc;
+
 use client::{AuthError, Connection, Prefs};
-use domain::{WorkspaceId, can_create_workspace, can_run_workspace, week_start, workspace_name};
+use domain::{
+    PictureId, WorkspaceId, can_create_workspace, can_run_workspace, usual_look, week_start,
+    workspace_name,
+};
 use gpui_kit::{
-    AnyView, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Rgba, Role, SharedString,
-    Subscription, Window, actions,
+    AnyView, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, RenderImage,
+    Role, SharedString, Subscription, Window, actions,
     component::input::{Input, InputEvent, InputState},
-    div,
+    div, img,
     prelude::*,
 };
 use protocol::{MyWorkspace, Op};
@@ -15,15 +20,18 @@ use super::{
     CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent,
     chat::Tab,
     confirm::{self, Question},
+    crop::{self, Crop, Cut, For, Opened},
+    people::kit,
     planning::today,
+    shapes::LookPick,
 };
 use crate::{
     icons::Icon,
     links::{To, Waiting},
     scale::px,
-    theme::{self, Mode},
+    theme,
     ui::{
-        self,
+        self, pictures,
         tokens::{self, PageColors},
     },
 };
@@ -33,34 +41,27 @@ actions!(loomis, [SubmitWorkspace]);
 /// The dialog's key context; `Input` keeps the single-key shortcuts quiet, as in New project.
 pub(super) const CONTEXT: &str = "NewWorkspace Input";
 
-/// The design's icons for the title bar and the sidebar (`TitleBar.dc.html:131`,
-/// `Sidebar.dc.html:167`), taken in the order the workspaces were made.
-const ICONS: [(Icon, Icon); 4] = [
-    (Icon::WorkspaceMark, Icon::Hammer),
-    (Icon::Link, Icon::Link),
-    (Icon::Globe, Icon::Globe),
-    (Icon::Home, Icon::Home),
-];
-
 /// One workspace as the switchers list it.
 pub(super) struct Space {
     pub(super) id: WorkspaceId,
     pub(super) name: SharedString,
     pub(super) current: bool,
-    at: usize,
+    picture: Option<PictureId>,
+    look: Option<u8>,
 }
 
 impl Space {
-    pub(super) const fn bar_icon(&self) -> Icon {
-        ICONS[self.at % ICONS.len()].0
+    pub(super) fn worn(&self) -> u8 {
+        self.look.unwrap_or_else(|| usual_look(self.id))
     }
 
-    pub(super) const fn side_icon(&self) -> Icon {
-        ICONS[self.at % ICONS.len()].1
-    }
-
-    pub(super) fn colours(&self, mode: Mode) -> (Rgba, Rgba) {
-        tokens::workspace_mark(self.at, mode)
+    /// Its picture, or the look it wears without one; `size` px wide with corners of `round` px.
+    pub(super) fn mark(&self, size: f32, round: f32) -> Div {
+        pictures::look(self.worn(), size, round).children(pictures::picture(
+            self.picture,
+            size,
+            round,
+        ))
     }
 }
 
@@ -68,21 +69,32 @@ impl Workspace {
     /// This person's workspaces, the oldest first; the open one is always among them.
     pub(super) fn spaces(&self) -> Vec<Space> {
         let open = self.engine.workspace();
-        let mut ids: Vec<_> = (self.workspaces.iter())
+        let known = |space: &MyWorkspace| Space {
+            id: space.id,
+            name: space.name.clone().into(),
+            current: false,
+            picture: space.picture,
+            look: space.look,
+        };
+        let row = {
+            let model = self.engine.model();
+            model.workspace().map(|row| (row.picture, row.look))
+        };
+        let (picture, look) = row.unwrap_or_default();
+        let mut spaces: Vec<_> = (self.workspaces.iter())
             .filter(|space| space.id != open)
-            .map(|space| (space.id, SharedString::from(space.name.clone())))
-            .chain([(open, self.title.clone())])
+            .map(known)
             .collect();
+        spaces.push(Space {
+            id: open,
+            name: self.title.clone(),
+            current: true,
+            picture,
+            look,
+        });
         // The ids carry the time they were made.
-        ids.sort_by_key(|(id, _)| id.as_uuid());
-        (ids.into_iter().enumerate())
-            .map(|(at, (id, name))| Space {
-                id,
-                name,
-                current: id == open,
-                at,
-            })
-            .collect()
+        spaces.sort_by_key(|space| space.id.as_uuid());
+        spaces
     }
 
     /// The open workspace, as the switchers list it.
@@ -111,6 +123,7 @@ impl Workspace {
     pub(crate) fn know_workspaces(&mut self, list: Vec<MyWorkspace>, cx: &mut Context<Self>) {
         if self.workspaces != list {
             self.workspaces = list;
+            self.fetch_pictures(cx);
             cx.notify();
         }
     }
@@ -265,8 +278,8 @@ impl Workspace {
         }
         self.close_menus(window, cx);
         let dialog = cx.new(|cx| NewWorkspace::new(window, cx));
-        cx.subscribe_in(&dialog, window, |this, dialog, Named(name), window, cx| {
-            this.make_workspace(dialog, name.clone(), window, cx);
+        cx.subscribe_in(&dialog, window, |this, dialog, new: &New, window, cx| {
+            this.make_workspace(dialog, new.clone(), window, cx);
         })
         .detach();
         self.dialog = Some(dialog.into());
@@ -277,13 +290,18 @@ impl Workspace {
     fn make_workspace(
         &self,
         dialog: &Entity<NewWorkspace>,
-        name: String,
+        new: New,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let making = self
-            .engine
-            .ask(async move |auth, token, _| auth.create_workspace(&token, &name).await);
+        let making = self.engine.ask(async move |auth, token, _| {
+            let made = (auth.create_workspace(&token, &new.name, Some(new.look))).await?;
+            if let Some(picture) = new.picture {
+                // It is there and wears its shape: the picture can be chosen again in Settings.
+                let _ = auth.set_workspace_picture(&token, made.id, picture).await;
+            }
+            Ok(made)
+        });
         let dialog = dialog.clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(made) = making.await else {
@@ -412,10 +430,20 @@ impl NameField {
     }
 }
 
-/// The name of the workspace to make.
-struct Named(String);
+/// The workspace to make.
+#[derive(Clone)]
+struct New {
+    name: String,
+    look: u8,
+    picture: Option<Vec<u8>>,
+}
 
 struct NewWorkspace {
+    look: LookPick,
+    /// A picture in place of the shape, as it is sent and as it is shown.
+    picture: Option<(Vec<u8>, Arc<RenderImage>)>,
+    /// The picture that is being cut, in front of the form.
+    crop: Option<Entity<Crop>>,
     name: Entity<InputState>,
     create: FocusHandle,
     cancel: FocusHandle,
@@ -425,7 +453,7 @@ struct NewWorkspace {
     _typed: Subscription,
 }
 
-impl EventEmitter<Named> for NewWorkspace {}
+impl EventEmitter<New> for NewWorkspace {}
 
 impl NewWorkspace {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -441,6 +469,9 @@ impl NewWorkspace {
         });
         name.update(cx, |name, cx| name.focus(window, cx));
         Self {
+            look: LookPick::random(cx),
+            picture: None,
+            crop: None,
             name,
             create: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
@@ -459,17 +490,105 @@ impl NewWorkspace {
             Ok(name) => {
                 self.busy = true;
                 self.error = None;
-                cx.emit(Named(name.to_owned()));
+                cx.emit(New {
+                    name: name.to_owned(),
+                    look: self.look.look,
+                    picture: self.picture.as_ref().map(|(file, _)| file.clone()),
+                });
             }
             Err(_) => self.error = Some("Give it a name of 1 to 100 characters.".into()),
         }
         cx.notify();
     }
 
-    /// Tab stays inside the dialog: name, Cancel, Create, then round again.
+    fn choose_picture(window: &mut Window, cx: &mut Context<Self>) {
+        let picked = crop::pick(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(opened) = picked.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                match opened {
+                    Ok(opened) => this.open_crop(opened, window, cx),
+                    Err(why) => this.error = Some(why.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_crop(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let crop = cx.new(|cx| Crop::new(For::Workspace, opened, window, cx));
+        cx.subscribe_in(&crop, window, |this, _, Cut(file): &Cut, window, cx| {
+            let shown = image::load_from_memory(file).ok();
+            this.picture = shown.map(|shown| (file.clone(), pictures::drawn(shown.into_rgba8())));
+            this.close_crop(window, cx);
+        })
+        .detach();
+        self.crop = Some(crop);
+    }
+
+    fn close_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.crop = None;
+        self.name.update(cx, |name, cx| name.focus(window, cx));
+        cx.notify();
+    }
+
+    /// What the workspace will wear, and what else it could.
+    fn appearance(&self, page: &PageColors, cx: &mut Context<Self>) -> Div {
+        let shown = match &self.picture {
+            Some((_, picture)) => div().size(px(56.)).flex_none().child(
+                img(ImageSource::Render(Arc::clone(picture)))
+                    .size_full()
+                    .rounded(px(16.)),
+            ),
+            None => pictures::look(self.look.look, 56., 16.),
+        };
+        let shuffle = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.picture = None;
+            this.look.shuffle();
+            cx.notify();
+        };
+        let label = if self.picture.is_some() {
+            "Change picture"
+        } else {
+            "Upload picture"
+        };
+        let choose = |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            Self::choose_picture(window, cx);
+        };
+        let upload = kit::button("new-workspace-picture", label, page, choose, cx);
+        let shuffle = kit::button("new-workspace-shuffle", "Shuffle shape", page, shuffle, cx);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().mr(px(6.)).child(shown))
+            .child(
+                shuffle
+                    .child(ui::icon(Icon::Reset, 14., page.tx3))
+                    .child("Shuffle"),
+            )
+            .child(
+                upload
+                    .child(ui::icon(Icon::Upload, 14., page.tx3))
+                    .child(label),
+            );
+        let pick = self.look.draw(page, |this: &mut Self| &mut this.look, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(row)
+            .when(self.picture.is_none(), |all| all.child(pick))
+    }
+
+    /// Tab stays inside the dialog, and goes round in it.
     fn cycle(&self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
         let stops = [
             self.name.focus_handle(cx),
+            self.look.shapes.clone(),
+            self.look.colours.clone(),
             self.cancel.clone(),
             self.create.clone(),
         ];
@@ -480,7 +599,17 @@ impl NewWorkspace {
 
 impl Render for NewWorkspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(crop) = &self.crop {
+            let back = cx.listener(|this, _: &Dismiss, window, cx| this.close_crop(window, cx));
+            return div()
+                .absolute()
+                .inset_0()
+                .on_action(back)
+                .child(crop.clone())
+                .into_any_element();
+        }
         let p = theme::palette(cx);
+        let page = tokens::page(p.mode);
         let line = "Its own projects, people and settings. You will be its owner, and can invite \
                     others from Settings.";
         let label = if self.busy {
@@ -495,7 +624,7 @@ impl Render for NewWorkspace {
                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
         );
         ui::scrim(
-            ui::dialog("new-workspace", "Create a workspace", 420., &p)
+            ui::dialog("new-workspace", "Create a workspace", 440., &p)
                 .key_context(CONTEXT)
                 .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.cycle(1, window, cx)))
                 .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
@@ -515,7 +644,7 @@ impl Render for NewWorkspace {
                         .aria_label(line)
                         .mt(px(-8.))
                         .text_size(px(13.))
-                        .text_color(tokens::page(p.mode).mu)
+                        .text_color(page.mu)
                         .child(line),
                 )
                 .child(ui::field(
@@ -523,10 +652,12 @@ impl Render for NewWorkspace {
                     Input::new(&self.name).aria_label("Workspace name"),
                     &p,
                 ))
+                .child(self.appearance(&page, cx))
                 .when_some(self.error.clone(), |dialog, error| {
                     dialog.child(ui::field_error("workspace-error", error, &p))
                 })
                 .child(footer),
         )
+        .into_any_element()
     }
 }

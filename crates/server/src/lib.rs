@@ -22,6 +22,7 @@ mod mutate;
 mod notices;
 mod pages;
 mod people;
+mod pictures;
 mod presence;
 mod push;
 mod recurring;

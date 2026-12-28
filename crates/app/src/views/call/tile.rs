@@ -22,7 +22,7 @@ use crate::{
     scale::px,
     theme::{self, Palette},
     ui::{
-        self,
+        self, pictures,
         tokens::{self, FOCUS_RING, PageColors},
     },
 };
@@ -587,7 +587,10 @@ fn about_ring(
 }
 
 fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -> Div {
+    let picture = pictures::picture(seat.who.slot.and_then(|f| f.picture), size, size / 2.);
+    let initials = picture.is_none().then(|| theme::initials(&seat.who.name));
     div()
+        .relative()
         .flex_none()
         .size(px(size))
         .rounded_full()
@@ -599,7 +602,8 @@ fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -
         .items_center()
         .justify_center()
         .when(seat.state.is_some(), |face| face.opacity(0.5))
-        .child(theme::initials(&seat.who.name))
+        .children(initials)
+        .children(picture)
 }
 
 /// Around the ring of someone who speaks: louder is wider, the ring itself stands still.

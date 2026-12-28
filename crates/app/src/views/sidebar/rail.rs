@@ -467,11 +467,10 @@ fn workspaces(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) ->
     let t = tokens::sidebar(p.mode);
     let radios: Vec<_> = (this.spaces().into_iter())
         .map(|space| {
-            let ink = super::workspace_ink(&space, &t);
             let radio = super::workspace_radio(&space, "rail-workspace", &t, this, cx)
                 .w(px(32.))
                 .rounded(px(7.))
-                .child(ui::icon(space.side_icon(), 16., ink));
+                .child(space.mark(18., 5.));
             tip(radio, space.name)
         })
         .collect();

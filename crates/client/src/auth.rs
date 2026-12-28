@@ -4,7 +4,7 @@
 use std::{collections::HashMap, io, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{AttachmentId, ImportFormat, ProjectId, UserId, WorkspaceId};
+use domain::{AttachmentId, ImportFormat, PictureId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
@@ -518,16 +518,80 @@ impl Auth {
         check(self.http.get(url).bearer_auth(access_token).send().await?)
     }
 
+    /// Makes `bytes`, a PNG, JPEG or WebP picture, this person's own.
+    pub async fn set_my_picture(
+        &self,
+        access_token: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        let url = self.url("me/picture")?;
+        self.put_picture(url, access_token, bytes).await
+    }
+
+    pub async fn remove_my_picture(&self, access_token: &str) -> Result<(), AuthError> {
+        let request = self.http.delete(self.url("me/picture")?);
+        check(request.bearer_auth(access_token).send().await?)?;
+        Ok(())
+    }
+
+    pub async fn set_workspace_picture(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        bytes: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/picture"))?;
+        self.put_picture(url, access_token, bytes).await
+    }
+
+    /// Gives the workspace the look numbered `look` in place of its picture.
+    pub async fn set_workspace_look(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        look: u8,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/look/{look}"))?;
+        check(self.http.put(url).bearer_auth(access_token).send().await?)?;
+        Ok(())
+    }
+
+    async fn put_picture(
+        &self,
+        url: Url,
+        access_token: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        let request = self.http.put(url).bearer_auth(access_token);
+        check(request.timeout(UPLOAD_TIMEOUT).body(bytes).send().await?)?;
+        Ok(())
+    }
+
+    /// The picture numbered `id`, a WebP.
+    pub(crate) async fn picture(
+        &self,
+        access_token: &str,
+        id: PictureId,
+    ) -> Result<Vec<u8>, AuthError> {
+        let request = self.http.get(self.url(&format!("pictures/{id}"))?);
+        let response = check(request.bearer_auth(access_token).send().await?)?;
+        Ok(response.bytes().await?.into())
+    }
+
     /// Makes a workspace called `name`, owned by the caller. The server answers 403 when
     /// `domain::can_create_workspace` says no.
     pub async fn create_workspace(
         &self,
         access_token: &str,
         name: &str,
+        look: Option<u8>,
     ) -> Result<MyWorkspace, AuthError> {
         let url = self.url("workspaces")?;
         let request = self.http.post(url).bearer_auth(access_token);
-        let new = NewWorkspace { name: name.into() };
+        let new = NewWorkspace {
+            name: name.into(),
+            look,
+        };
         Ok(check(request.json(&new).send().await?)?.json().await?)
     }
 

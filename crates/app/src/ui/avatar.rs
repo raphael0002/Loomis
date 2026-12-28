@@ -1,9 +1,9 @@
 //! The one avatar: a person's initials in their colours, and the sign of their status on it. Each
 //! status has its own shape, so that none needs its colour to be told from the others.
-use domain::Presence;
+use domain::{PictureId, Presence};
 use gpui_kit::{Div, FontWeight, Rgba, Svg, div, prelude::*};
 
-use super::{icon, tokens};
+use super::{icon, pictures, tokens};
 use crate::{
     icons::Icon,
     scale::px,
@@ -19,6 +19,7 @@ pub(crate) struct Face {
     /// Which of the avatar colours: by the order people joined (UX-06 D10).
     pub(crate) slot: usize,
     pub(crate) presence: Presence,
+    pub(crate) picture: Option<PictureId>,
 }
 
 /// `name`'s avatar with the sign of their status, on a card. Someone without a `face` is no
@@ -55,6 +56,8 @@ pub(crate) fn avatar_plain(name: &str, face: Option<Face>, size: f32, p: &Palett
     let (fill, ink) = face.map_or((p.avatar, p.avatar_text), |face| {
         tokens::avatar(face.slot, p.mode)
     });
+    let picture = pictures::picture(face.and_then(|face| face.picture), size, size / 2.);
+    let initials = picture.is_none().then(|| theme::initials(name));
     div()
         .relative()
         .size(px(size))
@@ -67,7 +70,8 @@ pub(crate) fn avatar_plain(name: &str, face: Option<Face>, size: f32, p: &Palett
         .flex()
         .items_center()
         .justify_center()
-        .child(theme::initials(name))
+        .children(initials)
+        .children(picture)
 }
 
 /// How large the sign is on an avatar `size` px wide.

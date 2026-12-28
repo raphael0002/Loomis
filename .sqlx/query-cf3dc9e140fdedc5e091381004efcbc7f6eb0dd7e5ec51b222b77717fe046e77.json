@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workspaces w SET picture_id = $1, look = COALESCE($2, w.look)\n           FROM workspaces old WHERE w.id = $3 AND old.id = w.id\n           RETURNING old.picture_id AS \"old?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "old?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "picture_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "cf3dc9e140fdedc5e091381004efcbc7f6eb0dd7e5ec51b222b77717fe046e77"
+}

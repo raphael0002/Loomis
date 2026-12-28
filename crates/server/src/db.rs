@@ -5,10 +5,10 @@ use std::time::Duration;
 use domain::{
     Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
     InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PlanItem,
-    Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
-    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceId, WorkspaceRole,
+    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId,
+    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
@@ -384,7 +384,7 @@ pub(crate) async fn member_rows(
 ) -> Result<Vec<MemberRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
-               m.title, m.starts_minute, m.ends_minute, m.week_minutes,
+               m.title, m.starts_minute, m.ends_minute, m.week_minutes, u.picture_id,
                r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id
@@ -414,6 +414,7 @@ pub(crate) async fn member_rows(
                 starts: member.starts_minute.map(minutes).transpose()?,
                 ends: member.ends_minute.map(minutes).transpose()?,
                 week_minutes: minutes(member.week_minutes)?,
+                picture: member.picture_id.map(PictureId::from_uuid),
             })
         })
         .collect()
@@ -478,9 +479,14 @@ pub(crate) async fn acting(
     Ok(member.filter(|_| opens))
 }
 
+/// The number of a workspace's look, as stored.
+pub(crate) fn look(stored: i16) -> Result<u8, DbError> {
+    u8::try_from(stored).map_err(|_| DbError::Stored("look"))
+}
+
 /// The workspace as it streams; row-level security leaves only the transaction's.
 pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
-    let found = sqlx::query!("SELECT name, idle_days, providers FROM workspaces")
+    let found = sqlx::query!("SELECT name, idle_days, providers, picture_id, look FROM workspaces")
         .fetch_one(&mut **tx)
         .await?;
     Ok(WorkspaceRow {
@@ -493,6 +499,8 @@ pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> 
         providers: (found.providers.iter())
             .map(|stored| provider(stored))
             .collect::<Result<_, _>>()?,
+        picture: found.picture_id.map(PictureId::from_uuid),
+        look: found.look.map(look).transpose()?,
     })
 }
 

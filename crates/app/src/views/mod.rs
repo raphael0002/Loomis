@@ -8,6 +8,7 @@ mod chat;
 mod commands;
 mod confirm;
 mod conversation;
+mod crop;
 mod docs;
 mod emoji;
 mod files;
@@ -32,10 +33,12 @@ use picker::{field, month};
 mod pins;
 mod planning;
 pub(crate) use planning::moment;
+mod portraits;
 mod project_header;
 mod project_menu;
 mod reports;
 mod scroll;
+mod shapes;
 mod sidebar;
 mod sprints;
 mod status;
@@ -76,7 +79,7 @@ use protocol::{
     InvitationState, IssuePatch, LinkState, MyWorkspace, Op, PlanDates, RejectCode, Set,
 };
 
-use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::tokens};
+use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::pictures, ui::tokens};
 use list::IssueList;
 use new_project::{NewProject, Submitted};
 
@@ -265,6 +268,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
             workspaces::SubmitWorkspace,
             Some("NewWorkspace"),
         ),
+        keys::bind("ctrl-enter", crop::SaveCrop, Some("Crop")),
+        keys::bind("ctrl-enter", shapes::SaveShape, Some("Shapes")),
         KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
@@ -796,6 +801,7 @@ impl Workspace {
         self.put_back(&refused, window, cx);
         self.follow_wanted(window, cx);
         self.follow_name(window, cx);
+        self.fetch_pictures(cx);
         self.run_hook_jobs(cx);
         self.announce_arrivals(window, cx);
         self.leave_archived(window, cx);
@@ -808,6 +814,8 @@ impl Workspace {
         }
         if connection == Connection::Online && self.connection != Connection::Online {
             self.retry_missing_art();
+            pictures::want_again();
+            self.fetch_pictures(cx);
             self.load_workspaces(window, cx);
         }
         self.connection = connection;
@@ -2219,6 +2227,7 @@ impl Render for Workspace {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
+            .child(crate::glide::wheel())
             .children(title_bar)
             .children(whole.flatten())
             .children((!full).then(|| self.beside(sidebar, window, cx)))
@@ -2227,7 +2236,6 @@ impl Render for Workspace {
             .children(mentions)
             .children(self.dialog_layer())
             .children(chat::popups(self, window, cx).into_iter().flatten())
-            .child(crate::glide::wheel())
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(milestones::layer(self, window, cx))

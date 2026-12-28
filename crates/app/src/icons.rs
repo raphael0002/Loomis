@@ -128,7 +128,6 @@ icons! {
     Cloud => stroke "1.8", "M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z";
     Invite => stroke "1.8", "M10 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM3 21c1-4 4-6 7-6s4.5 1 5.5 2M19 14v6M16 17h6";
     LogOut => stroke "1.8", "M15 4h4v16h-4M10 8l-4 4l4 4M6 12h10";
-    WorkspaceMark => stroke "2.6", "M7 7v10M12 7v6M17 7v8";
     Minimize => raw "0 0 10 10", r##"<path d="M0 5.5h10" stroke="#000" stroke-width="1" fill="none"/>"##;
     Maximize => raw "0 0 10 10", r##"<path d="M.5 .5h9v9h-9z" stroke="#000" stroke-width="1" fill="none"/>"##;
     Restore => raw "0 0 10 10", r##"<path d="M2.5 2.5V.5h7v7h-2M.5 2.5h7v7h-7z" stroke="#000" stroke-width="1" fill="none"/>"##;
@@ -177,8 +176,6 @@ icons! {
     TrendUp => stroke "1.9", "M3 17l6-6l4 4l8-8M15 7h6v6";
     TrendDown => stroke "1.9", "M3 7l6 6l4-4l8 8M15 17h6v-6";
     ArrowRight => stroke "2", "M5 12h14M13 6l6 6l-6 6";
-    Globe => stroke "1.9", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z";
-    Hammer => stroke "1.9", "M15 12l-8.4 8.4a2 2 0 0 1-2.8-2.8L12.2 9.2M17.6 6.4l-3-3L11 7l3 3l1.5-1.5l3 3l2.5-2.5z";
     SidebarCollapse => stroke "1.8", "M4 5h16v14H4zM9 5v14M15 10l-2 2l2 2";
     SidebarExpand => stroke "1.8", "M4 5h16v14H4zM9 5v14M13 10l2 2l-2 2";
     Eye => stroke "1.8", "M2.5 12c2-4.2 5.5-6.5 9.5-6.5s7.5 2.3 9.5 6.5c-2 4.2-5.5 6.5-9.5 6.5S4.5 16.2 2.5 12zM12 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";

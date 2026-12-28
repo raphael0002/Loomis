@@ -10,7 +10,10 @@ use gpui_kit::{
     Window, WindowAppearance, div, linear_color_stop, linear_gradient, prelude::*, svg,
 };
 
-use crate::{icons::Icon, ui::tokens};
+use crate::{
+    icons::Icon,
+    ui::{pictures, tokens},
+};
 
 pub(crate) mod wave;
 
@@ -392,6 +395,9 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if let Some(bytes) = Icon::svg(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        if let Some(look) = pictures::look_svg(path) {
+            return Ok(Some(Cow::Owned(look)));
         }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
