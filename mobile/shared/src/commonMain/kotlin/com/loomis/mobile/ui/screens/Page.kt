@@ -174,7 +174,7 @@ internal fun TabPage(
         if (top != seen[0]) list.animateScrollToItem(0)
         seen[0] = top
     }
-    val status = if (LocalCovered.current) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val status = if (LocalCovered.current) 8.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val entered = LocalEntered.current
     key(fresh, loaded) {
         val now = listOf(title, fresh, loaded)

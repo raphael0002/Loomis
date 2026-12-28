@@ -1,5 +1,6 @@
 package com.loomis.mobile.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +58,7 @@ import com.loomis.mobile.ui.parts.Dot
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.Here
+import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LinkRow
@@ -79,13 +85,13 @@ import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.tap
-import com.loomis.mobile.ui.parts.tone
 import com.loomis.mobile.ui.parts.weekSpan
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
 
@@ -143,16 +149,22 @@ internal fun ChatsScreen(place: Place) {
     val here = LocalHere.current
     val calling = LocalCalling.current
     val activity = place.activity
+    var fresh by rememberSaveable { mutableStateOf(false) }
+    var folded by rememberSaveable { mutableStateOf(emptyList<Part>()) }
     Watch(if (activity) Screen.Inbox else Screen.Chats)
     val chats by actions.loomis.chats.collectAsStateWithLifecycle()
     val inbox by actions.loomis.inbox.collectAsStateWithLifecycle()
+    val news = chats?.chats.orEmpty().filter { it.unread > 0 }
     TabPage("Chat", loaded = session.loaded, fresh = activity) {
         item("views") {
             Segments(
-                listOf(false to "Messages", true to if (session.unread > 0) "Activity ${session.unread}" else "Activity"),
-                activity,
-                { place.activity = it },
-                Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+                listOf(View.All to "All", View.Unread to numbered("Unread", news.size), View.Activity to numbered("Activity", session.unread)),
+                if (activity) View.Activity else if (fresh) View.Unread else View.All,
+                {
+                    place.activity = it == View.Activity
+                    fresh = it == View.Unread
+                },
+                Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (activity || fresh) 14.dp else 4.dp),
             )
         }
         if (activity) {
@@ -183,43 +195,97 @@ internal fun ChatsScreen(place: Place) {
             item("wait") { Skeleton() }
             return@TabPage
         }
-        if (data.saved > 0) {
-            item("saved") {
-                val warn = LoomisTheme.colors.warn
-                LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) {
-                    Box(Modifier.size(48.dp).background(warn.fill, round(16)), Alignment.Center) { Icon(Icons.Keep, null, Modifier.size(21.dp), tint = warn.text) }
-                }
-            }
+        val open = { chat: Chat ->
+            if (!chat.voice) go.chat(chat.id) else if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id))
+        }
+        if (fresh) {
+            if (news.isEmpty()) item("read") { Message(Icons.Check, "All read", "New messages show up here until you read them.") }
+            items(news, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
+            return@TabPage
         }
         if (data.chats.isEmpty()) {
             item("none") { Message(Icons.Chat, "No messages yet", "Write to someone on your team.", action = "New message") { go.open(Over.People) } }
         }
-        items(data.chats, key = { it.id }) { chat ->
-            ChatRow(chat, here, { if (!chat.voice) go.chat(chat.id) else if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id)) }, moves())
+        Part.entries.forEach { part ->
+            val chats = data.chats.within(part)
+            if (chats.isEmpty()) return@forEach
+            val shut = part in folded
+            item(part.name) {
+                val add = if (part == Part.Direct) Over.People else Over.NewChannel.takeIf { data.canCreate }
+                PartHead(part, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - part else folded + part }, add?.let { { go.open(it) } }, moves())
+            }
+            if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
+        }
+        if (data.saved > 0) {
+            item("saved") {
+                Box(moves().padding(top = 14.dp)) {
+                    LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
+                }
+            }
         }
     }
 }
 
-/** A person, or the sign of a channel in the colour of who can read it. */
+private enum class View { All, Unread, Activity }
+
+private fun numbered(name: String, count: Int) = if (count > 0) "$name $count" else name
+
+/** The parts of the list, as the desktop has them. */
+internal enum class Part(val title: String) { Channels("Channels"), Voice("Voice"), Direct("Direct messages") }
+
+/** What stands in a part: channels by name, people by who wrote last. */
+internal fun List<Chat>.within(part: Part): List<Chat> {
+    val own = filter { it.part == part }
+    return if (part == Part.Direct) own else own.sortedBy { it.name.lowercase() }
+}
+
+private val Chat.part get() = if (kind == ChannelKind.Direct) Part.Direct else if (voice) Part.Voice else Part.Channels
+
+/** The name of a part, which folds it, with a way to make another of its kind. */
+@Composable
+private fun PartHead(part: Part, shut: Boolean, unread: Int, onFold: () -> Unit, onAdd: (() -> Unit)?, modifier: Modifier) {
+    val colors = LoomisTheme.colors
+    val haptics = LocalHaptics.current
+    val turn by animateFloatAsState(if (shut) -90f else 0f, moving.fastSpatialSpec())
+    Row(modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).tap({ haptics.tick(); onFold() }, Corners.Control, label = if (shut) "Show" else "Fold").semantics {
+                heading()
+                stateDescription = listOfNotNull(if (shut) "Folded" else "Open", "$unread unread".takeIf { shut && unread > 0 }).joinToString()
+            }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            Arrangement.spacedBy(6.dp),
+            Alignment.CenterVertically,
+        ) {
+            Text(part.title, color = colors.quiet, style = type(14f, Medium))
+            Icon(Icons.Down, null, Modifier.size(15.dp).graphicsLayer { rotationZ = turn }, tint = colors.quiet)
+            if (shut && unread > 0) UnreadMark(unread)
+        }
+        if (onAdd != null) IconAction(Icons.Plus, if (part == Part.Direct) "New message" else "New channel", onAdd, size = 19.dp, tint = colors.quiet)
+    }
+}
+
+/** An icon on a quiet square, as wide as a face. */
+@Composable
+private fun Sign(icon: ImageVector, size: Dp, tint: Color = LoomisTheme.colors.text2) =
+    Box(Modifier.size(size).background(LoomisTheme.colors.track, round(if (size > 40.dp) 15 else 12)), Alignment.Center) { Icon(icon, null, Modifier.size(size * 0.46f), tint = tint) }
+
+@Composable
+private fun UnreadMark(count: Int) {
+    val colors = LoomisTheme.colors
+    Box(
+        Modifier.semantics { contentDescription = "$count unread" }.background(colors.accent, CircleShape).defaultMinSize(22.dp, 22.dp).padding(horizontal = 6.dp),
+        Alignment.Center,
+    ) { Text(if (count > 99) "99+" else "$count", Modifier.clearAndSetSemantics { }, colors.ground, style = type(12f, Strong), maxLines = 1) }
+}
+
+/** A person, or the sign of a channel: one to talk in, a closed one, or an open one. One that a client reads stands out. */
 @Composable
 internal fun ChatMark(chat: Chat, size: Dp) {
-    val colors = LoomisTheme.colors
     val person = chat.person
-    if (person == null) {
-        val tone = when (chat.kind) {
-            ChannelKind.Public -> colors.info
-            ChannelKind.Private -> colors.warn
-            ChannelKind.Client -> colors.ok
-            ChannelKind.Direct -> colors.neutral
-        }
-        if (chat.voice) {
-            Box(Modifier.size(size).background(tone.fill, round(if (size > 40.dp) 16 else 12)), Alignment.Center) { Icon(Icons.Sound, null, Modifier.size(size * 0.46f), tint = tone.text) }
-            return
-        }
-        Letters("#", tone.fill, tone.text, size = size, shape = round(if (size > 40.dp) 16 else 12), scale = 0.44f)
-        return
-    }
-    Avatar(person, size = size)
+    if (person != null) return Avatar(person, size = size)
+    val icon = if (chat.voice) Icons.Sound else if (chat.kind == ChannelKind.Private) Icons.Lock else Icons.Hash
+    val colors = LoomisTheme.colors
+    Sign(icon, size, if (chat.kind == ChannelKind.Client) colors.warn.text else if (chat.inCall.isNotEmpty()) colors.ok.text else colors.text2)
 }
 
 @Composable
@@ -228,12 +294,12 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
     val new = chat.unread > 0
     val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft }, "In the call: ${chat.inCall.joinToString { it.first }}".takeIf { chat.inCall.isNotEmpty() })
     Row(
-        modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 76.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+        modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 8.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
-        ChatMark(chat, 48.dp)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+        ChatMark(chat, 44.dp)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     chat.name,
@@ -242,7 +308,7 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                chat.last?.let { Quiet(moment(it.createdMs, here), Modifier.alignByBaseline(), 12.5f) }
+                chat.last?.takeIf { !chat.voice }?.let { Quiet(moment(it.createdMs, here), Modifier.alignByBaseline(), 12.5f) }
             }
             Row(Modifier.heightIn(min = 22.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 val last = chat.last
@@ -253,24 +319,47 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
                     else -> "${last.author.substringBefore(' ')}: "
                 }
                 Text(
-                    by + (last?.text ?: chat.topic.ifEmpty { if (chat.voice) "Voice channel" else "No messages yet" }),
+                    when {
+                        chat.voice -> chat.inCall.present()
+                        last != null -> by + last.text
+                        else -> chat.topic.ifEmpty { "No messages yet" }
+                    },
                     Modifier.weight(1f),
                     if (new) colors.text else colors.quiet,
                     style = type(14f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (chat.inCall.isNotEmpty()) Faces(chat.inCall)
+                if (chat.inCall.isNotEmpty() && !chat.voice) Faces(chat.inCall)
                 if (chat.draft) Icon(Icons.Pencil, null, Modifier.size(16.dp), tint = colors.accent)
                 if (chat.quiet) Icon(Icons.Mute, null, Modifier.size(16.dp), tint = colors.quiet)
-                if (new) {
-                    Box(
-                        Modifier.semantics { contentDescription = "${chat.unread} unread" }.background(colors.accent, CircleShape).defaultMinSize(22.dp, 22.dp).padding(horizontal = 6.dp),
-                        Alignment.Center,
-                    ) { Text(if (chat.unread > 99) "99+" else "${chat.unread}", Modifier.clearAndSetSemantics { }, colors.ground, style = type(12f, Strong), maxLines = 1) }
-                }
+                if (new) UnreadMark(chat.unread)
             }
         }
+        if (chat.voice && chat.inCall.isNotEmpty()) WayIn(chat)
+    }
+}
+
+/** Who is in a voice channel: "Rohan, Asha and 2 more". */
+internal fun List<Person>.present(): String {
+    val more = size - PRESENT
+    return if (isEmpty()) "Nobody is in it" else take(PRESENT).joinToString { it.first } + if (more > 0) " and $more more" else ""
+}
+
+private const val PRESENT = 3
+
+/** Says that a press leads into the call, or back to it. */
+@Composable
+private fun WayIn(chat: Chat) {
+    val ok = LoomisTheme.colors.ok
+    val own by LocalCalling.current.own.collectAsStateWithLifecycle()
+    Row(
+        Modifier.background(ok.fill, CircleShape).heightIn(min = 34.dp).padding(horizontal = 13.dp).clearAndSetSemantics { },
+        Arrangement.spacedBy(6.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Phone, null, Modifier.size(14.dp), tint = ok.text)
+        Text(if (own?.channel == chat.id) "Open" else "Join", color = ok.text, style = type(13.5f, Strong), maxLines = 1)
     }
 }
 

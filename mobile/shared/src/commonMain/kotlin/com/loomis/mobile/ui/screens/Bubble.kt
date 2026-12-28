@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +96,7 @@ import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.tap
+import com.loomis.mobile.ui.parts.timeOf
 import com.loomis.mobile.ui.parts.tone
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -160,8 +162,10 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
             if (first && !mine) {
                 Row(Modifier.padding(start = 46.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp)) {
                     Text(message.author?.first ?: "Former member", color = colors.text2, style = type(12.5f, Strong))
-                    Quiet(moment(message.createdMs, here), size = 12.5f)
+                    Quiet(timeOf(message.createdMs, here), size = 12.5f)
                 }
+            } else if (first) {
+                Quiet(timeOf(message.createdMs, here), Modifier.padding(end = 4.dp, bottom = 4.dp), 12.5f)
             }
             Row(Modifier.fillMaxWidth(0.88f).align(side), Arrangement.spacedBy(8.dp, side)) {
                 if (!mine) if (first) Avatar(message.author, author, 32.dp) else Spacer(Modifier.width(32.dp))
@@ -191,12 +195,14 @@ private fun Said(message: Message, talk: Talk) {
     } else if (message.text.isNotEmpty() || message.shared != null) {
         val shape = if (message.mine) OwnShape else TheirShape
         Column(
-            Modifier.message(message, talk, touch).background(if (message.mine) colors.ownBubble else colors.track, shape).padding(horizontal = 15.dp, vertical = 10.dp),
+            Modifier.message(message, talk, touch).background(if (message.mine) colors.ownBubble else colors.track, shape)
+                // The way to a message passed on is as tall as a finger, and brings its own room.
+                .padding(start = 15.dp, end = 15.dp, top = 10.dp, bottom = if (message.shared?.place == null) 10.dp else 0.dp),
             Arrangement.spacedBy(6.dp),
         ) {
             val ink = if (message.mine) Color.White else colors.text
             if (message.text.isNotEmpty()) Words(message.body, ink, message.mine, touch, talk::follow, edited = message.edited)
-            message.shared?.let { Passed(it, talk, touch) }
+            message.shared?.let { Passed(it, ink, message.mine, talk, touch) }
         }
     }
     message.task?.let { TaskTile(it) { go.task(it.id) } }
@@ -330,7 +336,7 @@ private fun Happened(message: Message, glow: Color, talk: Talk) {
         Alignment.CenterVertically,
     ) {
         Icon(Icons.Pin, null, Modifier.size(15.dp), tint = LoomisTheme.colors.quiet)
-        Quiet("${message.event}, ${moment(message.createdMs, LocalHere.current)}", size = 13f)
+        Quiet("${message.event}, ${timeOf(message.createdMs, LocalHere.current)}", size = 13f)
     }
 }
 
@@ -345,15 +351,16 @@ internal fun lasted(ms: Long): String {
     }
 }
 
-/** How it is, or was, with a call. [here] is how many are in it now. */
-internal fun CallLine.said(by: Person?, mine: Boolean, here: Int): String {
+/** How it is, or was, with a call. [here] is how many are in it now; who was in it is told where it is not clear anyway. */
+internal fun CallLine.said(by: Person?, mine: Boolean, here: Int, named: Boolean = true): String {
     val who = by?.first ?: "Former member"
     return when (went) {
         CallWent.Runs -> "${if (mine) "You" else who} started a call${if (here > 1) " · $here people" else ""}"
         CallWent.Over -> {
             val from = metMs ?: beganMs
             val more = people.size - NAMED
-            "Call · ${lasted((endedMs ?: from) - from)} · ${people.take(NAMED).joinToString { it.first }}${if (more > 0) " and $more more" else ""}"
+            val length = "Call · ${lasted((endedMs ?: from) - from)}"
+            if (!named) length else "$length · ${people.take(NAMED).joinToString { it.first }}${if (more > 0) " and $more more" else ""}"
         }
         CallWent.Missed -> if (mine) "Nobody answered your call" else "Missed call from $who"
     }
@@ -367,7 +374,7 @@ private fun Called(message: Message, call: CallLine, channel: String, talk: Talk
     val colors = LoomisTheme.colors
     val own by LocalCalling.current.own.collectAsStateWithLifecycle()
     val chats by LocalActions.current.loomis.chats.collectAsStateWithLifecycle()
-    val people = chats?.chats?.find { it.id == channel }?.inCall?.size ?: 0
+    val chat = chats?.chats?.find { it.id == channel }
     val missed = call.went == CallWent.Missed && !message.mine
     val act = when {
         chats?.voice != true -> null
@@ -375,9 +382,9 @@ private fun Called(message: Message, call: CallLine, channel: String, talk: Talk
         missed && message.author != null -> "Call back"
         else -> null
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if (act == null) 32.dp else 48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (call.went == CallWent.Missed) HangUp(Modifier.size(15.dp), if (missed) colors.bad.text else colors.quiet) else Icon(Icons.Phone, null, Modifier.size(15.dp), tint = colors.quiet)
-        Quiet("${call.said(message.author, message.mine, people)}, ${moment(message.createdMs, LocalHere.current)}", Modifier.weight(1f, fill = false), 13f, if (missed) colors.bad.text else colors.quiet)
+        Quiet("${call.said(message.author, message.mine, chat?.inCall?.size ?: 0, named = chat?.person == null)}, ${timeOf(message.createdMs, LocalHere.current)}", Modifier.weight(1f, fill = false), 13f, if (missed) colors.bad.text else colors.quiet)
         if (act != null) TextAction(act, { talk.call(message) })
     }
 }
@@ -419,20 +426,35 @@ private fun ReplyLine(to: Replied, mine: Boolean, talk: Talk) {
     }
 }
 
-/** A message passed on: who said it, what, its files, and a way there for whoever may read it. */
+/** A message passed on, behind a line: who said it, what, its files, and a way there for whoever may read it. */
 @Composable
-private fun Passed(quote: Quote, talk: Talk, touch: Touch) {
+private fun Passed(quote: Quote, ink: Color, own: Boolean, talk: Talk, touch: Touch) {
     val colors = LoomisTheme.colors
-    Column(
-        Modifier.background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).padding(horizontal = 13.dp, vertical = 10.dp),
-        Arrangement.spacedBy(5.dp),
-    ) {
-        Mark(Icons.Forward, "Forwarded", colors.quiet)
-        val at = quote.createdMs?.let { ", ${moment(it, LocalHere.current)}" }.orEmpty()
-        Text(quote.author + at, color = colors.text2, style = type(13f, Strong))
-        if (quote.body.isNotEmpty()) Words(quote.body, colors.text, false, touch, talk::follow, "shared ")
-        quote.files.forEach { FileTile(it) }
-        if (quote.place != null) TextAction("Open in ${quote.place.name}", { talk.follow(Follow.Message(quote.id)) }, Modifier.offset(x = (-12).dp))
+    val second = if (own) ink.copy(alpha = 0.85f) else colors.text2
+    Column {
+        Column(
+            Modifier.drawBehind { drawLine(ink.copy(alpha = 0.35f), Offset(1.5.dp.toPx(), 0f), Offset(1.5.dp.toPx(), size.height), 3.dp.toPx(), StrokeCap.Round) }.padding(start = 13.dp),
+            Arrangement.spacedBy(4.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Forward, "Forwarded", Modifier.size(14.dp), tint = second)
+                val at = quote.createdMs?.let { " · ${moment(it, LocalHere.current)}" }.orEmpty()
+                Text(quote.author + at, color = second, style = type(13f, Strong))
+            }
+            if (quote.body.isNotEmpty()) Words(quote.body, ink, own, touch, talk::follow, "shared ")
+            quote.files.forEach { FileTile(it) }
+        }
+        if (quote.place != null) {
+            Row(
+                Modifier.press({ talk.follow(Follow.Message(quote.id)) }, Corners.Small).heightIn(min = 48.dp),
+                Arrangement.spacedBy(5.dp),
+                Alignment.CenterVertically,
+            ) {
+                val lead = if (own) ink else colors.info.text
+                Text("Open in ${quote.place.name}", Modifier.weight(1f, fill = false), lead, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Move, null, Modifier.size(14.dp), tint = lead)
+            }
+        }
     }
 }
 

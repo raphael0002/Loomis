@@ -37,8 +37,8 @@ fun elapsedSeconds(startedMs: Long?): Long {
 
 /** The running clock as text. Screen readers get minutes, and not every second. */
 @Composable
-internal fun ClockText(seconds: Long, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) = Text(
-    clock(seconds),
+internal fun ClockText(seconds: Long, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified, words: (Long) -> String = ::clock) = Text(
+    words(seconds),
     modifier.clearAndSetSemantics { contentDescription = "Running for ${spokenDuration((seconds / 60).toInt())}" },
     color,
     TextAutoSize.StepBased(12.sp, style.fontSize, 1.sp),

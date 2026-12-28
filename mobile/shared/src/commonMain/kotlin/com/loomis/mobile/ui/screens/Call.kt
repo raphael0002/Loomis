@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -79,6 +81,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ClockText
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
@@ -88,13 +91,16 @@ import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.callClock
 import com.loomis.mobile.ui.parts.elapsedSeconds
 import com.loomis.mobile.ui.parts.endOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
+import com.loomis.mobile.ui.parts.initials
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
+import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.theme.BadgeRed
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.EndedGray
@@ -152,9 +158,12 @@ internal fun CallPage() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.Down, "Back to Loomis", go::leaveCall, size = 26.dp)
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text(call.name, Modifier.semantics { heading() }, style = type(18f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (call.direct) Icons.Phone else Icons.Sound, null, Modifier.size(17.dp), tint = colors.quiet)
+                    Text(call.name, Modifier.weight(1f, fill = false).semantics { heading() }, style = type(18f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (call.stage == Stage.In && !call.held && call.sinceMs != null) {
-                    ClockText(elapsedSeconds(call.sinceMs), type(13.5f, Medium, figures = true), color = colors.quiet)
+                    ClockText(elapsedSeconds(call.sinceMs), type(13.5f, Medium, figures = true), color = colors.quiet, words = ::callClock)
                 } else {
                     Quiet(call.state(), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, 13.5f)
                 }
@@ -234,9 +243,9 @@ private fun Room(voice: VoiceData?, rung: List<Rings>, modifier: Modifier) {
         val columns = if (maxWidth > 600.dp) minOf(count, 4) else if (count <= 2) 1 else 2
         val rows = if (count == 0) 1 else (count + columns - 1) / columns
         val least = 132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
-        val tall = ((room - 12.dp * (rows + 1)) / rows).coerceIn(least, maxOf(least, if (one != null) room - 24.dp else 300.dp))
         // What is left over beside a last row that is not full.
-        val wide = if (columns == 0) maxWidth else (maxWidth - 28.dp - 12.dp * (columns - 1)) / columns
+        val wide = if (columns == 0) maxWidth else (maxWidth - 24.dp - GAP * (columns - 1)) / columns
+        val tall = ((room - GAP * (rows + 1)) / rows).coerceIn(least, maxOf(least, if (one != null) room - GAP * 2 else wide * 1.35f))
         val tiles: List<@Composable RowScope.() -> Unit> = if (one != null) {
             listOf { SeatTile(one, tall, wide, true) { large = null } }
         } else {
@@ -244,16 +253,19 @@ private fun Room(voice: VoiceData?, rung: List<Rings>, modifier: Modifier) {
                 rung.map<Rings, @Composable RowScope.() -> Unit> { ring -> { key(ring.person.id) { RungTile(ring, tall, wide, voice?.direct == true) } } }
         }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = room).padding(horizontal = 14.dp, vertical = 12.dp),
-            Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = room).padding(horizontal = 12.dp, vertical = GAP),
+            Arrangement.spacedBy(GAP, Alignment.CenterVertically),
         ) {
             tiles.chunked(columns.coerceAtLeast(1)).forEach { row ->
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) { row.forEach { it() } }
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(GAP, Alignment.CenterHorizontally)) { row.forEach { it() } }
             }
         }
     }
 }
 
+private val GAP = 10.dp
+
+/** Someone in the call, on their own colour. */
 @Composable
 private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: () -> Unit) {
     val go = LocalGo.current
@@ -277,8 +289,9 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
         onLarge()
     }
     val open = { if (!seat.me) go.open(Over.Someone(user, own?.channel)) }
+    val (fill, ink) = colors.avatar(seat.person.slot)
     Tile(
-        tall, wide,
+        tall, wide, fill,
         Modifier.border(ring, edge, Corners.Card)
             .combinedClickable(onClickLabel = if (seat.me) null else "What you can do", onDoubleClick = resize, onLongClick = open, onClick = open)
             .clearAndSetSemantics {
@@ -286,22 +299,29 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
                 customActions = listOf(CustomAccessibilityAction(size) { resize(); true })
             },
     ) {
-        Avatar(seat.person, size = picture(tall), signed = false)
-        Row(Modifier.padding(horizontal = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            Text(if (seat.me) "You" else seat.person.first, Modifier.weight(1f, fill = false), style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (seat.muted) Icon(Icons.MicOff, null, Modifier.size(17.dp), tint = if (seat.mutedBy != null) colors.bad.text else colors.quiet)
-            if (seat.soundOff || silenced) Icon(Icons.SoundOff, null, Modifier.size(17.dp), tint = if (seat.soundOffBy != null) colors.bad.text else colors.quiet)
-            if (user in weak) Icon(Icons.Warning, null, Modifier.size(17.dp), tint = colors.warn.text)
+        Spacer(Modifier.height(SIGNS))
+        Letters(initials(seat.person.name), ink, fill, size = picture(tall), scale = 0.36f)
+        Row(Modifier.fillMaxWidth().heightIn(min = SIGNS).padding(horizontal = 12.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+            Text(if (seat.me) "You" else seat.person.first, Modifier.weight(1f), ink, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (user in weak) TileSign(Icons.Warning, colors.warn.text)
+            if (seat.soundOff || silenced) TileSign(Icons.SoundOff, colors.bad.text)
+            if (seat.muted) TileSign(Icons.MicOff, colors.bad.text)
         }
     }
 }
 
-private fun picture(tall: Dp): Dp = (tall * 0.42f).coerceIn(52.dp, 120.dp)
+private val SIGNS = 30.dp
 
 @Composable
-private fun Tile(tall: Dp, wide: Dp, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.width(wide).heightIn(min = tall).background(LoomisTheme.colors.soft, Corners.Card).then(modifier).padding(vertical = 14.dp),
-    Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+private fun TileSign(icon: ImageVector, tint: Color) =
+    Box(Modifier.size(SIGNS).background(LoomisTheme.colors.ground, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(16.dp), tint = tint) }
+
+private fun picture(tall: Dp): Dp = (tall * 0.4f).coerceIn(48.dp, 124.dp)
+
+@Composable
+private fun Tile(tall: Dp, wide: Dp, fill: Color, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.width(wide).heightIn(min = tall).background(fill, Corners.Card).then(modifier).padding(vertical = 10.dp),
+    Arrangement.SpaceBetween,
     Alignment.CenterHorizontally,
     content,
 )
@@ -330,7 +350,8 @@ private fun RungTile(ring: Rings, tall: Dp, wide: Dp, direct: Boolean) {
         if (ring.againMs != null) delay(ring.againMs - nowMs())
         late = true
     }
-    Tile(tall, wide, Modifier) {
+    Tile(tall, wide, LoomisTheme.colors.soft, Modifier) {
+        Spacer(Modifier.height(4.dp))
         Avatar(ring.person, if (waits) Modifier.pulses(ring.went == RingWent.Rings) else Modifier.alpha(0.6f), picture(tall), signed = false)
         Column(Modifier.padding(horizontal = 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(ring.person.first, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -368,7 +389,12 @@ private fun Controls(call: OwnCall, voice: VoiceData?) {
         output?.kind == OutputKind.Bluetooth || output?.kind == OutputKind.Headset -> Icons.Headphones to "Headset"
         else -> Icons.Sound to "Speaker"
     }
-    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 16.dp), Arrangement.SpaceEvenly) {
+    val bar = round(32)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp).floats(bar).background(colors.card, bar).border(1.dp, colors.line, bar)
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+        Arrangement.SpaceEvenly,
+    ) {
         Control(if (off) Icons.MicOff else Icons.Mic, if (off) "Muted" else "Mute", if (off) "Turn the microphone on" else "Mute", on = off) {
             fun turn() {
                 calling.mute(!call.muted)?.let(actions::refuse) ?: haptics.toggle(call.muted)
@@ -390,8 +416,8 @@ private fun Control(
     text: String,
     says: String,
     on: Boolean = false,
-    fill: Color = if (on) LoomisTheme.colors.main else LoomisTheme.colors.track,
-    ink: Color = if (on) LoomisTheme.colors.onMain else LoomisTheme.colors.text,
+    fill: Color = if (on) LoomisTheme.colors.bad.fill else LoomisTheme.colors.track,
+    ink: Color = if (on) LoomisTheme.colors.bad.text else LoomisTheme.colors.text,
     turn: Float = 0f,
     label: Color = LoomisTheme.colors.text2,
     onClick: () -> Unit,
@@ -400,7 +426,7 @@ private fun Control(
     Arrangement.spacedBy(6.dp),
     Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.size(60.dp).background(fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(25.dp).rotate(turn), tint = ink) }
+    Box(Modifier.size(56.dp).background(fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(25.dp).rotate(turn), tint = ink) }
     OneLine(text, Modifier.width(76.dp).clearAndSetSemantics { }, type(12.5f, Medium).copy(textAlign = TextAlign.Center), label)
 }
 
@@ -437,7 +463,7 @@ internal fun CallBar(call: OwnCall?) {
                 Icon(Icons.Phone, null, Modifier.size(17.dp).then(if (shown.stage == Stage.In) Modifier else Modifier.pulses(shown.stage != Stage.Over)), tint = Color.White)
                 Text(shown.name, Modifier.weight(1f, fill = false), Color.White, style = type(14.5f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (shown.stage == Stage.In && !shown.held && shown.sinceMs != null) {
-                    ClockText(elapsedSeconds(shown.sinceMs), type(14.5f, Medium, figures = true), color = Color.White)
+                    ClockText(elapsedSeconds(shown.sinceMs), type(14.5f, Medium, figures = true), color = Color.White, words = ::callClock)
                 } else {
                     Text(shown.state(), color = Color.White, style = type(14f), maxLines = 1)
                 }
@@ -479,7 +505,7 @@ private fun Incoming(ring: Ringing, ringer: Ringer, answers: List<String>) {
     val into = about?.name?.takeIf { it != about.by.name } ?: ring.into
     val people = voices?.chats?.find { it.id == ring.channel }?.inCall?.size ?: 0
     val place = when {
-        ring.soft -> "Answering leaves your other call"
+        ring.soft -> "Accepting leaves your other call"
         ring.workspace != session.workspace -> session.workspaces.find { it.id == ring.workspace }?.name ?: "In another workspace"
         into == null -> "Direct call"
         people == 0 -> "Nobody else is there yet"
@@ -487,11 +513,13 @@ private fun Incoming(ring: Ringing, ringer: Ringer, answers: List<String>) {
         else -> "$people people are there"
     }
     var short by remember { mutableStateOf(false) }
+    val more = answers.isNotEmpty() && ring.workspace == session.workspace
     Column(
-        Modifier.fillMaxWidth().floats(Corners.Card).background(colors.card, Corners.Card).border(1.dp, colors.line, Corners.Card).padding(16.dp),
-        Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxWidth().floats(Corners.Card).background(colors.card, Corners.Card).border(1.dp, colors.line, Corners.Card)
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (more && !short) 4.dp else 16.dp),
+        Arrangement.spacedBy(4.dp),
     ) {
-        Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Row(Modifier.padding(bottom = 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
             Avatar(about?.by ?: Person(ring.user, ring.by, 0), size = 48.dp, signed = false)
             Column(Modifier.weight(1f)) {
                 Text(ring.by, style = type(17f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -504,16 +532,16 @@ private fun Incoming(ring: Ringing, ringer: Ringer, answers: List<String>) {
                 haptics.reject()
                 ringer.declineNow(ring)
             }
-            Answer("Answer", SwipeGreen, 0f, Modifier.weight(1f)) {
+            Answer("Accept", SwipeGreen, 0f, Modifier.weight(1f)) {
                 haptics.confirm()
                 ringer.answer(ring)
             }
         }
-        if (answers.isNotEmpty() && ring.workspace == session.workspace) {
+        if (more) {
             if (!short) {
                 TextAction("Decline with a short answer", { short = true }, Modifier.align(Alignment.CenterHorizontally), colors.text2)
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
                     answers.forEach { said ->
                         WideButton(said, {
                             haptics.reject()

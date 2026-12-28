@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +85,7 @@ import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.EmojiSheet
 import com.loomis.mobile.ui.parts.FocusOnce
+import com.loomis.mobile.ui.parts.Here
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
@@ -103,6 +105,7 @@ import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WriteBar
 import com.loomis.mobile.ui.parts.among
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.dayOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.inside
@@ -111,9 +114,11 @@ import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
+import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
 import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -521,7 +526,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 IconAction(if (data.chat.quiet) Icons.Mute else Icons.Bell, if (data.chat.quiet) "Notifications, muted" else "Notifications", { sheets.show(ChatOver.Bell) }, size = 22.dp)
             }
         }) {
-            Column(Modifier.weight(1f).padding(start = 4.dp)) { if (data != null) Head(data.chat, thread != null) }
+            if (data != null) Head(data.chat, thread != null, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
         }
         OfflineBanner()
         Box(Modifier.weight(1f)) {
@@ -691,8 +696,11 @@ private fun CallButton(chat: Chat) {
     }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
 }
 
+/** Whose chat this is. A press on a person opens what one can do with them. */
 @Composable
-private fun Head(chat: Chat, answers: Boolean) {
+private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
+    val go = LocalGo.current
+    val person = chat.person?.takeIf { !answers }
     val about = when {
         answers -> chat.name
         chat.status != null -> chat.status.line(LocalHere.current)
@@ -700,26 +708,37 @@ private fun Head(chat: Chat, answers: Boolean) {
         chat.kind == ChannelKind.Private -> "${count(chat.people, "member")}, private"
         else -> count(chat.people, "member")
     }
-    Text(
-        if (answers) "Thread" else chat.name,
-        Modifier.semantics { heading() },
-        style = type(16.5f, Strong, -0.015f),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-    Text(
-        about,
-        color = if (chat.kind == ChannelKind.Client) LoomisTheme.colors.warn.text else LoomisTheme.colors.quiet,
-        style = type(13f),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    Row(
+        modifier.then(if (person == null) Modifier else Modifier.press({ go.open(Over.Someone(person.id, chat.id)) }, Corners.Small, label = "Open ${person.name}"))
+            .heightIn(min = 48.dp).padding(horizontal = 4.dp),
+        Arrangement.spacedBy(11.dp),
+        Alignment.CenterVertically,
+    ) {
+        if (!answers) ChatMark(chat, 36.dp)
+        Column {
+            Text(
+                if (answers) "Thread" else chat.name,
+                Modifier.semantics { heading() },
+                style = type(16.5f, Strong, -0.015f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                about,
+                color = if (chat.kind == ChannelKind.Client) LoomisTheme.colors.warn.text else LoomisTheme.colors.quiet,
+                style = type(13f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 /** Newest at the bottom, where the list starts. */
 @Composable
 private fun Messages(data: ChatData, finder: Finder, news: News?, talk: Talk, modifier: Modifier) {
     val loomis = LocalActions.current.loomis
+    val here = LocalHere.current
     LazyColumn(modifier, finder.list, PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp), reverseLayout = true) {
         if (data.typing.isNotEmpty()) {
             item("typing") {
@@ -736,13 +755,19 @@ private fun Messages(data: ChatData, finder: Finder, news: News?, talk: Talk, mo
             }
         }
         val all = data.messages
+        val root = data.root
         items(all.size, key = { all[all.lastIndex - it].id }) {
             val at = all.lastIndex - it
             val message = all[at]
             val new = message.id == news?.id
+            val before = all.getOrNull(at - 1) ?: root
+            val day = dayOf(message.createdMs, here)
+            // Of the first one here it is only known once nothing older can come.
+            val turns = if (before == null) !data.older else dayOf(before.createdMs, here) != day
             Column(moves()) {
+                if (turns) DayLine(day, here)
                 if (new) NewLine()
-                Bubble(message, new || begins(message, all.getOrNull(at - 1)), data.chat.id, data.thread != null, message.id == finder.lit, talk)
+                Bubble(message, turns || new || begins(message, all.getOrNull(at - 1)), data.chat.id, data.thread != null, message.id == finder.lit, talk)
             }
         }
         if (data.older) {
@@ -759,14 +784,30 @@ private fun Messages(data: ChatData, finder: Finder, news: News?, talk: Talk, mo
                 }
             }
         }
-        val root = data.root
         if (root != null) {
             item("answers") { Quiet(if (all.isEmpty()) "No replies yet" else replies(max(all.size, root.replies)), Modifier.padding(start = 40.dp, top = 14.dp), 13f) }
-            item(root.id) { Bubble(root, true, data.chat.id, true, root.id == finder.lit, talk) }
+            item(root.id) {
+                Column {
+                    DayLine(dayOf(root.createdMs, here), here)
+                    Bubble(root, true, data.chat.id, true, root.id == finder.lit, talk)
+                }
+            }
         } else if (all.isEmpty() && !data.older) {
             item("none") { Quiet("No messages yet. Say hello.", Modifier.fillMaxWidth().padding(20.dp), 14.5f) }
         }
     }
+}
+
+/** The day on which what stands below it was written. */
+@Composable
+private fun DayLine(day: Int, here: Here) = Box(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 2.dp), Alignment.Center) {
+    val colors = LoomisTheme.colors
+    Text(
+        pastDay(day, dayOf(nowMs(), here)),
+        Modifier.semantics { heading() }.background(colors.track, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
+        colors.text2,
+        style = type(12.5f, Medium),
+    )
 }
 
 /** What stands below this was not read yet. */

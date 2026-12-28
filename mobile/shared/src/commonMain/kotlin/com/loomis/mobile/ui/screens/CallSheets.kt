@@ -1,7 +1,9 @@
 package com.loomis.mobile.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -56,12 +58,14 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.endOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.parts.words
+import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -84,21 +88,29 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
         val seats = voice.seats
         val full = seats.size >= voice.places
         Form({
-            MainButton(if (full) "This call is full: ${voice.places} of ${voice.places}" else "Join", {
-                haptics.confirm()
-                val join = { calling.join(channel, voice.name, voice.direct, speak && voice.maySpeak) }
-                if (speak && voice.maySpeak) phone.speak(calling, join) else join()
-                close()
-            }, enabled = !full)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MainButton(if (full) "This call is full: ${voice.places} of ${voice.places}" else "Join", {
+                    haptics.confirm()
+                    val join = { calling.join(channel, voice.name, voice.direct, speak && voice.maySpeak) }
+                    if (speak && voice.maySpeak) phone.speak(calling, join) else join()
+                    close()
+                }, enabled = !full)
+                WideButton("Open the chat", {
+                    go.chat(channel)
+                    close()
+                }, icon = Icons.Chat)
+            }
         }) {
             if (voice.about.isNotEmpty()) Quiet(voice.about, size = 14.5f)
-            if (seats.isEmpty()) {
-                Quiet("Nobody is in the call yet.", size = 15f)
-            } else {
-                Group("In the call") {
+            Column(
+                Modifier.fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(horizontal = 16.dp, vertical = 20.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterHorizontally,
+            ) {
+                if (seats.isEmpty()) Icon(Icons.Sound, null, Modifier.size(28.dp), tint = LoomisTheme.colors.quiet) else FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     seats.forEach { seat ->
                         Column(
-                            Modifier.padding(end = 6.dp).semantics(mergeDescendants = true) { if (seat.muted) stateDescription = "muted" },
+                            Modifier.semantics(mergeDescendants = true) { if (seat.muted) stateDescription = "muted" },
                             Arrangement.spacedBy(5.dp),
                             Alignment.CenterHorizontally,
                         ) {
@@ -110,6 +122,7 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
                         }
                     }
                 }
+                Quiet(if (seats.isEmpty()) "Nobody is in the call yet" else if (seats.size == 1) "1 person is in the call" else "${seats.size} people are in the call")
             }
             Column {
                 if (voice.maySpeak) {
@@ -119,10 +132,6 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
                     }
                 } else {
                     SheetRow("You can only listen here", mark = { RowSign(Icons.MicOff) }, onClick = null)
-                }
-                SheetRow("Open the chat", mark = { RowSign(Icons.Chat) }) {
-                    go.chat(channel)
-                    close()
                 }
             }
         }
@@ -210,7 +219,7 @@ internal val RingsFrom.said: String
     }
 
 /** What the sheet on a person asks next. */
-private enum class Deed { Menu, Move, TimeOut, Remove, Ban, Suspend, BanAll }
+private enum class Deed { Menu, Move, Disconnect, TimeOut, Remove, Ban, Suspend, BanAll }
 
 /** A person: how loud they are here, how to reach them, and what a moderator may do. */
 @Composable
@@ -226,6 +235,14 @@ internal fun PersonSheet(user: String, channel: String?, onClosed: () -> Unit) {
     when (step) {
         Deed.Menu -> PersonMenu(data, { step = it }, onClosed)
         Deed.Move -> MoveSheet(data, onClosed)
+        Deed.Disconnect -> Confirm(
+            "Take $name out of the call?",
+            "They can join it again.",
+            "Take out",
+            { if (channel != null) actions.send(Call.ModerateCall(channel, user, CallAction.Disconnect), "$name is out of the call") },
+            onClosed,
+            no = "Cancel",
+        )
         Deed.Remove -> Confirm(
             "Take $name out of the channel?",
             "They can’t read it any more until someone adds them again.",
@@ -251,6 +268,11 @@ private fun PersonMenu(data: PersonData, onStep: (Deed) -> Unit, onClosed: () ->
     val name = person.first
     val channel = data.channel
     val seated = data.inCall != null || actions.loomis.openVoices.collectAsStateWithLifecycle().value[own?.channel]?.seats?.any { it.person.id == person.id } == true
+    val harsh = listOfNotNull(
+        (Deed.Ban to "Ban from this channel…").takeIf { data.mayBan && channel != null },
+        (Deed.Suspend to "Suspend…").takeIf { data.maySuspend },
+        (Deed.BanAll to "Ban from the workspace…").takeIf { data.mayBanWorkspace },
+    )
     Sheet(null, onClosed) { close ->
         SheetRows {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -260,24 +282,35 @@ private fun PersonMenu(data: PersonData, onStep: (Deed) -> Unit, onClosed: () ->
                     Quiet(listOf(data.role, data.status.line(here)).filter { it.isNotEmpty() }.joinToString(" · "), size = 14f)
                 }
             }
-            if (seated && !data.me) Loudness(person)
-            if (data.mayCall) {
-                SheetRow(if (data.callRuns) "Join their call" else "Call", mark = { RowSign(Icons.Phone) }) {
-                    if (data.callRuns) go.open(Over.Join(data.direct)) else go.dial(person, data.status)
-                    close()
+            if (data.mayCall || data.mayMessage) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp), Arrangement.spacedBy(10.dp)) {
+                    if (data.mayMessage) {
+                        WideButton("Message", {
+                            openDirect(person.id, go, actions)
+                            close()
+                        }, Modifier.weight(1f), icon = Icons.Chat)
+                    }
+                    if (data.mayCall) {
+                        WideButton(if (data.callRuns) "Join call" else "Call", {
+                            if (data.callRuns) go.open(Over.Join(data.direct)) else go.dial(person, data.status)
+                            close()
+                        }, Modifier.weight(1f), icon = Icons.Phone)
+                    }
                 }
             }
-            if (data.mayMessage) {
-                SheetRow("Message", mark = { RowSign(Icons.Chat) }) {
-                    openDirect(person.id, go, actions)
-                    close()
-                }
+            if (seated && !data.me) {
+                Part("Only for you")
+                Loudness(person)
             }
-            val moderate = { action: CallAction, done: String? ->
-                if (channel != null) actions.send(Call.ModerateCall(channel, person.id, action), done)
+            val moderate = { action: CallAction ->
+                if (channel != null) actions.send(Call.ModerateCall(channel, person.id, action))
                 haptics.confirm()
             }
-            data.inCall?.let { now -> InCallRows(now, name, moderate, { onStep(Deed.Move) }, close) }
+            data.inCall?.let { now ->
+                Part("In the call, for everyone")
+                InCallRows(now, moderate, onStep)
+            }
+            if ((channel != null && data.manager != null) || data.mayTimeOut || data.mayRemove || harsh.isNotEmpty()) Part("Moderation")
             if (channel != null && data.manager != null) {
                 val manages = data.manager
                 SheetRow("Moderates this channel", turned = manages, mark = { RowSign(Icons.People) }) {
@@ -294,27 +327,28 @@ private fun PersonMenu(data: PersonData, onStep: (Deed) -> Unit, onClosed: () ->
             } else if (data.mayTimeOut) {
                 SheetRow("Time out…", mark = { RowSign(Icons.Clock) }) { onStep(Deed.TimeOut) }
             }
-            if (data.mayRemove) SheetRow("Take out of the channel", mark = { RowSign(Icons.Minus) }) { onStep(Deed.Remove) }
-            val harsh = listOfNotNull(
-                (Deed.Ban to "Ban from this channel…").takeIf { data.mayBan && channel != null },
-                (Deed.Suspend to "Suspend…").takeIf { data.maySuspend },
-                (Deed.BanAll to "Ban from the workspace…").takeIf { data.mayBanWorkspace },
-            )
+            if (data.mayRemove) SheetRow("Take out of the channel", color = colors.bad.text, mark = { RowSign(Icons.Minus, colors.bad.text) }) { onStep(Deed.Remove) }
             harsh.forEach { (step, text) -> SheetRow(text, color = colors.bad.text, mark = { RowSign(Icons.Warning, colors.bad.text) }) { onStep(step) } }
         }
     }
 }
 
+/** What the rows below it are about. */
+@Composable
+private fun Part(name: String) = Text(
+    name,
+    Modifier.padding(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 4.dp).semantics { heading() },
+    LoomisTheme.colors.quiet,
+    style = type(13.5f, Medium),
+)
+
 /** What a moderator does to someone in the call. */
 @Composable
-private fun InCallRows(now: InCallNow, name: String, moderate: (CallAction, String?) -> Unit, onMove: () -> Unit, close: () -> Unit) {
-    SheetRow("Mute for everyone", turned = now.muted, mark = { RowSign(Icons.MicOff) }) { moderate(CallAction.Mute(!now.muted), null) }
-    SheetRow("Turn their sound off", turned = now.soundOff, mark = { RowSign(Icons.SoundOff) }) { moderate(CallAction.SoundOff(!now.soundOff), null) }
-    if (now.moves.isNotEmpty()) SheetRow("Move to…", mark = { RowSign(Icons.Move) }, onClick = onMove)
-    SheetRow("Take out of the call", mark = { RowSign(Icons.Phone, turn = true) }) {
-        moderate(CallAction.Disconnect, "$name is out of the call")
-        close()
-    }
+private fun InCallRows(now: InCallNow, moderate: (CallAction) -> Unit, onStep: (Deed) -> Unit) {
+    SheetRow("Mute for everyone", turned = now.muted, mark = { RowSign(Icons.MicOff) }) { moderate(CallAction.Mute(!now.muted)) }
+    SheetRow("Turn their sound off", turned = now.soundOff, mark = { RowSign(Icons.SoundOff) }) { moderate(CallAction.SoundOff(!now.soundOff)) }
+    if (now.moves.isNotEmpty()) SheetRow("Move to…", mark = { RowSign(Icons.Move) }) { onStep(Deed.Move) }
+    SheetRow("Take out of the call", mark = { RowSign(Icons.Phone, LoomisTheme.colors.bad.text, turn = true) }, color = LoomisTheme.colors.bad.text) { onStep(Deed.Disconnect) }
 }
 
 /** Only on this phone, and kept for the next call. */

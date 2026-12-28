@@ -38,6 +38,7 @@ import com.loomis.mobile.ui.parts.ClockText
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.callClock
 import com.loomis.mobile.ui.parts.elapsedSeconds
 import com.loomis.mobile.ui.theme.BadgeRed
 import com.loomis.mobile.ui.theme.Haptics
@@ -63,6 +64,7 @@ fun RingScreen(ring: Ringing, calling: Calling, ringer: Ringer, answers: Boolean
         var taken by remember { mutableStateOf(false) }
         var refused by remember { mutableStateOf("") }
         val own by calling.own.collectAsStateWithLifecycle()
+        val into = ringer.about(ring)?.let { about -> about.name.takeIf { it != about.by.name } } ?: ring.into
         val call = own?.takeIf { it.channel == ring.channel && it.stage != Stage.Over }
         fun take() {
             taken = true
@@ -85,9 +87,9 @@ fun RingScreen(ring: Ringing, calling: Calling, ringer: Ringer, answers: Boolean
                 Text(ring.by, Modifier.padding(top = 10.dp).semantics { heading() }, style = type(30f, Strong, -0.03f, 1.15f), textAlign = TextAlign.Center)
                 val since = call?.sinceMs
                 if (since != null) {
-                    ClockText(elapsedSeconds(since), type(17f, Medium, figures = true), color = colors.quiet)
+                    ClockText(elapsedSeconds(since), type(17f, Medium, figures = true), color = colors.quiet, words = ::callClock)
                 } else {
-                    Text(if (call != null || taken) "Joining…" else "is calling you on Loomis", color = colors.quiet, style = type(17f), textAlign = TextAlign.Center)
+                    Text(if (call != null || taken) "Joining…" else if (into == null) "is calling you on Loomis" else "invites you to $into", color = colors.quiet, style = type(17f), textAlign = TextAlign.Center)
                 }
             }
             if (call == null && !taken) {
@@ -96,7 +98,7 @@ fun RingScreen(ring: Ringing, calling: Calling, ringer: Ringer, answers: Boolean
                         haptics.reject()
                         ringer.declineNow(ring)
                     }
-                    Answer("Answer", SwipeGreen, 0f, Modifier.weight(1f)) {
+                    Answer("Accept", SwipeGreen, 0f, Modifier.weight(1f)) {
                         haptics.confirm()
                         take()
                     }
