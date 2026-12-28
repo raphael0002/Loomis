@@ -348,7 +348,9 @@ pub enum Call {
     InCall {
         #[serde(default)]
         channel: Option<ChannelId>,
+        #[serde(default)]
         muted: bool,
+        #[serde(default)]
         sound_off: bool,
     },
     /// Does something to someone in a call.
@@ -1617,3 +1619,6 @@ pub struct SearchHits {
     pub people: Vec<Colleague>,
     pub tasks: Vec<Task>,
 }
+
+#[cfg(test)]
+mod tests;
