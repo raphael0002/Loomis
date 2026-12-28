@@ -27,7 +27,7 @@ use super::{
         workspaces::SubmitWorkspace,
     },
     Why, bar,
-    beside::{self, AROUND, Beside, Corner, tell},
+    beside::{self, BETWEEN, Beside, Corner, tell},
     online,
     seat::Rung,
 };
@@ -112,7 +112,7 @@ fn height(cards: usize, answers: bool, more: bool) -> f32 {
             0.
         },
     );
-    cards * (CARD + AROUND) + AROUND + answers * ANSWER + if more { MORE } else { 0. }
+    cards * (CARD + BETWEEN) - BETWEEN + answers * ANSWER + if more { MORE } else { 0. }
 }
 
 /// Why somebody could not be called.
@@ -719,7 +719,7 @@ fn list(this: &Cards, p: &Palette, cx: &mut Context<Cards>) -> AnyElement {
             if still {
                 card.into_any_element()
             } else {
-                motion::fade_rise(id, card, -14.).into_any_element()
+                motion::fade(id, card).into_any_element()
             }
         })
         .collect();
@@ -727,11 +727,10 @@ fn list(this: &Cards, p: &Palette, cx: &mut Context<Cards>) -> AnyElement {
         .id("rings")
         .role(Role::Group)
         .aria_label("Calls for you")
-        .size_full()
-        .p(px(AROUND))
+        .w(px(WIDTH))
         .flex()
         .flex_col()
-        .gap(px(AROUND))
+        .gap(px(BETWEEN))
         .children(cards)
         .when(more > 0, |list| {
             let text = if more == 1 {

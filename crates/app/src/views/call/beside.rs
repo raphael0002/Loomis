@@ -12,11 +12,16 @@ use gpui_kit::{
     WindowOptions, base::Root, div, point, prelude::*, transparent_black,
 };
 
+#[cfg(windows)]
+use raw_window_handle::HasWindowHandle;
+
 use super::super::{
     Workspace,
     people::kit::{self, Press},
     sidebar::tip,
 };
+#[cfg(windows)]
+use crate::unseen;
 use crate::{
     chrome,
     icons::Icon,
@@ -28,12 +33,12 @@ use crate::{
     },
 };
 
-/// Free around the card of such a window, for its shadow; in design px, like all here.
-pub(super) const AROUND: f32 = 12.;
+/// Between two cards in one such window; in design px, like all here.
+pub(super) const BETWEEN: f32 = 8.;
 /// The line on top of a card.
 pub(super) const TOP: f32 = 24.;
 /// From the edges of the screen.
-const EDGE: f32 = 6.;
+const EDGE: f32 = 16.;
 
 pub(super) trait Beside: 'static {
     fn workspace(&self) -> &WeakEntity<Workspace>;
@@ -116,7 +121,17 @@ pub(super) fn open<V: Render>(
         let view = build(window, cx);
         cx.new(|cx| Root::new(view, window, cx).bg(transparent_black()))
     });
-    cx.spawn(async move |_| Ok(opens.await?.into()))
+    cx.spawn(async move |cx| {
+        let opened = opens.await?;
+        #[cfg(windows)]
+        if let Ok(Some(handle)) = opened.update(cx, |_, window, _| {
+            let handle = HasWindowHandle::window_handle(window).ok();
+            handle.map(|handle| handle.as_raw())
+        }) {
+            unseen::bare(handle);
+        }
+        Ok(opened.into())
+    })
 }
 
 /// The nearest place to `at` where all of `room` is in `free`.
@@ -156,7 +171,8 @@ pub(super) fn keep_place<V: Beside>(
     .detach();
 }
 
-/// A card that floats over other programs. All of it that is no button moves it.
+/// A card that floats over other programs. All of it that is no button moves it. It has no shadow:
+/// its window is as large as the card, and would cut it off.
 pub(super) fn floating(p: &Palette) -> Div {
     let page = tokens::page(p.mode);
     div()
@@ -164,8 +180,7 @@ pub(super) fn floating(p: &Palette) -> Div {
         .rounded(px(16.))
         .bg(page.card)
         .border_1()
-        .border_color(page.b2)
-        .shadow(ui::hovered(p))
+        .border_color(page.b3)
         .flex()
         .flex_col()
         .child(chrome::drag_area())

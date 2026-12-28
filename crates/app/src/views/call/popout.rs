@@ -9,7 +9,7 @@ use gpui_kit::{
 use super::{
     super::{Workspace, people::kit},
     bar::{self, Control},
-    beside::{self, AROUND, Beside, Corner, TOP, little, tell},
+    beside::{self, Beside, Corner, TOP, little, tell},
     screen::{hang_up, leave, round, running},
     seat::Seat,
     tile,
@@ -102,7 +102,6 @@ impl Render for PopOut {
         let shown = shown.map(|shown| small(shown, self.asks, &p, cx));
         div()
             .size_full()
-            .p(px(AROUND))
             .text_color(p.text)
             .font_family(theme::FONT)
             .line_height(gpui_kit::relative(1.3))
@@ -158,9 +157,8 @@ impl Workspace {
     }
 
     fn open_small(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let around = AROUND * 2. + EDGE * 2. + 2.;
-        let high = around + TOP + GAP + TILE + GAP + BUTTONS;
-        let room = gpui_kit::size(px(WIDTH + AROUND * 2.), px(high));
+        let high = EDGE * 2. + 2. + TOP + GAP + TILE + GAP + BUTTONS;
+        let room = gpui_kit::size(px(WIDTH), px(high));
         let kept = self.prefs.calls().small_at;
         let none = gpui_kit::px(0.);
         let options = beside::options((room, none), kept, Corner::Bottom, window, cx);

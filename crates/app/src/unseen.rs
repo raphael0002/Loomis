@@ -11,6 +11,16 @@ mod system {
 
     use super::RawWindowHandle;
 
+    const STYLE: i32 = -16;
+    const POPUP: isize = 0x8000_0000;
+    /// Caption, border, menu, sizing frame and the buttons.
+    const FRAME: isize = 0x00CF_0000;
+    const SETTING_CHANGED: u32 = 0x1a;
+    /// `SPI_GETBEEP`: asks for something, so nothing has changed.
+    const NO_SETTING: usize = 1;
+    /// A new frame, with neither another order nor the keyboard.
+    const NEW_FRAME: u32 = 0x34;
+
     const NONE: u32 = 0;
     const EXCLUDE_FROM_CAPTURE: u32 = 0x11;
 
@@ -49,6 +59,20 @@ mod system {
             found: *mut Device,
             flags: u32,
         ) -> i32;
+        fn PostMessageW(window: *mut c_void, message: u32, how: usize, what: isize) -> i32;
+        fn GetWindowRect(window: *mut c_void, whole: *mut [i32; 4]) -> i32;
+        fn GetClientRect(window: *mut c_void, inside: *mut [i32; 4]) -> i32;
+        fn GetWindowLongPtrW(window: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(window: *mut c_void, index: i32, value: isize) -> isize;
+        fn SetWindowPos(
+            window: *mut c_void,
+            after: *mut c_void,
+            left: i32,
+            top: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
         fn GetMonitorInfoW(monitor: *mut c_void, info: *mut Monitor) -> i32;
     }
 
@@ -81,6 +105,38 @@ mod system {
         };
         let name = |name: [u16; 32]| name.into_iter().take_while(|&unit| unit != 0);
         known && name(device.name).eq(name(monitor.name))
+    }
+
+    pub(super) fn bare(window: RawWindowHandle) {
+        let RawWindowHandle::Win32(window) = window else {
+            return;
+        };
+        let window = window.hwnd.get() as *mut c_void;
+        let (mut whole, mut inside) = ([0; 4], [0; 4]);
+        // SAFETY: both places are as large as Windows describes them. A handle of a window that is
+        // gone makes the calls fail and nothing else.
+        unsafe {
+            if GetWindowRect(window, &raw mut whole) == 0
+                || GetClientRect(window, &raw mut inside) == 0
+            {
+                return;
+            }
+            let [left, top, right, bottom] = whole;
+            let [_, _, width, height] = inside;
+            let style = GetWindowLongPtrW(window, STYLE) & !FRAME | POPUP;
+            SetWindowLongPtrW(window, STYLE, style);
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                left + (right - left - width) / 2,
+                top + (bottom - top - height) / 2,
+                width,
+                height,
+                NEW_FRAME,
+            );
+            // gpui adds the frame to each size it is asked for, and measures it again only then.
+            PostMessageW(window, SETTING_CHANGED, NO_SETTING, 0);
+        }
     }
 
     pub(super) fn hide(window: RawWindowHandle, hidden: bool) {
@@ -154,6 +210,16 @@ mod system {
 /// Whether `display` is the screen that the capturer calls `source`.
 pub(crate) fn is_screen(display: DisplayId, source: u64) -> bool {
     cfg!(test) || system::is_screen(u64::from(display), source)
+}
+
+/// Takes from a small window the frame that Windows gives every window, and the room for it: its
+/// upper edge shows as a line where nothing is drawn. Windows asks the window back at once, so this must not be called
+/// while gpui updates anything.
+#[cfg(windows)]
+pub(crate) fn bare(window: RawWindowHandle) {
+    if !cfg!(test) {
+        system::bare(window);
+    }
 }
 
 /// Keeps `window` out of what is shared, or lets it be seen again.
