@@ -47,6 +47,13 @@ impl Write {
                     .await
             }
             Op::TriageIssue { id, action } => self.triage(id, action).await,
+            _ => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    /// The issues that come back: made, archived or brought back.
+    pub(super) async fn repeat_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
             Op::CreateRecurring {
                 id,
                 project,

@@ -5,9 +5,9 @@ use std::time::Duration;
 use domain::{
     Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
     InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, NotificationId, Order, Permission, PlanItem, Priority,
-    ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind, SortKey,
-    StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
+    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PlanItem,
+    Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
+    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
     WorkspaceId, WorkspaceRole,
 };
 use protocol::{
@@ -599,6 +599,7 @@ pub(crate) struct IssueRecord {
     pub(crate) archived: bool,
     pub(crate) parent_id: Option<Uuid>,
     pub(crate) milestone_id: Option<Uuid>,
+    pub(crate) release_id: Option<Uuid>,
     pub(crate) cycle_id: Option<Uuid>,
     pub(crate) labels: Vec<Uuid>,
     /// Days since 1970-01-01.
@@ -640,6 +641,7 @@ impl TryFrom<IssueRecord> for IssueRow {
             archived: record.archived,
             parent: record.parent_id.map(IssueId::from_uuid),
             milestone: record.milestone_id.map(MilestoneId::from_uuid),
+            release: record.release_id.map(MilestoneId::from_uuid),
             cycle: record.cycle_id.map(CycleId::from_uuid),
             labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
             due: record.due.map(Day::from_days),
@@ -675,6 +677,8 @@ pub(crate) struct MilestoneRecord {
     pub(crate) sort_key: String,
     pub(crate) archived: bool,
     pub(crate) dates_locked: bool,
+    pub(crate) kind: String,
+    pub(crate) released: Option<i32>,
 }
 
 impl TryFrom<MilestoneRecord> for MilestoneRow {
@@ -690,7 +694,20 @@ impl TryFrom<MilestoneRecord> for MilestoneRow {
             sort_key: sort_key(record.sort_key)?,
             archived: record.archived,
             dates_locked: record.dates_locked,
+            kind: match record.kind.as_str() {
+                "goal" => MilestoneKind::Goal,
+                "release" => MilestoneKind::Release,
+                _ => return Err(DbError::Stored("milestone kind")),
+            },
+            released: record.released.map(Day::from_days),
         })
+    }
+}
+
+pub(crate) const fn milestone_kind_sql(kind: MilestoneKind) -> &'static str {
+    match kind {
+        MilestoneKind::Goal => "goal",
+        MilestoneKind::Release => "release",
     }
 }
 
@@ -978,7 +995,7 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id, cycle_id,
+               parent_id, milestone_id, release_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, due_minute,
@@ -1447,6 +1464,7 @@ pub(crate) fn activity_field(stored: &str) -> ActivityField {
         "labels" => ActivityField::Labels,
         "parent" => ActivityField::Parent,
         "milestone" => ActivityField::Milestone,
+        "release" => ActivityField::Release,
         "due" => ActivityField::Due,
         "estimate" => ActivityField::Estimate,
         "cycle" => ActivityField::Cycle,

@@ -117,6 +117,7 @@ impl Workspace {
         self.close_timeline(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
             let search =

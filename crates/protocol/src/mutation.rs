@@ -2,9 +2,10 @@
 use domain::{
     AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
     Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
-    MilestoneId, NotificationId, Notify, Order, PlanItem, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId, Shout, SortKey, Span, TemplateId,
-    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
+    MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem, Priority, ProjectId,
+    ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId, Shout, SortKey,
+    Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId,
+    WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -207,6 +208,15 @@ pub enum Op {
         name: String,
         target: Option<Day>,
         sort_key: SortKey,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+        #[serde(default, skip_serializing_if = "crate::row::unset")]
+        kind: MilestoneKind,
+    },
+    /// Project managers only: a milestone's or release's words, day, or that it shipped.
+    UpdateMilestone {
+        id: MilestoneId,
+        patch: MilestonePatch,
     },
     /// When a milestone should be reached, or none; project managers only.
     SetMilestoneTarget {
@@ -767,6 +777,8 @@ pub struct IssuePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<Set<MilestoneId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Set<MilestoneId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycle: Option<Set<CycleId>>,
     /// The whole set, replacing the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -783,6 +795,23 @@ pub struct IssuePatch {
     /// The timeline bar's own colour, `#RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Set<String>>,
+}
+
+/// A milestone's or release's changed fields only, as `IssuePatch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestonePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Set<Day>>,
+    /// The day a release went out; cleared, it is planned again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<Set<Day>>,
+    /// `false` brings it back with the tasks that still name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 /// A project's changed fields only, as `IssuePatch`.

@@ -235,6 +235,7 @@ impl Write {
             r#"SELECT id, target_date - DATE '1970-01-01' AS "target!", dates_locked
                FROM milestones
                WHERE project_id = $1 AND archived_at IS NULL AND target_date IS NOT NULL
+                   AND kind = 'goal'
                ORDER BY sort_key"#,
             project.as_uuid()
         )
@@ -313,12 +314,13 @@ impl Write {
         self.log_milestone(id).await
     }
 
-    async fn log_milestone(&mut self, id: MilestoneId) -> Result<(), MutationError> {
+    pub(super) async fn log_milestone(&mut self, id: MilestoneId) -> Result<(), MutationError> {
         let record = sqlx::query_as!(
             MilestoneRecord,
             r#"SELECT id, project_id, name, description,
                    target_date - DATE '1970-01-01' AS target, sort_key,
-                   archived_at IS NOT NULL AS "archived!", dates_locked
+                   archived_at IS NOT NULL AS "archived!", dates_locked,
+                   kind, released_on - DATE '1970-01-01' AS released
                FROM milestones WHERE id = $1"#,
             id.as_uuid()
         )

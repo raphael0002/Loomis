@@ -335,6 +335,7 @@ impl Write {
             Op::CreateLabel { .. }
             | Op::CreateMilestone { .. }
             | Op::SetMilestoneTarget { .. }
+            | Op::UpdateMilestone { .. }
             | Op::ArchiveAttachment { .. }
             | Op::RenameAttachment { .. }
             | Op::EraseAttachment { .. }
@@ -376,9 +377,8 @@ impl Write {
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
             | Op::CreateIssueFromTemplate { .. }
-            | Op::TriageIssue { .. }
-            | Op::CreateRecurring { .. }
-            | Op::ArchiveRecurring { .. } => self.template_op(op).await,
+            | Op::TriageIssue { .. } => self.template_op(op).await,
+            Op::CreateRecurring { .. } | Op::ArchiveRecurring { .. } => self.repeat_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
             Op::CreateChannel { .. }
             | Op::UpdateChannel { .. }
@@ -805,7 +805,8 @@ impl Write {
                    first_due_date = CASE WHEN ($13 OR $19) AND first_start_date IS NULL
                                          THEN COALESCE(first_due_date, due_date)
                                          ELSE first_due_date END,
-                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END
+                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END,
+                   release_id = CASE WHEN $25 THEN $26 ELSE release_id END
                WHERE id = $1"#,
             id.as_uuid(),
             patch.title,
@@ -831,6 +832,8 @@ impl Write {
             color.and_then(Set::into_option),
             plan.due_minute.is_some(),
             plan.due_minute.and_then(Set::into_option),
+            plan.release.is_some(),
+            plan.release.and_then(Set::into_option),
         )
         .execute(&mut *self.tx)
         .await?;

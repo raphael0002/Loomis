@@ -25,7 +25,8 @@ use protocol::{IssueRow, Op, StateRow};
 
 use super::{
     ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
-    PickPriority, PickStart, PickStatus, TogglePin, ToggleTimer, Workspace, board,
+    PickMilestone, PickPriority, PickRelease, PickStart, PickStatus, TogglePin, ToggleTimer,
+    Workspace, board,
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
@@ -1797,6 +1798,8 @@ pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
         .menu("Labels…", Box::new(PickLabels))
         .menu("Start date…", Box::new(PickStart))
         .menu("Due date…", Box::new(PickDue))
+        .menu("Milestone…", Box::new(PickMilestone))
+        .menu("Release…", Box::new(PickRelease))
         .separator()
         .menu("Start or stop timer", Box::new(ToggleTimer))
         .menu("Copy branch name", Box::new(CopyBranch))

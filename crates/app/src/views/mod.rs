@@ -20,6 +20,7 @@ mod insights;
 mod list;
 mod mention;
 mod menu;
+mod milestones;
 mod mine;
 mod new_issue;
 mod new_project;
@@ -56,8 +57,8 @@ use std::{collections::VecDeque, time::Duration};
 use crate::scale::px;
 use client::{Connection, Engine, EngineError, Prefs, Status, Trouble};
 use domain::{
-    Action, IssueId, Layout, Level, Permission, PlanItem, ProjectId, RepoId, Target, TemplateId,
-    can, loggable,
+    Action, IssueId, Layout, Level, MilestoneKind, Permission, PlanItem, ProjectId, RepoId, Target,
+    TemplateId, can, loggable,
 };
 use gpui_kit::component::{
     Sizable as _,
@@ -68,7 +69,9 @@ use gpui_kit::{
     KeyBinding, MouseButton, MouseMoveEvent, Role, SharedString, Task, Window, actions, div,
     prelude::*,
 };
-use protocol::{InvitationState, LinkState, MyWorkspace, Op, PlanDates, RejectCode};
+use protocol::{
+    InvitationState, IssuePatch, LinkState, MyWorkspace, Op, PlanDates, RejectCode, Set,
+};
 
 use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::tokens};
 use list::IssueList;
@@ -148,6 +151,10 @@ actions!(
         PickEstimate,
         PickParent,
         PickMilestone,
+        PickRelease,
+        OpenMilestones,
+        NewMilestone,
+        NewRelease,
         PickCycle,
         AttachFile,
         PasteFiles,
@@ -404,6 +411,8 @@ pub(crate) struct Workspace {
     /// The current sprint's progress, the next one and the ended ones, shown instead of the
     /// issues while open.
     sprints: Option<sprints::Screen>,
+    /// The milestones and releases, shown instead of the issues while open.
+    milestones: Option<milestones::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
     triage: Option<triage::Triage>,
     /// A project's timeline, shown instead of its issues while open.
@@ -606,6 +615,7 @@ impl Workspace {
             github_connect: None,
             backlog: None,
             sprints: None,
+            milestones: None,
             triage: None,
             timeline: None,
             history: history::History::default(),
@@ -1119,7 +1129,7 @@ impl Workspace {
         else {
             return false;
         };
-        let (name, statuses, people, me) = {
+        let (name, offer, me) = {
             let model = self.engine.model();
             let name = model
                 .project(project)
@@ -1146,12 +1156,26 @@ impl Workspace {
                 })
                 .collect();
             people.sort_by_key(|person| person.slot);
-            (name, statuses, people, model.me())
+            let plans = [MilestoneKind::Goal, MilestoneKind::Release];
+            let plans = plans
+                .into_iter()
+                .flat_map(|kind| model.planned(project, kind));
+            let offer = new_issue::Offer {
+                start: statuses.iter().position(|s| s.id == start).unwrap_or(0),
+                statuses,
+                people,
+                plans: plans
+                    .filter(|row| row.released.is_none())
+                    .map(|row| new_issue::Plan {
+                        id: row.id,
+                        kind: row.kind,
+                        name: row.name.clone().into(),
+                    })
+                    .collect(),
+            };
+            (name, offer, model.me())
         };
-        let at = statuses.iter().position(|s| s.id == start).unwrap_or(0);
-        let dialog = cx.new(|cx| {
-            new_issue::NewIssue::new(name, (title, statuses, at), people, me, window, cx)
-        });
+        let dialog = cx.new(|cx| new_issue::NewIssue::new(name, title, offer, me, window, cx));
         cx.subscribe_in(&dialog, window, move |this, _, made, window, cx| {
             // Enter and Ctrl+Enter can both arrive for one press; the first one closes it. A
             // task that could not be made keeps the modal and its title.
@@ -1179,9 +1203,10 @@ impl Workspace {
             self.show_toast("The task could not be placed. Try again.", cx);
             return false;
         };
+        let id = IssueId::from_uuid(uuid::Uuid::now_v7());
         if self.mutate(
             Op::CreateIssue {
-                id: IssueId::from_uuid(uuid::Uuid::now_v7()),
+                id,
                 project,
                 title: made.title.clone(),
                 description_md: String::new(),
@@ -1193,6 +1218,15 @@ impl Workspace {
             },
             cx,
         ) {
+            let patch = IssuePatch {
+                due: made.due.map(Set::To),
+                milestone: made.milestone.map(Set::To),
+                release: made.release.map(Set::To),
+                ..IssuePatch::default()
+            };
+            if patch != IssuePatch::default() {
+                self.mutate(Op::UpdateIssue { id, patch }, cx);
+            }
             let status = self
                 .engine
                 .model()
@@ -1242,6 +1276,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_triage(window, cx);
         self.close_timeline(window, cx);
         // A project with templates offers them first; the empty issue is one option.
@@ -1316,6 +1351,8 @@ impl Workspace {
             ("backlog", shown)
         } else if let Some(shown) = sprints::render(self, window, cx) {
             ("sprints", shown)
+        } else if let Some(shown) = milestones::render(self, window, cx) {
+            ("milestones", shown)
         } else if let Some(shown) = triage::render(self, window, cx) {
             ("triage", shown)
         } else {
@@ -1343,6 +1380,7 @@ impl Workspace {
         !self.screen_open()
             || self.backlog.is_some()
             || self.sprints.is_some()
+            || self.milestones.is_some()
             || self.github.is_some()
             || self.insights.is_some()
             || self.timeline.is_some()
@@ -1409,6 +1447,7 @@ impl Workspace {
             || self.docs.is_some()
             || self.backlog.is_some()
             || self.sprints.is_some()
+            || self.milestones.is_some()
             || self.triage.is_some()
             || self.timeline.is_some()
     }
@@ -1428,6 +1467,7 @@ impl Workspace {
             self.docs.as_ref().map(|page| &page.focus),
             self.backlog.as_ref().map(|page| &page.focus),
             self.sprints.as_ref().map(|page| &page.focus),
+            self.milestones.as_ref().map(|page| &page.focus),
             self.triage.as_ref().map(|page| &page.focus),
             self.timeline.as_ref().map(|page| &page.focus),
         ];
@@ -1476,6 +1516,9 @@ impl Workspace {
         }
         if self.sprints.is_some() {
             return self.step_sprints(rows, window, cx);
+        }
+        if self.milestones.is_some() {
+            return self.step_milestones(rows, window, cx);
         }
         if self.backlog.is_some() {
             return self.step_backlog(rows, window, cx);
@@ -1606,6 +1649,7 @@ impl Workspace {
             || self.close_github(window, cx)
             || self.close_docs(window, cx)
             || self.close_sprints(window, cx)
+            || self.close_milestones(window, cx)
             || self.close_triage(window, cx)
             || self.close_timeline(window, cx)
             || self.close_panel(window, cx)
@@ -1689,6 +1733,7 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::SetMilestoneTarget { .. }
+        | Op::UpdateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::RenameAttachment { .. }
         | Op::EraseAttachment { .. }
@@ -1841,7 +1886,7 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::ArchiveProject { id, .. } => model.project(*id).is_some(),
         Op::ArchiveCycle { id, .. } => model.cycle(*id).is_some(),
         Op::UpdateCycle { id, .. } | Op::CompleteCycle { id, .. } => cycle_open(model, *id),
-        Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
+        Op::SetMilestoneTarget { .. } | Op::UpdateMilestone { .. } => milestone_there(model, op),
         Op::RestorePlan { dates, link } => plan_there(model, dates, link.as_ref()),
         Op::Reschedule { item, .. } | Op::LockDates { item, .. } => plannable(model, *item),
         Op::LinkTasks { link, .. } => all_plannable(model, [link.before, link.after]),
@@ -1930,6 +1975,15 @@ fn view_open(model: &client::Model, id: domain::ViewId) -> bool {
     model
         .view(id)
         .is_some_and(|view| model.is_open(view.project))
+}
+
+/// Whether the milestone `op` changes is still there; a removed one can only be put back.
+fn milestone_there(model: &client::Model, op: &Op) -> bool {
+    match op {
+        Op::SetMilestoneTarget { id, .. } => model.milestone(*id).is_some_and(|m| !m.archived),
+        Op::UpdateMilestone { id, .. } => model.milestone(*id).is_some(),
+        _ => false,
+    }
 }
 
 fn cycle_open(model: &client::Model, id: domain::CycleId) -> bool {
@@ -2150,6 +2204,7 @@ impl Render for Workspace {
             .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
+            .children(milestones::layer(self, window, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))
             .children(self.picker.as_ref().map(|picker| picker.layer(window, cx)))
@@ -2268,9 +2323,10 @@ fn planning_actions(
         pick(Property::Due),
         pick(Property::Estimate),
     );
-    let (parent, milestone, cycle) = (
+    let (parent, milestone, release, cycle) = (
         pick(Property::Parent),
         pick(Property::Milestone),
+        pick(Property::Release),
         pick(Property::Cycle),
     );
     root.on_action(cx.listener(move |this, _: &PickLabels, window, cx| labels(this, window, cx)))
@@ -2283,6 +2339,7 @@ fn planning_actions(
         .on_action(
             cx.listener(move |this, _: &PickMilestone, window, cx| milestone(this, window, cx)),
         )
+        .on_action(cx.listener(move |this, _: &PickRelease, window, cx| release(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
         .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
@@ -2328,6 +2385,7 @@ fn screen_actions(
         docs::actions,
         backlog::actions,
         sprints::actions,
+        milestones::actions,
         triage::actions,
         timeline::actions,
         project_menu::actions,

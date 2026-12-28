@@ -795,6 +795,11 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|user| model.member(user))
             .map_or_else(|| "a former member".to_owned(), |m| m.name.clone())
     };
+    let planned = |value: Option<&str>| {
+        value
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| model.milestone(id))
+    };
     let did = match row.field {
         ActivityField::Created => "created this task".to_owned(),
         ActivityField::Title => format!("renamed it to “{}”", new.unwrap_or_default()),
@@ -834,12 +839,13 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             ),
             None => "removed the parent issue".to_owned(),
         },
-        ActivityField::Milestone => match new
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| model.milestone(id))
-        {
+        ActivityField::Milestone => match planned(new) {
             Some(milestone) => format!("moved it to the {} milestone", milestone.name),
             None => "removed the milestone".to_owned(),
+        },
+        ActivityField::Release => match planned(new) {
+            Some(release) => format!("put it in the {} release", release.name),
+            None => "took it out of its release".to_owned(),
         },
         ActivityField::Cycle => match new
             .and_then(|id| id.parse().ok())

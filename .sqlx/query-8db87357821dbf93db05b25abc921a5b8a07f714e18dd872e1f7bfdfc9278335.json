@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id, cycle_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, due_minute,\n               estimate_points AS estimate,\n               start_date - DATE '1970-01-01' AS start,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\",\n               triage, dates_locked, first_start_date - DATE '1970-01-01' AS first_start,\n               first_due_date - DATE '1970-01-01' AS first_due, bar_color\n           FROM issues ORDER BY project_id, number",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id, release_id, cycle_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, due_minute,\n               estimate_points AS estimate,\n               start_date - DATE '1970-01-01' AS start,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\",\n               triage, dates_locked, first_start_date - DATE '1970-01-01' AS first_start,\n               first_due_date - DATE '1970-01-01' AS first_due, bar_color\n           FROM issues WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -143,6 +143,17 @@
       },
       {
         "ordinal": 13,
+        "name": "release_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "release_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
         "name": "cycle_id",
         "type_info": "Uuid",
         "origin": {
@@ -153,19 +164,19 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "labels!",
         "type_info": "UuidArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "due",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "due_minute",
         "type_info": "Int2",
         "origin": {
@@ -176,7 +187,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "estimate",
         "type_info": "Int2",
         "origin": {
@@ -187,19 +198,19 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "start",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "logged!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "triage",
         "type_info": "Bool",
         "origin": {
@@ -210,7 +221,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "dates_locked",
         "type_info": "Bool",
         "origin": {
@@ -221,19 +232,19 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "first_start",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "first_due",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "bar_color",
         "type_info": "Text",
         "origin": {
@@ -245,7 +256,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
@@ -262,6 +275,7 @@
       true,
       true,
       true,
+      true,
       null,
       null,
       true,
@@ -275,5 +289,5 @@
       true
     ]
   },
-  "hash": "e22ae6ff8043716e2a0a52d1542fdcca0b7baecb3fa577808223434782edd28b"
+  "hash": "8db87357821dbf93db05b25abc921a5b8a07f714e18dd872e1f7bfdfc9278335"
 }

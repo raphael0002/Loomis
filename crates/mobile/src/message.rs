@@ -3,7 +3,7 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, Day, Health, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, Notify, Presence, Priority, ProjectId,
+    LabelId, MessageId, MilestoneId, NotificationId, Notify, Presence, Priority, ProjectId, Reach,
     Reaction, RingsFrom, Shout, Shown, StatusCategory, TimeEntryId, UserId, WorkflowStateId,
     WorkspaceId,
 };
@@ -155,6 +155,33 @@ pub enum Call {
     MoveMilestone {
         id: MilestoneId,
         day: Day,
+    },
+    /// A new milestone of a project, or a release.
+    MakePlan {
+        project: ProjectId,
+        release: bool,
+        name: String,
+        about: String,
+        day: Option<Day>,
+    },
+    EditPlan {
+        id: MilestoneId,
+        name: String,
+        about: String,
+        day: Option<Day>,
+    },
+    /// Its tasks stay, without it.
+    RemovePlan {
+        id: MilestoneId,
+    },
+    /// A release went out today. Its unfinished tasks go to `rest`: another release, this one
+    /// again to stay, or none.
+    Ship {
+        id: MilestoneId,
+        rest: Option<MilestoneId>,
+    },
+    Unship {
+        id: MilestoneId,
     },
     /// Replies with the channel's id; opens the one that is there already.
     OpenDirect {
@@ -478,6 +505,12 @@ pub enum TaskChange {
     Archived {
         value: bool,
     },
+    Milestone {
+        value: Option<MilestoneId>,
+    },
+    Release {
+        value: Option<MilestoneId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +540,10 @@ pub enum Screen {
         id: IssueId,
     },
     Timeline {
+        id: ProjectId,
+    },
+    /// A project's milestones and releases.
+    Plans {
         id: ProjectId,
     },
     Inbox,
@@ -551,6 +588,7 @@ pub enum Event {
     Project(ProjectData),
     Task(Box<TaskData>),
     Timeline(TimelineData),
+    Plans(PlansData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
@@ -998,6 +1036,8 @@ pub struct TaskData {
     /// Markdown.
     pub description: String,
     pub start: Option<Day>,
+    pub milestone: Option<PlanRef>,
+    pub release: Option<PlanRef>,
     pub archived: bool,
     pub parent: Option<Task>,
     pub subtasks: Vec<Task>,
@@ -1020,6 +1060,44 @@ pub struct Options {
     pub states: Vec<State>,
     pub labels: Vec<Label>,
     pub people: Vec<Person>,
+    pub milestones: Vec<PlanRef>,
+    pub releases: Vec<PlanRef>,
+}
+
+/// A milestone or release that a task can name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRef {
+    pub id: MilestoneId,
+    pub name: String,
+    pub day: Option<Day>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlansData {
+    pub today: Day,
+    pub project: ProjectRef,
+    /// Late ones first, reached ones last.
+    pub milestones: Vec<Plan>,
+    pub releases: Vec<Plan>,
+    /// Whether this person may make and change them.
+    pub can_plan: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub id: MilestoneId,
+    pub name: String,
+    /// What it is for, in a line; may be empty.
+    pub about: String,
+    pub day: Option<Day>,
+    /// The day a release went out.
+    pub released: Option<Day>,
+    pub done: u32,
+    pub total: u32,
+    pub reach: Reach,
+    /// Open ones first.
+    pub tasks: Vec<Task>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

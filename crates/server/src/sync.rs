@@ -1626,7 +1626,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id, cycle_id,
+               parent_id, milestone_id, release_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
                due_date - DATE '1970-01-01' AS due, due_minute,
@@ -1682,7 +1682,7 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         db::MilestoneRecord,
         r#"SELECT id, project_id, name, description,
                target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!",
-               dates_locked
+               dates_locked, kind, released_on - DATE '1970-01-01' AS released
            FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key"#
     )
     .fetch_all(&mut **tx)

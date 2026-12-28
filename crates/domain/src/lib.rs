@@ -134,10 +134,10 @@ pub use permission::{
 };
 pub use planning::{
     ATTACHMENT_LINK_SECS, ATTACHMENT_MAX_BYTES, ATTACHMENT_NAME_MAX, ESTIMATE_MAX, LABEL_NAME_MAX,
-    LABELS_PER_ISSUE_MAX, MILESTONE_NAME_MAX, RECURRENCE_EVERY_MAX, RECURRENCE_PER_RUN_MAX,
-    TEMPLATE_NAME_MAX, attachment_mime, attachment_name, check_work_week, creates_cycle,
-    day_off_name, estimate, issue_labels, label_color, label_name, milestone_name, recurrence_due,
-    template_name,
+    LABELS_PER_ISSUE_MAX, MILESTONE_NAME_MAX, MilestoneKind, RECURRENCE_EVERY_MAX,
+    RECURRENCE_PER_RUN_MAX, Reach, TEMPLATE_NAME_MAX, attachment_mime, attachment_name,
+    check_work_week, creates_cycle, day_off_name, estimate, issue_labels, label_color, label_name,
+    milestone_about, milestone_name, milestone_reach, recurrence_due, template_name,
 };
 pub use project::{
     Health, PROJECT_NAME_MAX, Visibility, health, leaf_progress, project_name, shown_health,

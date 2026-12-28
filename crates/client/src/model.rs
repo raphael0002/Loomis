@@ -16,7 +16,7 @@ use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
     ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow,
     InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
-    MilestoneLinkRow, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
+    MilestoneLinkRow, MilestonePatch, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
     ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
     RoleRow, Row, SavedMessageRow, Set, StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow,
     WebhookRow, WeekApprovalRow, WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
@@ -408,9 +408,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         } => Some(Entity::Reaction((*comment, me, *reaction))),
         Op::ReadNotifications { .. } => Some(Entity::Inbox),
         Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
-        Op::CreateMilestone { id, .. } | Op::SetMilestoneTarget { id, .. } => {
-            Some(Entity::Milestone(*id))
-        }
+        Op::CreateMilestone { id, .. }
+        | Op::SetMilestoneTarget { id, .. }
+        | Op::UpdateMilestone { id, .. } => Some(Entity::Milestone(*id)),
         // Completing one moves issues too: see `moves_many`.
         Op::CreateCycle { id, .. }
         | Op::ArchiveCycle { id, .. }
@@ -633,6 +633,7 @@ impl Model {
                 self.project_inverse(op)
             }
             Op::SetMilestoneTarget { id, .. } => self.target_inverse(*id),
+            Op::UpdateMilestone { id, patch } => self.milestone_inverse(*id, patch),
             Op::EditComment { .. } | Op::ArchiveComment { .. } | Op::React { .. } => {
                 self.comment_inverse(op)
             }
@@ -843,6 +844,7 @@ impl Model {
             archived: patch.archived.map(|_| was.archived),
             parent: patch.parent.map(|_| Set::from_option(was.parent)),
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
+            release: patch.release.map(|_| Set::from_option(was.release)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
             due: (ends || patch.due.is_some()).then(|| Set::from_option(was.due)),
             // Clearing the date took the time with it.
@@ -864,6 +866,19 @@ impl Model {
     fn target_inverse(&self, id: MilestoneId) -> Option<Op> {
         let target = self.milestone(id)?.target;
         Some(Op::SetMilestoneTarget { id, target })
+    }
+
+    /// `inverse` for a milestone's or release's patched fields.
+    fn milestone_inverse(&self, id: MilestoneId, patch: &MilestonePatch) -> Option<Op> {
+        let was = self.milestone(id)?;
+        let patch = MilestonePatch {
+            name: patch.name.as_ref().map(|_| was.name.clone()),
+            description: patch.description.as_ref().map(|_| was.description.clone()),
+            target: patch.target.map(|_| Set::from_option(was.target)),
+            released: patch.released.map(|_| Set::from_option(was.released)),
+            archived: patch.archived.map(|_| was.archived),
+        };
+        Some(Op::UpdateMilestone { id, patch })
     }
 
     /// `inverse` for a project's dates, its patched fields or its archived state.
@@ -1303,6 +1318,13 @@ fn apply_create_project(me: UserId, rows: &mut Rows, op: &Op) {
     }
 }
 
+fn move_issue(rows: &mut Rows, id: IssueId, state: WorkflowStateId, sort_key: &SortKey) {
+    if let Some(issue) = rows.issues.get_mut(&id) {
+        issue.state = state;
+        issue.sort_key = sort_key.clone();
+    }
+}
+
 /// The optimistic effect of `op`. A create never overwrites a row the server already confirmed.
 fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
     match op {
@@ -1317,12 +1339,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             id,
             state,
             sort_key,
-        } => {
-            if let Some(issue) = rows.issues.get_mut(id) {
-                issue.state = *state;
-                issue.sort_key = sort_key.clone();
-            }
-        }
+        } => move_issue(rows, *id, *state, sort_key),
         Op::SaveView { .. } | Op::ArchiveView { .. } => apply_view_op(me, rows, op),
         Op::InviteMember { .. }
         | Op::SetMemberRole { .. }
@@ -1345,6 +1362,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::SetMilestoneTarget { .. }
+        | Op::UpdateMilestone { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
         | Op::UpdateCycle { .. }
@@ -1437,6 +1455,7 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         archived: false,
         parent: None,
         milestone: None,
+        release: None,
         cycle: None,
         labels: Vec::new(),
         due: None,

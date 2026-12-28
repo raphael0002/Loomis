@@ -79,6 +79,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         if self.triage.is_none() {
             self.close_picker(window, cx);
             let screen = Triage {

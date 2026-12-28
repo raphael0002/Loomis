@@ -379,6 +379,10 @@ fn changed_fields(before: Option<&IssueRow>, after: &IssueRow) -> Vec<Entry> {
         let milestone = |issue: &IssueRow| issue.milestone.map(|id| id.to_string());
         entries.push(("milestone", milestone(before), milestone(after)));
     }
+    if before.release != after.release {
+        let release = |issue: &IssueRow| issue.release.map(|id| id.to_string());
+        entries.push(("release", release(before), release(after)));
+    }
     if before.cycle != after.cycle {
         let cycle = |issue: &IssueRow| issue.cycle.map(|id| id.to_string());
         entries.push(("cycle", cycle(before), cycle(after)));

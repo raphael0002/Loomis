@@ -1,11 +1,13 @@
 //! The New task modal (`Main.dc.html:301-318`): where the task goes, its title, the status it
-//! starts in and who it is for. Enter in the title or Ctrl+Enter anywhere creates, as Create task
+//! starts in, who it is for, when it is due and the milestone and release it goes into. Enter in the title or Ctrl+Enter anywhere creates, as Create task
 //! does; Esc, Close and Cancel put it away.
+use std::rc::Rc;
+
 use crate::scale::px;
-use domain::{UserId, WorkflowStateId};
+use domain::{Day, DomainError, MilestoneId, MilestoneKind, UserId, WorkflowStateId, parse_day};
 use gpui_kit::{
-    BoxShadow, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role, SharedString,
-    Stateful, Subscription, Toggled, Window, actions,
+    App, BoxShadow, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role,
+    SharedString, Stateful, Subscription, Toggled, Window, actions,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
@@ -14,7 +16,11 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{Dismiss, FocusNext, FocusPrevious};
+use super::{
+    Dismiss, FocusNext, FocusPrevious,
+    picker::field::{DayEvent, DayField},
+    planning::today,
+};
 use crate::{
     icons::Icon,
     theme::{self, StatusLook},
@@ -32,6 +38,9 @@ pub(super) struct Submitted {
     pub(super) title: String,
     pub(super) state: WorkflowStateId,
     pub(super) assignee: Option<UserId>,
+    pub(super) due: Option<Day>,
+    pub(super) milestone: Option<MilestoneId>,
+    pub(super) release: Option<MilestoneId>,
 }
 
 /// A status the task can start in, as its chip shows it.
@@ -48,6 +57,23 @@ pub(super) struct Person {
     pub(super) slot: ui::Face,
 }
 
+/// A milestone or release the task can go into.
+pub(super) struct Plan {
+    pub(super) id: MilestoneId,
+    pub(super) kind: MilestoneKind,
+    pub(super) name: SharedString,
+}
+
+/// What the task can be given when it is made.
+pub(super) struct Offer {
+    /// In board order; the task starts in the one at `start`.
+    pub(super) statuses: Vec<Status>,
+    pub(super) start: usize,
+    pub(super) people: Vec<Person>,
+    /// Milestones, then releases.
+    pub(super) plans: Vec<Plan>,
+}
+
 pub(super) struct NewIssue {
     project: SharedString,
     title: Entity<InputState>,
@@ -55,34 +81,64 @@ pub(super) struct NewIssue {
     state: usize,
     people: Vec<Person>,
     assignee: Option<UserId>,
+    plans: Vec<Plan>,
+    milestone: Option<MilestoneId>,
+    release: Option<MilestoneId>,
+    /// The due date as text, and the field with its calendar around it.
+    due: Entity<InputState>,
+    day: Entity<DayField>,
     /// Whether the title holds only spaces: Create task fades.
     blank: bool,
     close: FocusHandle,
-    /// One per status chip, then one per person.
+    /// One per status chip, then one per person, then one per milestone and release.
     chips: Vec<FocusHandle>,
     cancel: FocusHandle,
     create: FocusHandle,
     error: Option<&'static str>,
-    _events: Subscription,
+    late: Option<&'static str>,
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<Submitted> for NewIssue {}
 
 impl NewIssue {
-    /// `statuses` are in board order, the task starting in the one at `start`; it goes to `me`
-    /// when they are among `people`.
+    /// The task goes to `me` when they are among the people offered.
     pub(super) fn new(
         project: SharedString,
-        (title, statuses, start): (&str, Vec<Status>, usize),
-        people: Vec<Person>,
+        title: &str,
+        offer: Offer,
         me: UserId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Offer {
+            statuses,
+            start,
+            people,
+            plans,
+        } = offer;
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Task title")
                 .default_value(title.to_owned())
+        });
+        let due = cx.new(|cx| InputState::new(window, cx).placeholder("Due date"));
+        let day = cx.new(|cx| {
+            let label = ("new-issue-due", "Due date");
+            DayField::new(label, due.clone(), Rc::new(|_| true), window, cx)
+        });
+        let typed = cx.subscribe_in(&due, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) && this.due(cx).is_ok() {
+                this.late = None;
+                cx.notify();
+            }
+        });
+        let picked = cx.subscribe_in(&day, window, |this, _, event, window, cx| match event {
+            DayEvent::Picked => {
+                this.late = None;
+                cx.notify();
+            }
+            DayEvent::Enter => this.submit(window, cx),
         });
         let events = cx.subscribe_in(
             &input,
@@ -91,7 +147,9 @@ impl NewIssue {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
                 InputEvent::Change => {
                     this.blank = input.read(cx).value().trim().is_empty();
-                    this.error = None;
+                    if !this.blank {
+                        this.error = None;
+                    }
                     cx.notify();
                 }
                 InputEvent::Focus | InputEvent::Blur => {}
@@ -99,7 +157,7 @@ impl NewIssue {
         );
         input.update(cx, |input, cx| input.focus(window, cx));
         let stop = |cx: &mut Context<Self>| cx.focus_handle().tab_stop(true);
-        let chips = (0..statuses.len() + people.len())
+        let chips = (0..statuses.len() + people.len() + plans.len())
             .map(|_| stop(cx))
             .collect();
         Self {
@@ -109,13 +167,19 @@ impl NewIssue {
             statuses,
             assignee: people.iter().any(|p| p.user == me).then_some(me),
             people,
+            plans,
+            milestone: None,
+            release: None,
+            due,
+            day,
             blank: title.trim().is_empty(),
             close: stop(cx),
             chips,
             cancel: stop(cx),
             create: stop(cx),
             error: None,
-            _events: events,
+            late: None,
+            _events: [events, typed, picked],
         }
     }
 
@@ -128,22 +192,44 @@ impl NewIssue {
             cx.notify();
             return;
         };
+        let Ok(due) = self.due(cx) else {
+            self.late = Some("Pick a day, or type one such as Dec 31.");
+            self.day.update(cx, |day, cx| day.mark_wrong(true, cx));
+            self.due.update(cx, |due, cx| due.focus(window, cx));
+            return cx.notify();
+        };
         cx.emit(Submitted {
             title,
             state,
             assignee: self.assignee,
+            due,
+            milestone: self.milestone,
+            release: self.release,
         });
+    }
+
+    /// The day in the field, if there is one.
+    fn due(&self, cx: &App) -> Result<Option<Day>, DomainError> {
+        match self.due.read(cx).value().trim() {
+            "" => Ok(None),
+            due => parse_day(due, today()).map(Some),
+        }
     }
 
     /// Tab stays inside the modal, in the order it is drawn.
     fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let mut stops = vec![self.close.clone(), self.title.focus_handle(cx)];
-        stops.extend(self.chips.iter().cloned());
+        let first = self.statuses.len() + self.people.len();
+        stops.extend(self.chips[..first].iter().cloned());
+        let due = stops.len();
+        stops.push(self.due.focus_handle(cx));
+        stops.extend(self.chips[first..].iter().cloned());
         stops.extend([self.cancel.clone(), self.create.clone()]);
+        let away = if self.day.read(cx).is_open() { due } else { 1 };
         let at = stops
             .iter()
             .position(|stop| stop.contains_focused(window, cx))
-            .unwrap_or(1);
+            .unwrap_or(away);
         let count = stops.len().cast_signed();
         let next = (at.cast_signed() + step).rem_euclid(count).cast_unsigned();
         stops[next].focus(window, cx);
@@ -241,6 +327,53 @@ impl NewIssue {
         div().flex().flex_wrap().gap(px(6.)).children(chips)
     }
 
+    /// The milestones or the releases as chips; picking the chosen one again takes it back. None
+    /// while the project has none of that kind.
+    fn plan_chips(
+        &self,
+        kind: MilestoneKind,
+        p: &theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let page = tokens::page(p.mode);
+        let (title, icon, chosen) = match kind {
+            MilestoneKind::Goal => ("Milestone", Icon::Flag, self.milestone),
+            MilestoneKind::Release => ("Release", Icon::Release, self.release),
+        };
+        let offset = self.statuses.len() + self.people.len();
+        let plans = self.plans.iter().enumerate();
+        let chips: Vec<_> = plans
+            .filter(|(_, plan)| plan.kind == kind)
+            .map(|(at, plan)| {
+                let id = plan.id;
+                let on = chosen == Some(id);
+                chip(
+                    ("plan", at),
+                    format!("plan-{}", plan.name),
+                    format!("{title} {}", plan.name),
+                    on,
+                    &self.chips[offset + at],
+                    p,
+                )
+                .max_w(px(220.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .child(ui::icon(icon, 13., page.mu))
+                .child(div().min_w_0().truncate().child(plan.name.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let next = (!on).then_some(id);
+                    match kind {
+                        MilestoneKind::Goal => this.milestone = next,
+                        MilestoneKind::Release => this.release = next,
+                    }
+                    cx.notify();
+                }))
+            })
+            .collect();
+        (!chips.is_empty())
+            .then(|| part(title, &page).child(div().flex().flex_wrap().gap(px(6.)).children(chips)))
+    }
+
     fn footer(&self, p: &theme::Palette, cx: &mut Context<Self>) -> Div {
         let page = tokens::page(p.mode);
         div()
@@ -276,6 +409,17 @@ impl NewIssue {
     }
 }
 
+/// A named part of the modal; what it holds goes under its name.
+fn part(title: &'static str, page: &tokens::PageColors) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(
+        div()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(page.mu)
+            .child(title),
+    )
+}
+
 /// A 30 px chip that picks one option: `pri` edge and `seg` fill when chosen (`Main.dc.html:309`).
 fn chip(
     id: (&'static str, usize),
@@ -307,7 +451,7 @@ fn chip(
 }
 
 impl Render for NewIssue {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let page = tokens::page(p.mode);
         let title = Styled::h(
@@ -321,19 +465,32 @@ impl Render for NewIssue {
         .text_size(px(18.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx);
+        let late = self.late;
         let body = div()
+            .id("new-issue-body")
+            .max_h(window.viewport_size().height * 0.7)
+            .overflow_y_scroll()
             .pt(px(10.))
             .px(px(18.))
             .pb(px(14.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(14.))
             .child(title)
             .when_some(self.error, |body, error| {
                 body.child(ui::field_error("issue-error", error, &p))
             })
-            .child(self.status_chips(&p, cx))
-            .child(self.people_chips(&p, cx));
+            .child(part("Status", &page).child(self.status_chips(&p, cx)))
+            .when(!self.people.is_empty(), |body| {
+                body.child(part("Assignee", &page).child(self.people_chips(&p, cx)))
+            })
+            .child(
+                part("Due date", &page)
+                    .child(div().max_w(px(220.)).child(self.day.clone()))
+                    .children(late.map(|late| ui::field_error("issue-late", late, &p))),
+            )
+            .children(self.plan_chips(MilestoneKind::Goal, &p, cx))
+            .children(self.plan_chips(MilestoneKind::Release, &p, cx));
         div()
             .absolute()
             .inset_0()
@@ -360,7 +517,7 @@ impl Render for NewIssue {
                     }))
                     // A title already typed is not thrown away by a stray press.
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                        if this.blank {
+                        if this.blank && !this.day.read(cx).is_open() {
                             window.dispatch_action(Box::new(Dismiss), cx);
                         }
                     }))

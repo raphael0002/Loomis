@@ -99,6 +99,7 @@ impl Workspace {
             self.docs.as_ref().map(|page| &page.walk.scroll),
             self.backlog.as_ref().map(|page| &page.walk.scroll),
             self.sprints.as_ref().map(|page| &page.walk.scroll),
+            self.milestones.as_ref().map(|page| &page.walk.scroll),
             self.triage.as_ref().map(|page| &page.scroll),
         ];
         pages.into_iter().flatten().next()

@@ -18,7 +18,8 @@ use uuid::Uuid;
 use super::{
     super::{
         LogTime, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
-        PickParent, PickPriority, PickStart, PickStatus, ToggleDone, ToggleTimer, Workspace,
+        PickParent, PickPriority, PickRelease, PickStart, PickStatus, ToggleDone, ToggleTimer,
+        Workspace,
         panel::{Property, priority_label},
         people::clock,
         picker::Value,
@@ -579,6 +580,7 @@ pub(in crate::views) fn row_actions(
     let region = picks::<PickEstimate>(region, Property::Estimate, cx);
     let region = picks::<PickParent>(region, Property::Parent, cx);
     let region = picks::<PickMilestone>(region, Property::Milestone, cx);
+    let region = picks::<PickRelease>(region, Property::Release, cx);
     let region = picks::<PickCycle>(region, Property::Cycle, cx);
     let region = on_row::<ToggleTimer>(region, cx, |this, id, _, cx| this.toggle_timer_on(id, cx));
     let region = on_row::<ToggleDone>(region, cx, |this, id, _, cx| this.toggle_task_done(id, cx));

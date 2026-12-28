@@ -2,10 +2,10 @@
 use domain::{
     Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
     Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
-    LinkedMoves, MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
-    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
-    WorkflowStateId, WorkspaceRole,
+    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PlanItem,
+    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId,
+    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +179,9 @@ pub struct IssueRow {
     pub parent: Option<IssueId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<MilestoneId>,
+    /// The milestone of kind release it ships in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<MilestoneId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycle: Option<CycleId>,
     /// Sorted, each once.
@@ -417,6 +420,7 @@ pub enum ActivityField {
     Labels,
     Parent,
     Milestone,
+    Release,
     Due,
     Estimate,
     Cycle,
@@ -449,6 +453,11 @@ pub struct MilestoneRow {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "unset")]
     pub dates_locked: bool,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub kind: MilestoneKind,
+    /// The day a release went out; `None` while it is planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<Day>,
 }
 
 /// A time box in a project, from its first to its last day. `number` is 0 until the server numbers
@@ -534,7 +543,7 @@ pub struct TimeEntryRow {
     pub archived: bool,
 }
 
-fn unset<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn unset<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 

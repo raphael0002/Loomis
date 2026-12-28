@@ -114,6 +114,9 @@ icons! {
     Timeline => stroke "1.8", "M4 6h9M8 12h12M4 18h7";
     Backlog => stroke "1.8", "M4 6h16M4 12h16M4 18h10";
     Flag => stroke "1.8", "M5 21V4h11l-2 4l2 4H5";
+    // A version's tag, and an arrow back to before.
+    Release => stroke "1.8", "M12.6 3H5a2 2 0 0 0-2 2v7.6a2 2 0 0 0 .6 1.4l7.4 7.4a2 2 0 0 0 2.8 0l7.6-7.6a2 2 0 0 0 0-2.8L14 3.6A2 2 0 0 0 12.6 3zM8 8h.01";
+    Undo => stroke "1.8", "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
     Forward => stroke "1.8", "M9 6l6 6l-6 6";
