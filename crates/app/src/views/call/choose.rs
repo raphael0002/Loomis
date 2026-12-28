@@ -120,7 +120,7 @@ impl Workspace {
         open
     }
 
-    pub(super) fn close_showing(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::views) fn close_showing(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.calls.choosing.take() else {
             return;
         };

@@ -15,6 +15,7 @@ use super::{
     tile,
 };
 use crate::{
+    front,
     icons::Icon,
     scale::px,
     theme::{self, Palette},
@@ -140,6 +141,12 @@ impl Workspace {
         }
     }
 
+    /// In a call that no small window shows, or on a Mac, where putting Loomis away takes that
+    /// window along.
+    pub(crate) fn call_is_unseen(&self) -> bool {
+        self.calls.current.is_some() && (crate::keys::MAC || !self.calls.small.by_itself)
+    }
+
     fn is_small(&self, cx: &App) -> bool {
         (self.calls.small.window).is_some_and(|window| cx.windows().contains(&window))
     }
@@ -189,7 +196,20 @@ impl Workspace {
         let small = &mut self.calls.small;
         small.away = channel;
         small.by_itself = false;
+        let hidden = small.hidden;
         close(small.window.take(), cx);
+        // The call goes on: something has to show it, if only in the taskbar.
+        if let Some(main) = self
+            .calls
+            .rings
+            .main_window()
+            .filter(|_| hidden && channel.is_some())
+        {
+            cx.defer(move |cx| {
+                // Loomis may be closing.
+                let _ = main.update(cx, |_, window, _| front::to_taskbar(window));
+            });
+        }
     }
 
     /// Whom the small window shows: the loudest of the others, then whoever that was last.

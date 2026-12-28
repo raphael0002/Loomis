@@ -366,6 +366,9 @@ pub(in crate::views) fn page(
     )
 }
 
+/// From this width on, the buttons of a call's head say what they do.
+const WORDS: f32 = 640.;
+
 /// The channel, how long this person is in, how good the connection is, and what can be opened.
 fn head(
     this: &Workspace,
@@ -411,11 +414,13 @@ fn head(
     let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
         this.toggle_call_chat(window, cx);
     };
+    // The call's name goes before the words of the buttons where there is no room for both.
+    let words = current.is_none_or(|call| !(1. ..WORDS).contains(&call.screen.size.get().0));
     let messages = kit::button("call-chat", label, &page, press, cx)
         .h(px(32.))
         .when(shown, |button| button.bg(page.sel))
         .child(ui::icon(Icon::Chat, 14., page.tx3))
-        .child("Chat")
+        .when(words, |button| button.child("Chat"))
         .when(unread > 0 && !shown, |button| {
             button.child(
                 div()
@@ -435,7 +440,7 @@ fn head(
         kit::button("call-invite", "Ring people into the call", &page, press, cx)
             .h(px(32.))
             .child(ui::icon(Icon::Invite, 14., page.tx3))
-            .child("Invite")
+            .when(words, |button| button.child("Invite"))
     });
     let icon = if direct { Icon::Phone } else { Icon::Voice };
     div()

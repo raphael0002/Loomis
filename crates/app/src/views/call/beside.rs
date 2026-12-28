@@ -157,8 +157,8 @@ pub(super) fn keep_place<V: Beside>(
     cx.on_release(move |this, cx| {
         drop(follows);
         let (at, moved) = (at.get(), at.get() - opened);
-        // A pixel more or less is how the system rounds.
-        if moved.x.abs().max(moved.y.abs()) < gpui_kit::px(2.) {
+        // Losing its frame moves a new window by a few pixels, and the system rounds.
+        if moved.x.abs().max(moved.y.abs()) < gpui_kit::px(12.) {
             return;
         }
         #[expect(clippy::cast_possible_truncation, reason = "a place on a screen")]

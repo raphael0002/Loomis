@@ -41,7 +41,10 @@ use crate::{
         mine,
         panel::Property,
         people::kit,
-        planning::{chat_clock_at, date_text, day_at, day_heading, issue_key, size_text, today},
+        planning::{
+            chat_clock_at, date_text, day_and_minute, day_at, day_heading, issue_key, size_text,
+            today,
+        },
     },
 };
 
@@ -342,7 +345,7 @@ fn card(
         state.category,
         StatusCategory::Done | StatusCategory::Canceled
     );
-    let today = today();
+    let now = day_and_minute();
     Some(Card {
         issue: issue.id,
         title: issue.title.clone(),
@@ -350,8 +353,8 @@ fn card(
         status: state.name.clone(),
         look: StatusLook::of(state),
         assignee: issue.assignee.map(|user| who(model, slots, user)),
-        due: mine::task::due_label(issue.due, done, today),
-        late: !done && issue.due.is_some_and(|due| due < today),
+        due: mine::task::due_label((issue.due, issue.due_minute), done, now),
+        late: !done && (issue.due).is_some_and(|due| domain::is_late(due, issue.due_minute, now)),
     })
 }
 
@@ -786,6 +789,8 @@ struct Deed {
     /// What can be done about a call: its button, and whom to call; nobody for the call itself.
     call: Option<(&'static str, Option<UserId>)>,
     icon: Icon,
+    /// A call that `me` did not take.
+    missed: bool,
 }
 
 fn read_event(this: &Workspace, id: MessageId) -> Option<Deed> {
@@ -819,12 +824,14 @@ fn read_event(this: &Workspace, id: MessageId) -> Option<Deed> {
         Some(_) => Icon::Phone,
         None => Icon::Pin,
     };
+    let missed = state == Some(CallState::Missed) && !mine;
     Some(Deed {
         done,
         time,
         about,
         call,
         icon,
+        missed,
     })
 }
 
@@ -875,12 +882,14 @@ fn event(
         about,
         call,
         icon,
+        missed,
     } = deed;
     let focus = chat.row(spot, cx).tab_stop(last);
     let menu = chat.menu_on() == Some(spot);
     let active = chat.hovered == Some(spot) || menu || focus.contains_focused(window, cx);
     let page = tokens::page(p.mode);
     let (hov, ink) = (page.hov, page.tx);
+    let own = if missed { page.bad } else { page.mu };
     let text = div()
         .id(SharedString::from(format!(
             "chat-event-{}-{id}",
@@ -936,13 +945,11 @@ fn event(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .child(ui::icon(icon, 13., page.mu)),
+                .child(ui::icon(icon, 13., own)),
         )
-        .child(text)
+        .child(text.when(missed, |text| text.text_color(own)))
+        .child(div().flex_none().text_size(px(11.5)).child(time))
         .children(call.map(|call| call_button(spot, call, &page, cx)))
-        .when(active, |row| {
-            row.child(div().flex_none().text_size(px(11.5)).child(time))
-        })
         .into_any_element()
 }
 

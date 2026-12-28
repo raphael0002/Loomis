@@ -79,14 +79,17 @@ pub(super) struct Rings {
     keys: Option<Subscription>,
 }
 
+impl Rings {
+    /// The window of Loomis itself.
+    pub(super) fn main_window(&self) -> Option<AnyWindowHandle> {
+        self.main
+    }
+}
+
 #[cfg(test)]
 impl Rings {
     pub(super) fn forget_main(&mut self) {
         self.main = None;
-    }
-
-    pub(super) fn main_window(&self) -> Option<AnyWindowHandle> {
-        self.main
     }
 
     pub(super) fn heard(&self) -> Option<Sound> {
@@ -794,8 +797,7 @@ fn card(
         .child(words);
     let label = format!("{} {}. {}", shown.who.name, shown.does, shown.place);
     let selector = format!("ring-card-{}", shown.who.first().to_lowercase());
-    let grip = ui::icon(Icon::Grip, 13., page.b4).into_any_element();
-    let top = beside::top(theme::logo(px(18.), p), "Incoming call", &page, [grip]);
+    let top = beside::top(theme::logo(px(18.), p), "Incoming call", &page, None);
     beside::floating(p)
         .id(format!("ring-card-{channel}"))
         .debug_selector(move || selector)
