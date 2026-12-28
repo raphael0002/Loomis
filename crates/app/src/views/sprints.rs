@@ -351,6 +351,7 @@ impl Workspace {
                         .and_then(|label| model.label(*label))
                         .map(|label| label.name.clone()),
                     due: issue.due,
+                    due_minute: issue.due_minute,
                     points: issue.estimate,
                     who,
                 });

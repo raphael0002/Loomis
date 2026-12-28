@@ -1,7 +1,8 @@
 //! A sprint's tasks: grouped by status on Active, where they can be picked, dragged between
 //! groups and added from the backlog, and in one list on Upcoming (`Sprints.dc.html`).
 use domain::{
-    Day, IssueId, Priority, ProjectId, StatusCategory, WorkflowStateId, backlog_rank, in_backlog,
+    Day, IssueId, Priority, ProjectId, StatusCategory, WorkflowStateId, backlog_rank, due_as,
+    in_backlog,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -15,7 +16,7 @@ use super::{
         backlog::open_sprints,
         board::DraggedCard,
         picker::Value,
-        planning::{issue_key, points_text, today},
+        planning::{day_and_minute, issue_key, points_text, today},
     },
     Sprint, Tab,
     kit::{self, Person},
@@ -53,6 +54,7 @@ pub(super) struct Task {
     pub(super) priority: Priority,
     pub(super) label: Option<String>,
     pub(super) due: Option<Day>,
+    pub(super) due_minute: Option<u16>,
     pub(super) points: Option<u16>,
     pub(super) who: Option<Person>,
 }
@@ -528,6 +530,11 @@ fn row(
         (screen.walk.picked.contains(&id), screen.drag == Some(id))
     });
     let done = task.slot == 3;
+    let due = if done {
+        task.due
+    } else {
+        due_as(task.due, task.due_minute, day_and_minute())
+    };
     // The page is 58 px wider than its cards; the design hides cells by the page's width.
     let width = line.width + 58.;
     let (middle, wide) = (width > 720., width > 900.);
@@ -562,7 +569,7 @@ fn row(
         let look = page.status_pills[task.slot];
         row.child(kit::status(at, &task.status, look, cx))
     })
-    .child(kit::due(at, (task.due, done, today()), &page, cx))
+    .child(kit::due(at, (due, done, today()), &page, cx))
     .when(middle, |row| {
         row.child(kit::estimate(at, task.points, &page, cx))
     })
