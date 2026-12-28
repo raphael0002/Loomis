@@ -117,6 +117,33 @@ pub async fn check_role(pool: &PgPool) -> Result<(), DbError> {
 
 pub async fn migrate(pool: &PgPool) -> Result<(), DbError> {
     sqlx::migrate!("../../migrations").run(pool).await?;
+    let workspaces = sqlx::query_scalar!("SELECT workspace_id FROM jobs WHERE kind = 'nightly'")
+        .fetch_all(pool)
+        .await?;
+    for workspace in workspaces {
+        tell_roles(pool, WorkspaceId::from_uuid(workspace)).await?;
+    }
+    Ok(())
+}
+
+/// Logs every role without a change since the last migration. A migration may give roles rights
+/// and writes no change of its own, so an app that knew the roles before would keep the old ones.
+async fn tell_roles(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+    let mut tx = begin_write(pool, workspace).await?;
+    let told = sqlx::query_scalar!(
+        "SELECT entity_id FROM change_log WHERE entity = 'role' \
+         AND created_at > (SELECT max(installed_on) FROM _sqlx_migrations)"
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for role in role_rows(&mut tx, None).await? {
+        let id = role.id.as_uuid();
+        if !told.contains(&id) {
+            let row = Row::Role(role);
+            log_change(&mut tx, workspace, None, None, &row, id, "update").await?;
+        }
+    }
+    tx.commit().await?;
     Ok(())
 }
 
