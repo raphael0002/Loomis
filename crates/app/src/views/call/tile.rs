@@ -272,7 +272,7 @@ fn blank(seat: &Seat, film: Film, hidden: bool, small: bool, cx: &mut Context<Wo
         };
         let stop = on_stage("call-tile-stop", "Stop sharing your screen", stop, cx);
         return column
-            .child(line("Everyone in the call sees your screen".to_owned()))
+            .child(line("Everyone in the call sees what you share".to_owned()))
             .child(stop.bg(tokens::DANGER_FILL).child("Stop sharing"));
     }
     if hidden {
