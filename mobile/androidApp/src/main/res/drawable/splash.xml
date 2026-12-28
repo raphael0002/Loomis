@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The mark grows from two corners and locks, once the launcher has opened the window.
+    The mark grows from its two round ends and locks, once the launcher has opened the window.
     Opening.kt draws it whole, at the same size and place, and carries on from there.
 -->
 <animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -16,23 +16,23 @@
                 android:translateY="160">
                 <group
                     android:name="top"
-                    android:pivotX="40"
-                    android:pivotY="40"
+                    android:pivotX="72"
+                    android:pivotY="51"
                     android:scaleX="0"
                     android:scaleY="0">
                     <path
                         android:fillColor="@color/mark"
-                        android:pathData="M76 40H180A36 36 0 0 1 216 76V78A6 6 0 0 1 210 84H150V111A6 6 0 0 1 144 117H84V144A6 6 0 0 1 78 150H46A6 6 0 0 1 40 144V76A36 36 0 0 1 76 40Z" />
+                        android:pathData="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109Z" />
                 </group>
                 <group
                     android:name="bottom"
-                    android:pivotX="216"
-                    android:pivotY="216"
+                    android:pivotX="184"
+                    android:pivotY="205"
                     android:scaleX="0"
                     android:scaleY="0">
                     <path
                         android:fillColor="@color/mark"
-                        android:pathData="M180 216H76A36 36 0 0 1 40 180V178A6 6 0 0 1 46 172H106V145A6 6 0 0 1 112 139H172V112A6 6 0 0 1 178 106H210A6 6 0 0 1 216 112V180A36 36 0 0 1 180 216Z" />
+                        android:pathData="M211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z" />
                 </group>
             </group>
         </vector>

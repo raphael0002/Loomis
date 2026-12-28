@@ -1,5 +1,5 @@
 //! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
-//! Sprints, Backlog, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
+//! Sprints, Backlog, Milestones & releases, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
 //! a project from the keyboard, Left closes it.
 use crate::keys::hint;
 use crate::ui::tokens;
@@ -34,11 +34,13 @@ enum Page {
     Sprints,
     /// Opens Sprints until the Backlog page lands (UX-06 step 6).
     Backlog,
+    /// The milestones and releases.
+    Planned,
     Docs,
     Github,
     Budget,
     Reports,
-    /// Opens the Timeline.
+    /// Opens on the milestones page.
     Milestone(MilestoneId),
 }
 
@@ -50,11 +52,12 @@ impl Page {
             Self::Timeline => ("timeline", Icon::Timeline),
             Self::Sprints => ("sprints", Icon::Sprint),
             Self::Backlog => ("backlog", Icon::Backlog),
+            Self::Planned => ("milestones", Icon::Flag),
             Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
             Self::Budget => ("budget", Icon::NavRates),
             Self::Reports => ("reports", Icon::Reports),
-            Self::Milestone(_) => ("milestone", Icon::Flag),
+            Self::Milestone(_) => ("milestone", Icon::Due),
         }
     }
 }
@@ -67,6 +70,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Docs)
     } else if this.sprints.is_some() {
         Some(Page::Sprints)
+    } else if this.milestones.is_some() {
+        Some(Page::Planned)
     } else if this.backlog.is_some() {
         Some(Page::Backlog)
     } else if this.timeline.is_some() {
@@ -105,7 +110,9 @@ impl Workspace {
             Page::Github => self.open_github(window, cx),
             Page::Budget => self.open_budget(window, cx),
             Page::Reports => self.open_reports(window, cx),
-            Page::Timeline | Page::Milestone(_) => self.open_timeline(window, cx),
+            Page::Timeline => self.open_timeline(window, cx),
+            Page::Planned => self.open_milestones(window, cx),
+            Page::Milestone(id) => self.show_milestone(id, window, cx),
         }
     }
 }
@@ -393,6 +400,7 @@ fn pages(
         (Page::Timeline, "Timeline"),
         (Page::Sprints, "Sprints"),
         (Page::Backlog, "Backlog"),
+        (Page::Planned, "Milestones & releases"),
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),
         (Page::Budget, "Time & budget"),

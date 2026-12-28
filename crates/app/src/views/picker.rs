@@ -52,6 +52,7 @@ pub(super) enum Value {
     Label(LabelId),
     Parent(Option<IssueId>),
     Milestone(Option<MilestoneId>),
+    Release(Option<MilestoneId>),
     Cycle(Option<CycleId>),
     Start(Option<Day>),
     Due(Option<Day>),

@@ -163,6 +163,9 @@ private data object MainRoute
 private data class TaskRoute(val id: String)
 
 @Serializable
+private data class PlansRoute(val project: String)
+
+@Serializable
 private data class ChatRoute(val channel: String, val thread: String? = null, val at: String? = null)
 
 @Serializable
@@ -269,6 +272,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
     val sheets = remember { Sheets<Over>() }
     val recent = remember { mutableStateListOf<Task>() }
     val entered = remember { arrayOfNulls<Any>(1) }
+    val unsent = remember { mutableMapOf<String, String>() }
     val here by rememberUpdatedState(LocalHere.current)
     val me = session.me.id
     val taskDraft = rememberSaveable(stateSaver = jsonSaver(TaskDraft.serializer())) { mutableStateOf(TaskDraft()) }
@@ -309,6 +313,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 place.view = view
                 tab(Tab.Tasks)
             }
+            override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
             override fun spot(spot: Spot, day: Int?) {
                 when (spot) {
                     Spot.Inbox, Spot.Chat -> {
@@ -364,6 +369,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             val gone = when (screen) {
                 is Screen.Task -> "That task is no longer here".takeIf { entry.taskId == screen.id }
                 is Screen.Chat -> "That chat is no longer here".takeIf { entry.chat == screen }
+                is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
                 is Screen.Project, is Screen.Timeline -> {
                     val id = (screen as? Screen.Project)?.id ?: (screen as Screen.Timeline).id
                     if (place.project == id) place.project = null
@@ -447,7 +453,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
         sheets.show(Over.Update(found))
     }
 
-    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalEntered provides entered) {
+    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
         // What sheets and tabs open with is there before they do, so none of them starts empty and jumps.
@@ -479,6 +485,9 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
                 is Over.Share -> ShareSheet(sheet.task, closed)
                 is Over.Facts -> ProjectFacts(sheet.project, closed)
+                is Over.PlanOf -> PlanPicker(sheet.task, sheet.kind, closed)
+                is Over.Plan -> PlanSheet(sheet.project, sheet.id, closed)
+                is Over.NewPlan -> NewPlanSheet(sheet.project, sheet.kind, sheet.into, closed)
                 Over.People -> PeopleSheet(closed)
                 Over.Saved -> KeptSheet(null, null, closed)
                 Over.NewChannel -> ChannelSheet(closed)
@@ -536,6 +545,7 @@ internal enum class Way { Page, Jump, Stay }
 internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat != top) Way.Page else if (at != null) Way.Jump else Way.Stay
 
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
+private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
 private val NavBackStackEntry.chat: Screen.Chat? get() = if (destination.hasRoute<ChatRoute>()) toRoute<ChatRoute>().let { Screen.Chat(it.channel, it.thread) } else null
 
 /** Pages slide over the tabs from the side and back out. The timer opens out of its place above the bar. */
@@ -560,6 +570,7 @@ private fun Pages(nav: NavHostController, place: Place) {
     ) {
         composable<MainRoute> { Main(place) }
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
+        composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
         composable<ChatRoute> { entry ->
             val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }

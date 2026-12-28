@@ -17,6 +17,7 @@ use crate::{
 
 mod chat;
 mod people;
+mod plans;
 mod time;
 
 pub(crate) use chat::{
@@ -134,6 +135,11 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::SetManager { .. }
         | Call::KeepOut(_)
         | Call::LetIn { .. }) => people::ops(&model, &view, call)?,
+        call @ (Call::MakePlan { .. }
+        | Call::EditPlan { .. }
+        | Call::RemovePlan { .. }
+        | Call::Ship { .. }
+        | Call::Unship { .. }) => plans::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })
 }
@@ -174,6 +180,8 @@ fn patch(change: TaskChange) -> Result<IssuePatch, String> {
         TaskChange::Start { value } => patch.start = Some(Set::from_option(value)),
         TaskChange::Estimate { value } => patch.estimate = Some(Set::from_option(value)),
         TaskChange::Archived { value } => patch.archived = Some(value),
+        TaskChange::Milestone { value } => patch.milestone = Some(Set::from_option(value)),
+        TaskChange::Release { value } => patch.release = Some(Set::from_option(value)),
     }
     Ok(patch)
 }
@@ -271,6 +279,7 @@ pub(crate) fn back(model: &Model, op: &Op) -> Option<Op> {
             None
         }
         Op::LogTime { id, .. } => Some(time::archive(*id)),
+        Op::CreateMilestone { id, .. } => Some(plans::archive(*id)),
         Op::SubmitWeek { week_start, .. } => Some(Op::WithdrawWeek {
             week_start: *week_start,
         }),

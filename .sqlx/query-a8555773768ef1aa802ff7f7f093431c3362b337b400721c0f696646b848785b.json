@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT cm.user_id, cm.notify, c.kind,\n               coalesce(cm.muted_until > now(), false) AS \"muted!\"\n           FROM channel_members cm JOIN channels c ON c.id = cm.channel_id\n           WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.read_up_to < $3\n             AND NOT EXISTS (SELECT 1 FROM notifications n\n                             WHERE n.message_id = $4 AND n.user_id = cm.user_id)",
+  "query": "SELECT cm.user_id, cm.notify,\n               coalesce(cm.muted_until > now(), false) AS \"muted!\"\n           FROM channel_members cm\n           WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.read_up_to < $3\n             AND NOT EXISTS (SELECT 1 FROM notifications n\n                             WHERE n.message_id = $4 AND n.user_id = cm.user_id)",
   "describe": {
     "columns": [
       {
@@ -27,17 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "kind",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "channels",
-            "name": "kind"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "muted!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -54,9 +43,8 @@
     "nullable": [
       false,
       false,
-      false,
       null
     ]
   },
-  "hash": "370bf1bd07114d23513e9de805093f6bf209e31a86f97ac87cb559d4591a0401"
+  "hash": "a8555773768ef1aa802ff7f7f093431c3362b337b400721c0f696646b848785b"
 }

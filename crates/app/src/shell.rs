@@ -983,7 +983,6 @@ impl Shell {
 
     /// The left half: the mark over the step the sign-in is at.
     fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = tokens::page(theme::palette(cx).mode);
         let step = match &self.screen {
             Screen::SignIn {
                 attempt: None,
@@ -997,16 +996,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(
-                div()
-                    .size(px(44.))
-                    .rounded(px(12.))
-                    .bg(page.pri)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::icon(Icon::MarkLarge, 22., page.onpri)),
-            )
+            .child(theme::logo(px(44.)))
             .child(step)
             .with_animation(
                 "sign-in-form",

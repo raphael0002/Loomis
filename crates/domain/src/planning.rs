@@ -1,6 +1,8 @@
 //! Labels, milestones, sub-issues, estimates and attachments: the rules every writer checks.
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Day, DomainError, IssueId};
 
 pub const LABEL_NAME_MAX: usize = 40;
@@ -21,6 +23,60 @@ pub fn label_name(raw: &str) -> Result<&str, DomainError> {
 /// A milestone name: trimmed, 1–80 characters.
 pub fn milestone_name(raw: &str) -> Result<&str, DomainError> {
     name(raw, MILESTONE_NAME_MAX)
+}
+
+/// Longest description of a milestone, in characters.
+const MILESTONE_ABOUT_MAX: usize = 280;
+
+/// What a milestone stands for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MilestoneKind {
+    /// A point the project should reach.
+    #[default]
+    Goal,
+    /// A version that ships on a day.
+    Release,
+}
+
+/// A milestone's description: trimmed, on one line, at most 280 characters; empty for none.
+pub fn milestone_about(raw: &str) -> Result<String, DomainError> {
+    let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > MILESTONE_ABOUT_MAX {
+        return Err(DomainError::NameTooLong);
+    }
+    Ok(line)
+}
+
+/// Where a milestone or release stands, in the order its page lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Reach {
+    /// Its day has passed with work left.
+    Late,
+    Upcoming,
+    /// Nobody gave it a day yet.
+    Undated,
+    /// Everything in it is done, or it went out.
+    Reached,
+}
+
+/// Where a milestone stands with `done` of `total` tasks finished. A release is reached once it
+/// went out, not when its tasks are done; one that is ready still has to ship.
+pub fn milestone_reach(
+    kind: MilestoneKind,
+    (target, released): (Option<Day>, Option<Day>),
+    (done, total): (u32, u32),
+    today: Day,
+) -> Reach {
+    let reached = match kind {
+        MilestoneKind::Goal => total > 0 && done >= total,
+        MilestoneKind::Release => released.is_some(),
+    };
+    match target {
+        _ if reached => Reach::Reached,
+        None => Reach::Undated,
+        Some(day) if day < today => Reach::Late,
+        Some(_) => Reach::Upcoming,
+    }
 }
 
 /// Longest name of a company day off, in characters.

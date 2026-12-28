@@ -454,7 +454,7 @@ fn hours(card: &Card, p: &Palette) -> Stateful<Div> {
     )
 }
 
-/// Board, List and Timeline, then the view bar (search and Filter) and New task
+/// Board, List, Timeline and Milestones, then the view bar (search and Filter) and New task
 /// (`Main.dc.html:84-106`).
 fn toolbar(
     this: &Workspace,
@@ -479,16 +479,31 @@ fn toolbar(
     .min_w(px(92.))
     .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
     .child("Timeline");
+    let milestones = milestones_tab(&this.layout_tabs[3], p, cx);
     let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
         .child(tab(Layout::Board, &this.layout_tabs[1]))
         .child(tab(Layout::List, &this.layout_tabs[0]))
-        .child(timeline);
+        .child(timeline)
+        .child(milestones);
     let new_issue = this.list.can_create().then(|| {
         new_task("new-issue", &this.list.new_issue, fit, p)
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
     });
     let row = div().flex().items_center().gap(px(10.)).child(tabs);
     tool_rows(row, bar, new_issue, fit)
+}
+
+/// Milestones and releases are a page of their own too.
+pub(super) fn milestones_tab(
+    focus: &FocusHandle,
+    p: &Palette,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let id = "layout-Milestones".into();
+    segmented::tab(id, "Milestones", false, focus, Size::Large, p.mode)
+        .min_w(px(92.))
+        .on_click(cx.listener(|this, _, window, cx| this.open_milestones(window, cx)))
+        .child("Milestones")
 }
 
 /// The Board or List tab.

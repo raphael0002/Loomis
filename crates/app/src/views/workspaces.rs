@@ -142,6 +142,15 @@ impl Workspace {
         if loaded && self.connection == Connection::Online && cx.has_global::<Waiting>() {
             let waiting = cx.global_mut::<Waiting>();
             waiting.looks = waiting.looks.saturating_add(1);
+            let first = waiting.looks == 1;
+            let to = waiting.link.as_ref().map(|link| link.workspace);
+            let known = to.is_none_or(|to| {
+                to == self.engine.workspace() || self.workspaces.iter().any(|w| w.id == to)
+            });
+            // Just joined, on the page of its invitation.
+            if first && !known {
+                self.load_workspaces(window, cx);
+            }
         }
         self.follow_link(window, cx);
     }

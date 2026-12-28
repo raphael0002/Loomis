@@ -256,7 +256,7 @@ pub(super) fn pane(
     conversation: &Conversation,
     notification: NotificationId,
     details: (bool, &FocusHandle),
-    open: &FocusHandle,
+    open: Option<&FocusHandle>,
     composer: Div,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
@@ -320,12 +320,13 @@ pub(super) fn pane(
         .child(composer)
 }
 
-/// Status, the task and its project, the Details toggle and Open task (`Inbox.dc.html:80-90`).
+/// Status, the task and its project, the Details toggle and, given its focus, Open task
+/// (`Inbox.dc.html:80-90`).
 fn header(
     conversation: &Conversation,
     notification: NotificationId,
     (details, toggle): (bool, &FocusHandle),
-    open: &FocusHandle,
+    open: Option<&FocusHandle>,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -370,7 +371,7 @@ fn header(
                 }))
                 .child(ui::icon(Icon::TaskDetails, 15., page.tx2)),
         )
-        .child(
+        .children(open.map(|open| {
             div()
                 .id("inbox-open")
                 .role(Role::Button)
@@ -392,8 +393,8 @@ fn header(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notification(notification, window, cx);
                 }))
-                .child("Open task"),
-        )
+                .child("Open task")
+        }))
 }
 
 /// The key and title, and the project and status under them.

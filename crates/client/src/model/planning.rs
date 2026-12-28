@@ -1,12 +1,13 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
 use domain::{
-    AttachmentId, CycleId, Day, IssueId, LabelId, LinkRule, MilestoneId, ProjectId, held_days,
-    issue_labels, overlaps, unfinished,
+    AttachmentId, CycleId, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind, ProjectId,
+    held_days, issue_labels, milestone_about, milestone_name, overlaps, progress_step, unfinished,
 };
 use protocol::{
     Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
-    MilestoneRow, Op, ProjectPatch, ProjectRow, RecurringRow, TemplateRow, TriageAction,
+    MilestonePatch, MilestoneRow, Op, ProjectPatch, ProjectRow, RecurringRow, Set, TemplateRow,
+    TriageAction,
 };
 use uuid::Uuid;
 
@@ -163,13 +164,18 @@ impl Model {
         self.shown.labels.get(&id)
     }
 
-    /// The project's live milestones, in plan order.
+    /// The project's live milestones, in plan order; releases are not among them.
     pub fn milestones(&self, project: ProjectId) -> Vec<&MilestoneRow> {
+        self.planned(project, MilestoneKind::Goal)
+    }
+
+    /// The project's live milestones or releases, in plan order.
+    pub fn planned(&self, project: ProjectId, kind: MilestoneKind) -> Vec<&MilestoneRow> {
         let mut milestones: Vec<_> = self
             .shown
             .milestones
             .values()
-            .filter(|m| m.project == project && !m.archived)
+            .filter(|m| m.project == project && m.kind == kind && !m.archived)
             .collect();
         milestones.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.cmp(&b.id)));
         milestones
@@ -177,6 +183,45 @@ impl Model {
 
     pub fn milestone(&self, id: MilestoneId) -> Option<&MilestoneRow> {
         self.shown.milestones.get(&id)
+    }
+
+    /// The tasks in a milestone or release, by number.
+    pub fn tasks_of(&self, milestone: &MilestoneRow) -> Vec<&IssueRow> {
+        let mut tasks: Vec<_> = self
+            .shown
+            .issues
+            .values()
+            .filter(|issue| {
+                let inside = match milestone.kind {
+                    MilestoneKind::Goal => issue.milestone,
+                    MilestoneKind::Release => issue.release,
+                };
+                inside == Some(milestone.id) && !issue.archived && !issue.triage
+            })
+            .collect();
+        tasks.sort_by_key(|issue| issue.number);
+        tasks
+    }
+
+    /// The tasks in a milestone or release that are neither done nor canceled.
+    pub fn unfinished_of(&self, milestone: &MilestoneRow) -> Vec<IssueId> {
+        let tasks = self.tasks_of(milestone).into_iter();
+        tasks
+            .filter(|issue| {
+                let state = self.shown.states.get(&issue.state);
+                state.is_none_or(|state| unfinished(state.category))
+            })
+            .map(|issue| issue.id)
+            .collect()
+    }
+
+    /// How many of `tasks` are done, and of how many; canceled ones do not count.
+    pub fn progress_of(&self, tasks: &[&IssueRow]) -> (u32, u32) {
+        tasks
+            .iter()
+            .filter_map(|issue| self.shown.states.get(&issue.state))
+            .map(|state| progress_step(state.category))
+            .fold((0, 0), |sum, step| (sum.0 + step.0, sum.1 + step.1))
     }
 
     /// The project's live cycles, by first day.
@@ -314,6 +359,9 @@ pub(super) fn apply_patch(issue: &mut IssueRow, patch: &IssuePatch) {
     if let Some(milestone) = patch.milestone {
         issue.milestone = milestone.into_option();
     }
+    if let Some(release) = patch.release {
+        issue.release = release.into_option();
+    }
     if let Some(cycle) = patch.cycle {
         issue.cycle = cycle.into_option();
     }
@@ -401,9 +449,24 @@ fn patch_project(row: &mut ProjectRow, patch: &ProjectPatch) {
     }
 }
 
-fn set_milestone_target(rows: &mut Rows, id: MilestoneId, target: Option<Day>) {
-    if let Some(row) = rows.milestones.get_mut(&id) {
-        row.target = target;
+fn update_milestone(rows: &mut Rows, id: MilestoneId, patch: &MilestonePatch) {
+    let Some(row) = rows.milestones.get_mut(&id) else {
+        return;
+    };
+    if let Some(Ok(name)) = patch.name.as_deref().map(milestone_name) {
+        name.clone_into(&mut row.name);
+    }
+    if let Some(Ok(about)) = patch.description.as_deref().map(milestone_about) {
+        row.description = about;
+    }
+    if let Some(target) = patch.target {
+        row.target = target.into_option();
+    }
+    if let Some(released) = patch.released {
+        row.released = released.into_option();
+    }
+    if let Some(archived) = patch.archived {
+        row.archived = archived;
     }
 }
 
@@ -473,7 +536,14 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
             apply_project_op(rows, op);
         }
-        Op::SetMilestoneTarget { id, target } => set_milestone_target(rows, *id, *target),
+        Op::SetMilestoneTarget { id, target } => {
+            let patch = MilestonePatch {
+                target: Some(Set::from_option(*target)),
+                ..MilestonePatch::default()
+            };
+            update_milestone(rows, *id, &patch);
+        }
+        Op::UpdateMilestone { id, patch } => update_milestone(rows, *id, patch),
         Op::CreateTemplate { .. }
         | Op::ArchiveTemplate { .. }
         | Op::CreateRecurring { .. }
@@ -501,16 +571,20 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
             name,
             target,
             sort_key,
+            description,
+            kind,
         } => {
             rows.milestones.entry(*id).or_insert_with(|| MilestoneRow {
                 id: *id,
                 project: *project,
                 name: name.trim().to_owned(),
-                description: String::new(),
+                description: milestone_about(description).unwrap_or_default(),
                 target: *target,
                 sort_key: sort_key.clone(),
                 archived: false,
                 dates_locked: false,
+                kind: *kind,
+                released: None,
             });
         }
         Op::CreateCycle { .. }
@@ -612,6 +686,7 @@ fn apply_template_op(rows: &mut Rows, op: &Op) {
                     archived: false,
                     parent: None,
                     milestone: None,
+                    release: None,
                     cycle: None,
                     labels: shape.labels.clone(),
                     due: None,

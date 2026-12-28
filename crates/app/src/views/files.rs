@@ -28,7 +28,7 @@ mod text;
 mod viewer;
 
 pub(super) use card::{
-    art_or_tile, cover, file_keys, more, section, sending, takes_files, tile, trash_button,
+    art_or_tile, cover, file_keys, more, row, section, sending, takes_files, tile, trash_button,
 };
 pub(super) use popup::layers;
 pub(super) use viewer::{CONTEXT, From, Viewer, layer};

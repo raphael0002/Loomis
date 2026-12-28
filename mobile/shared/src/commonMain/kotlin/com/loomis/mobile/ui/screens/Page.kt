@@ -96,6 +96,15 @@ sealed interface Over {
     data class Edit(val task: Task, val field: Field) : Over
     data class Share(val task: Task) : Over
     data class Facts(val project: ProjectRef) : Over
+
+    /** Which milestone or release a task is in. */
+    data class PlanOf(val task: Task, val kind: PlanKind) : Over
+
+    /** One milestone or release: how it stands, its tasks, and what can be done with it. */
+    data class Plan(val project: String, val id: String) : Over
+
+    /** A new one, for the task [into] when that asked for it. */
+    data class NewPlan(val project: String, val kind: PlanKind, val into: Task? = null) : Over
     data object People : Over
     data object Saved : Over
     data object NewChannel : Over
@@ -123,6 +132,9 @@ interface Go {
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
+
+    /** The milestones and releases of a project. */
+    fun plans(project: String)
     fun spot(spot: Spot, day: Int? = null)
 
     /** One sheet at a time: from within another, it waits until that one has gone. */
@@ -148,6 +160,9 @@ val LocalSession = staticCompositionLocalOf<Session.SignedIn> { error("not signe
 
 /** Tasks that were opened, the latest first. */
 internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>() }
+
+/** Comments that were begun on tasks and not sent: they are there again when the task is. */
+internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, String>() }
 
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
@@ -217,13 +232,12 @@ private fun Who() {
 
 /** The head of a page over the tabs. */
 @Composable
-internal fun PageHead(line: Boolean = false, end: @Composable () -> Unit = { }, middle: @Composable RowScope.() -> Unit) {
-    val go = LocalGo.current
+internal fun PageHead(line: Boolean = false, onBack: () -> Unit = LocalGo.current::back, end: @Composable () -> Unit = { }, middle: @Composable RowScope.() -> Unit) {
     Row(
         (if (line) Modifier.underline() else Modifier).fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp, bottom = if (line) 8.dp else 4.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconAction(Icons.Back, "Back", go::back)
+        IconAction(Icons.Back, "Back", onBack)
         middle()
         end()
     }

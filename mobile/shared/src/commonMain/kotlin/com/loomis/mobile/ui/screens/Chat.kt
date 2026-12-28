@@ -64,6 +64,9 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.CallWent
@@ -197,6 +200,10 @@ private sealed interface ChatOver {
 
     /** So many people would be told. */
     data class Tell(val people: Int) : ChatOver
+    data class DropFile(val file: Going) : ChatOver
+
+    /** The change to a message is lost, [then] comes what was asked for. */
+    class StopEdit(val then: () -> Unit) : ChatOver
     data object Attach : ChatOver
     data object Smile : ChatOver
     data object Bell : ChatOver
@@ -288,6 +295,8 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     var about by rememberSaveable { mutableStateOf<String?>(null) }
     var edits by rememberSaveable { mutableStateOf(false) }
     var quiet by rememberSaveable { mutableStateOf(prefs.quiet) }
+    // What the message being changed said before.
+    var edited by rememberSaveable { mutableStateOf("") }
     // What was half written when changing a message began; it comes back afterwards.
     var aside by rememberSaveable(stateSaver = jsonSaver(Unsent.serializer())) { mutableStateOf(Unsent()) }
     var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -391,6 +400,15 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         aside = Unsent()
     }
 
+    fun changed() = edits && words.text.trim().toString() != edited
+
+    /** Leaves the message that is being edited, and asks first when it was changed. */
+    fun stopEdit(then: () -> Unit = {}) {
+        if (changed()) return sheets.show(ChatOver.StopEdit(then))
+        if (edits) resume()
+        then()
+    }
+
     fun send(asked: Boolean = false) {
         val text = words.text.trim().toString()
         if (text.isEmpty() || data == null || sending.busy) return
@@ -474,19 +492,23 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     val deeds = remember(finder, go, actions, browser) { object : Deeds, Talk {
         override fun about(message: Message) = sheets.show(ChatOver.About(message))
         override fun reply(message: Message) {
-            if (edits) resume()
-            about = message.id
-            quiet = prefs.quiet
-            write.value = true
+            stopEdit {
+                about = message.id
+                quiet = prefs.quiet
+                write.value = true
+            }
         }
 
         override fun edit(message: Message) {
-            if (!edits) aside = unsent()
-            about = message.id
-            edits = true
-            picked = message.mentions
-            words.setTextAndPlaceCursorAtEnd(message.text)
-            write.value = true
+            stopEdit {
+                aside = unsent()
+                about = message.id
+                edits = true
+                edited = message.text.trim()
+                picked = message.mentions
+                words.setTextAndPlaceCursorAtEnd(message.text)
+                write.value = true
+            }
         }
 
         override fun jump(id: String) {
@@ -518,8 +540,9 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
     } }
 
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = changed()) { stopEdit(go::back) }
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
-        PageHead(line = true, end = {
+        PageHead(line = true, onBack = { stopEdit(go::back) }, end = {
             if (thread == null && data != null) {
                 if (data.pins > 0) PinsButton(data.pins) { sheets.show(ChatOver.Pins) }
                 if (data.chat.calls) CallButton(data.chat)
@@ -540,9 +563,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
         data?.going?.forEach { file ->
             key(file.id) {
-                GoingRow(file, { actions.send(Call.RetryFile(file.id)) }) {
-                    actions.send(Call.CancelFile(file.id)) { reply -> reply.read(Unsent.serializer())?.let { answer(it.replyTo, it.quiet) } }
-                }
+                GoingRow(file, { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
             }
         }
         if (data?.canPost == false) {
@@ -567,7 +588,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                         }
                     }
                 },
-            ) { if (edits) resume() else about = null }
+            ) { if (edits) stopEdit() else about = null }
         }
         val name = data?.chat?.let { it.person?.first ?: it.name }.orEmpty()
         WriteBar(
@@ -607,9 +628,16 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 "Send it",
                 { send(asked = true) },
                 sheets::closed,
-                no = "Go back",
                 needs = true,
             )
+            is ChatOver.DropFile -> Confirm(
+                "Do not send this file?",
+                "“${sheet.file.name}” has not gone out yet. To send it later, choose it again.",
+                "Do not send",
+                { actions.send(Call.CancelFile(sheet.file.id)) { reply -> reply.read(Unsent.serializer())?.let { answer(it.replyTo, it.quiet) } } },
+                sheets::closed,
+            )
+            is ChatOver.StopEdit -> Confirm("Discard your change?", "The message stays as it was, and what you wrote is lost.", "Discard", { resume(); sheet.then() }, sheets::closed, no = "Keep writing")
             ChatOver.Attach -> Sheet("Add to message", sheets::closed) { close ->
                 val after = { act: () -> Unit -> { close(); act() } }
                 SheetRows {

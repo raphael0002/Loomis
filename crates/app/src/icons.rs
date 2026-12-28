@@ -63,9 +63,10 @@ icons! {
     DatesLocked => stroke "1.8", "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
     OpenTask => stroke "1.8", "M5 5h14v14H5zM9 9h6M9 13h6";
     Milestone => fill "M14.83 2.1L21.9 9.17A4 4 0 0 1 21.9 14.83L14.83 21.9A4 4 0 0 1 9.17 21.9L2.1 14.83A4 4 0 0 1 2.1 9.17L9.17 2.1A4 4 0 0 1 14.83 2.1z";
-    Mark => stroke "3", "M7 7v10M12 7v6M17 7v8";
-    // The sign-in screen's mark, spinner and lock (SignIn.dc.html:77, 107, 268).
-    MarkLarge => stroke "2.6", "M7 7v10M12 7v6M17 7v8";
+    // The Loomis mark, for its tile. This cut sits on whole pixels at 16 px.
+    Mark => raw "0 0 256 256", r#"<path d="M48 56A24 24 0 0 1 96 56L96 112A48 48 0 0 0 144 160L144 208A96 96 0 0 1 48 112ZM208 200A24 24 0 0 1 160 200L160 144A48 48 0 0 0 112 96L112 48A96 96 0 0 1 208 144Z"/>"#;
+    MarkLarge => raw "-45 -45 346 346", r#"<path d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/>"#;
+    // The sign-in screen's spinner and lock (SignIn.dc.html:107, 268).
     Spinner => stroke "2.4", "M12 3a9 9 0 1 0 9 9";
     Vault => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";
     ReadAll => stroke "1.9", "M2 12l5 5L18 6M12 16l1 1L22 8";
@@ -114,6 +115,9 @@ icons! {
     Timeline => stroke "1.8", "M4 6h9M8 12h12M4 18h7";
     Backlog => stroke "1.8", "M4 6h16M4 12h16M4 18h10";
     Flag => stroke "1.8", "M5 21V4h11l-2 4l2 4H5";
+    // A version's tag, and an arrow back to before.
+    Release => stroke "1.8", "M12.6 3H5a2 2 0 0 0-2 2v7.6a2 2 0 0 0 .6 1.4l7.4 7.4a2 2 0 0 0 2.8 0l7.6-7.6a2 2 0 0 0 0-2.8L14 3.6A2 2 0 0 0 12.6 3zM8 8h.01";
+    Undo => stroke "1.8", "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
     Forward => stroke "1.8", "M9 6l6 6l-6 6";
@@ -146,6 +150,7 @@ icons! {
     NavIntegrations => stroke "1.8", "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4";
     GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
     // The Inbox's conversations (`Inbox.dc.html`).
+    Tag => stroke "1.8", "M4 4h7.500l8.500 8.500l-7.500 7.500L4 11.500zM8.200 8.200h.01";
     Hash => stroke "1.8", "M5 9h15M4 15h15M10 4L8 20M16 4l-2 16";
     Edit => stroke "1.8", "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4";
     Emoji => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM8.5 14.5c1.8 2.2 5.2 2.2 7 0M9 9.5h.01M15 9.5h.01";
@@ -159,7 +164,6 @@ icons! {
     GroupLines => stroke "1.8", "M4 5h16M4 10h10M4 15h16M4 20h10";
     PlusThin => stroke "1.8", "M12 5v14M5 12h14";
     Cancel => stroke "1.8", "M6 6l12 12M18 6L6 18";
-    BulkStatus => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";

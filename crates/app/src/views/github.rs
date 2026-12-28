@@ -117,6 +117,7 @@ impl Workspace {
         self.close_timeline(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         if self.github.is_none() {
             self.close_picker(window, cx);
             let search =
@@ -385,7 +386,13 @@ pub(super) struct Line {
     /// "Open", "Draft", "Merged" or "Closed"; "Branch · deleted"; "Commit a1b2c3d".
     meta: String,
     url: String,
-    closed: bool,
+    state: GitState,
+}
+
+impl Line {
+    pub(super) const fn id(&self) -> GitLinkId {
+        self.id
+    }
 }
 
 /// The issue's GitHub links (`Main.dc.html:253`).
@@ -424,7 +431,7 @@ pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Vec<Line> {
                 title,
                 meta,
                 url: link.url.clone(),
-                closed: link.state == GitState::Closed,
+                state: link.state,
             }
         })
         .collect()
@@ -506,11 +513,65 @@ pub(super) fn render_section(
         .into_any_element()
 }
 
+/// A link as one row, its state in words and colour, for a narrow place.
+pub(super) fn link_row(line: Line, focus: &FocusHandle, p: &theme::Palette) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let (kind, icon) = kind_icon(line.kind);
+    let ink = match (line.kind, line.state) {
+        (GitKind::Commit | GitKind::Unknown, _) | (_, GitState::Draft) => page.mu,
+        (_, GitState::Merged) => page.info_fg,
+        (_, GitState::Closed) => page.bad_fg,
+        (_, GitState::Open | GitState::Unknown) => page.ok_fg,
+    };
+    let (label, url) = (format!("{kind} {}, {}", line.title, line.meta), line.url);
+    control(
+        SharedString::from(format!("git-{}", line.id)),
+        Role::Link,
+        label,
+        focus,
+        p,
+    )
+    .min_h(px(32.))
+    .px(px(7.))
+    .flex()
+    .items_center()
+    .gap(px(8.))
+    .text_size(px(13.))
+    .on_click(move |_, _, cx| {
+        if shell::browsable(&url) {
+            cx.open_url(&url);
+        }
+    })
+    .child(
+        svg()
+            .path(icon.path())
+            .flex_none()
+            .size(px(14.))
+            .text_color(ink),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(page.tx)
+            .child(line.title),
+    )
+    .child(
+        div()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(ink)
+            .child(line.meta),
+    )
+    .into_any_element()
+}
+
 /// A link as the design's card: its icon on a green tile, title and state, and an arrow out.
 fn link_card(line: Line, focus: &FocusHandle, p: &theme::Palette) -> AnyElement {
     let page = tokens::page(p.mode);
     let (kind, icon) = kind_icon(line.kind);
-    let (tile, ink) = if line.closed {
+    let (tile, ink) = if line.state == GitState::Closed {
         (page.seg, page.mu)
     } else {
         (page.ok_bg, page.ok_fg)

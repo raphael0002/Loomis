@@ -132,9 +132,13 @@ pub(super) struct TimerCard {
 impl Workspace {
     /// T: starts your timer on the target issue, moves it there, or stops it when it runs there.
     pub(super) fn toggle_timer(&mut self, cx: &mut Context<Self>) {
-        let Some(issue) = self.target() else {
-            return;
-        };
+        if let Some(issue) = self.target() {
+            self.press_timer_on(issue, cx);
+        }
+    }
+
+    /// T on `issue`, whatever the target is.
+    pub(super) fn press_timer_on(&mut self, issue: IssueId, cx: &mut Context<Self>) {
         let running = self.engine.model().running_timer().map(|e| (e.id, e.issue));
         match running {
             Some((id, on)) if on == issue => {

@@ -15,7 +15,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use domain::{ChannelId, ChannelKind, IssueId, UserId, WorkspaceId, toast_worthy};
+use domain::{ChannelId, IssueId, UserId, WorkspaceId, toast_worthy};
 use protocol::{
     Change, ChatNoticeKind, ChatNoticeRow, MessageRow, NotificationKind, PUSH_TOKEN_MAX,
     PushDevice, Row, WeekNoticeKind,
@@ -234,7 +234,6 @@ impl Firebase {
     async fn send(&self, push: &Push) -> Result<(), Refused> {
         let access = self.access().await?;
         let url = format!("{}/v1/projects/{}/messages:send", self.api, self.project);
-        let priority = if push.urgent { "HIGH" } else { "NORMAL" };
         let ttl = format!("{}s", push.left().as_secs());
         let answer = self
             .http
@@ -243,7 +242,8 @@ impl Firebase {
             .json(&json!({"message": {
                 "token": push.token,
                 "data": *push.data,
-                "android": {"priority": priority, "ttl": ttl},
+                // Every one is shown to somebody who asked for it, so a sleeping phone wakes.
+                "android": {"priority": "HIGH", "ttl": ttl},
             }}))
             .send()
             .await
@@ -281,8 +281,6 @@ async fn unregistered(answer: reqwest::Response) -> bool {
 /// One notification for one phone. The phone writes the words, in its language.
 struct Push {
     token: String,
-    /// Wakes a sleeping phone: what is for this person, not for a whole channel.
-    urgent: bool,
     data: Arc<BTreeMap<&'static str, String>>,
     /// Nothing after this moment, in milliseconds since 1970: a call that rings.
     until_ms: Option<i64>,
@@ -369,7 +367,6 @@ async fn deliver(pool: PgPool, firebase: Arc<Firebase>, push: Push) {
 /// Whom a change rings, before their devices and access are looked at.
 struct Ring {
     users: Vec<UserId>,
-    urgent: bool,
     data: BTreeMap<&'static str, String>,
 }
 
@@ -411,7 +408,6 @@ async fn pushes(
             if view.is_some_and(|view| view.shown(change.row.clone()).is_some()) {
                 pushes.push(Push {
                     token,
-                    urgent: ring.urgent,
                     data: Arc::clone(&data),
                     until_ms: None,
                 });
@@ -451,7 +447,6 @@ async fn calls(
             if ring.stops || view.is_some_and(|view| view.sees_channel(ring.channel)) {
                 pushes.push(Push {
                     token,
-                    urgent: true,
                     data: Arc::clone(&data),
                     until_ms: Some(ring.until_ms),
                 });
@@ -493,7 +488,7 @@ const fn new_to_channel(message: &MessageRow) -> bool {
 
 async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
     let mut data = BTreeMap::new();
-    let (users, urgent, by) = match row {
+    let (users, by) = match row {
         Row::Notification(row) => {
             let kind = match row.kind {
                 NotificationKind::Mention => "mention",
@@ -512,7 +507,7 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             if let Some(comment) = row.comment {
                 data.insert("comment", comment.to_string());
             }
-            (vec![row.user], true, row.actor)
+            (vec![row.user], row.actor)
         }
         Row::ChatNotice(row) => {
             let kind = match row.kind {
@@ -532,7 +527,7 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             if let Some(thread) = row.thread {
                 data.insert("thread", thread.to_string());
             }
-            (vec![row.user], true, Some(row.actor))
+            (vec![row.user], Some(row.actor))
         }
         Row::WeekNotice(row) => {
             let kind = match row.kind {
@@ -544,25 +539,20 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             data.insert("kind", kind.into());
             data.insert("user", row.owner.to_string());
             data.insert("week", row.week_start.days().to_string());
-            (vec![row.user], false, Some(row.actor))
+            (vec![row.user], Some(row.actor))
         }
         Row::Message(row) => {
             data.insert("kind", "message".into());
             data.insert("channel", row.channel.to_string());
             data.insert("message", row.id.to_string());
-            let (users, direct) = listeners(tx, row).await?;
-            (users, direct, Some(row.author))
+            (listeners(tx, row).await?, Some(row.author))
         }
         _ => return Ok(None),
     };
     if let Some(by) = by {
         data.insert("by", name(tx, by).await?);
     }
-    Ok(Some(Ring {
-        users,
-        urgent,
-        data,
-    }))
+    Ok(Some(Ring { users, data }))
 }
 
 /// `WEB-12`.
@@ -577,13 +567,12 @@ async fn task(tx: &mut Tx, issue: IssueId) -> Result<String, DbError> {
     Ok(format!("{}-{}", task.key, task.number))
 }
 
-/// Who hears every message of this one's channel and has not read it, and whether the channel is
-/// between two people. Those it mentions, answers or shouts to hear of it through their notice.
-async fn listeners(tx: &mut Tx, message: &MessageRow) -> Result<(Vec<UserId>, bool), DbError> {
+/// Who hears every message of this one's channel and has not read it. Those it mentions, answers or shouts to hear of it through their notice.
+async fn listeners(tx: &mut Tx, message: &MessageRow) -> Result<Vec<UserId>, DbError> {
     let members = sqlx::query!(
-        r#"SELECT cm.user_id, cm.notify, c.kind,
+        r#"SELECT cm.user_id, cm.notify,
                coalesce(cm.muted_until > now(), false) AS "muted!"
-           FROM channel_members cm JOIN channels c ON c.id = cm.channel_id
+           FROM channel_members cm
            WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.read_up_to < $3
              AND NOT EXISTS (SELECT 1 FROM notifications n
                              WHERE n.message_id = $4 AND n.user_id = cm.user_id)"#,
@@ -595,14 +584,12 @@ async fn listeners(tx: &mut Tx, message: &MessageRow) -> Result<(Vec<UserId>, bo
     .fetch_all(&mut **tx)
     .await?;
     let mut users = Vec::with_capacity(members.len());
-    let mut direct = false;
     for member in members {
-        direct = chat::channel_kind(&member.kind)? == ChannelKind::Direct;
         if chat::hears(&member.notify, member.muted)?.rings(false) {
             users.push(UserId::from_uuid(member.user_id));
         }
     }
-    Ok((users, direct))
+    Ok(users)
 }
 
 /// The phones of `users` whose sign-in still holds, unused for no longer than this workspace

@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 
 use domain::{
-    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, PlanItem, ProjectId, SortKey, Target,
-    UserId, can, can_change_file, can_purge, creates_cycle, estimate, file_name, issue_labels,
-    label_color, label_name, milestone_name, minute_of_day,
+    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, MilestoneKind, PlanItem, ProjectId,
+    SortKey, Target, UserId, can, can_change_file, can_purge, creates_cycle, estimate, file_name,
+    issue_labels, label_color, label_name, milestone_about, milestone_name, minute_of_day,
 };
 use protocol::{
-    AttachmentRow, DependencyRow, FilePurgedRow, IssuePatch, IssueRow, LabelRow, MilestoneRow,
-    PurgedRow, RejectCode, Row, Set,
+    AttachmentRow, DependencyRow, FilePurgedRow, IssuePatch, IssueRow, LabelRow, MilestonePatch,
+    MilestoneRow, PurgedRow, RejectCode, Row, Set,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ use crate::{
 pub(super) struct Plan {
     pub(super) parent: Option<Set<Uuid>>,
     pub(super) milestone: Option<Set<Uuid>>,
+    pub(super) release: Option<Set<Uuid>>,
     pub(super) labels: Option<Vec<LabelId>>,
     pub(super) due: Option<Set<i32>>,
     pub(super) due_minute: Option<Set<i16>>,
@@ -56,11 +57,21 @@ impl Write {
                 name,
                 target,
                 sort_key,
+                description,
+                kind,
             } => {
-                self.create_milestone(id, project, &name, target, sort_key)
+                let words = (name.as_str(), description.as_str());
+                self.create_milestone((id, project), kind, words, target, sort_key)
                     .await
             }
-            Op::SetMilestoneTarget { id, target } => self.set_milestone_target(id, target).await,
+            Op::SetMilestoneTarget { id, target } => {
+                let patch = MilestonePatch {
+                    target: Some(Set::from_option(target)),
+                    ..MilestonePatch::default()
+                };
+                self.update_milestone(id, patch).await
+            }
+            Op::UpdateMilestone { id, patch } => self.update_milestone(id, patch).await,
             Op::ArchiveAttachment { id, archived } => self.archive_attachment(id, archived).await,
             Op::RenameAttachment { id, name } => self.rename_attachment(id, &name).await,
             Op::EraseAttachment { id } => self.erase_attachment(id).await,
@@ -155,14 +166,12 @@ impl Write {
             Some(Set::Clear) => Some(Set::Clear),
             None => None,
         };
-        let milestone = match patch.milestone {
-            Some(Set::To(milestone)) => {
-                self.require_milestone(issue.project, milestone).await?;
-                Some(Set::To(milestone.as_uuid()))
-            }
-            Some(Set::Clear) => Some(Set::Clear),
-            None => None,
-        };
+        let milestone = self
+            .planned_for(issue.project, MilestoneKind::Goal, patch.milestone)
+            .await?;
+        let release = self
+            .planned_for(issue.project, MilestoneKind::Release, patch.release)
+            .await?;
         let labels = match &patch.labels {
             Some(labels) => {
                 let labels = issue_labels(labels).map_err(|_| reject(RejectCode::Invalid))?;
@@ -207,6 +216,7 @@ impl Write {
             cycle,
             parent,
             milestone,
+            release,
             labels,
             due: match patch.due {
                 Some(Set::To(day)) => Some(Set::To(
@@ -273,45 +283,89 @@ impl Write {
     }
 
     /// When a live milestone should be reached, or none; project managers only, like creating it.
-    async fn set_milestone_target(
+    /// Changes a milestone or release that project managers may still see; an archived one can only
+    /// come back.
+    async fn update_milestone(
         &mut self,
         id: MilestoneId,
-        target: Option<Day>,
+        patch: MilestonePatch,
     ) -> Result<(), MutationError> {
-        let target = target
-            .map(Day::checked)
-            .transpose()
-            .map_err(|_| reject(RejectCode::Invalid))?;
-        let project = sqlx::query_scalar!(
-            r#"SELECT project_id FROM milestones WHERE id = $1 AND archived_at IS NULL"#,
+        let invalid = |_| reject(RejectCode::Invalid);
+        let row = sqlx::query!(
+            r#"SELECT project_id, kind, archived_at IS NOT NULL AS "archived!"
+               FROM milestones WHERE id = $1 FOR UPDATE"#,
             id.as_uuid()
         )
         .fetch_optional(&mut *self.tx)
         .await?
-        .map(ProjectId::from_uuid)
+        .filter(|row| !row.archived || patch.archived == Some(false))
         .ok_or(reject(RejectCode::NotFound))?;
-        let (actor, visibility) = self.in_project(project).await?;
+        let (actor, visibility) = self
+            .in_project(ProjectId::from_uuid(row.project_id))
+            .await?;
         if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
             return Err(reject(RejectCode::Forbidden));
         }
-        self.save_target(id, target).await
+        let release = row.kind == db::milestone_kind_sql(MilestoneKind::Release);
+        if patch.released.is_some() && !release {
+            return Err(reject(RejectCode::Invalid));
+        }
+        let name = patch.name.as_deref().map(milestone_name).transpose();
+        let about = patch
+            .description
+            .as_deref()
+            .map(milestone_about)
+            .transpose();
+        let day = |set: Option<Set<Day>>| {
+            let day = set.and_then(Set::into_option).map(Day::checked).transpose();
+            day.map(|day| day.map(Day::days)).map_err(invalid)
+        };
+        sqlx::query!(
+            r#"UPDATE milestones SET
+                   name = COALESCE($2, name),
+                   description = COALESCE($3, description),
+                   target_date = CASE WHEN $4 THEN DATE '1970-01-01' + $5::integer
+                                      ELSE target_date END,
+                   released_on = CASE WHEN $6 THEN DATE '1970-01-01' + $7::integer
+                                      ELSE released_on END,
+                   archived_at = CASE WHEN $8::boolean IS NULL THEN archived_at
+                                      WHEN $8 THEN COALESCE(archived_at, now()) END
+               WHERE id = $1"#,
+            id.as_uuid(),
+            name.map_err(invalid)?,
+            about.map_err(invalid)?,
+            patch.target.is_some(),
+            day(patch.target)?,
+            patch.released.is_some(),
+            day(patch.released)?,
+            patch.archived,
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        self.log_milestone(id).await
     }
 
-    async fn require_milestone(
+    /// The milestone or release an issue of `project` is put in, checked to be a live one.
+    async fn planned_for(
         &mut self,
         project: ProjectId,
-        milestone: MilestoneId,
-    ) -> Result<(), MutationError> {
+        kind: MilestoneKind,
+        set: Option<Set<MilestoneId>>,
+    ) -> Result<Option<Set<Uuid>>, MutationError> {
+        let Some(Set::To(id)) = set else {
+            return Ok(set.map(|_| Set::Clear));
+        };
         sqlx::query_scalar!(
             r#"SELECT 1 AS "one!" FROM milestones
-               WHERE id = $1 AND project_id = $2 AND archived_at IS NULL"#,
-            milestone.as_uuid(),
-            project.as_uuid()
+               WHERE id = $1 AND project_id = $2 AND kind = $3 AND archived_at IS NULL"#,
+            id.as_uuid(),
+            project.as_uuid(),
+            db::milestone_kind_sql(kind)
         )
         .fetch_optional(&mut *self.tx)
         .await?
-        .map(|_| ())
-        .ok_or(reject(RejectCode::Invalid))
+        .ok_or(reject(RejectCode::Invalid))?;
+        Ok(Some(Set::To(id.as_uuid())))
     }
 
     /// Every label is live and in `project`.
@@ -401,15 +455,16 @@ impl Write {
     }
 
     /// Milestones shape the project's plan: managers only.
-    pub(super) async fn create_milestone(
+    async fn create_milestone(
         &mut self,
-        id: MilestoneId,
-        project: ProjectId,
-        name: &str,
+        (id, project): (MilestoneId, ProjectId),
+        kind: MilestoneKind,
+        (name, about): (&str, &str),
         target: Option<Day>,
         sort_key: SortKey,
     ) -> Result<(), MutationError> {
         let name = milestone_name(name).map_err(|_| reject(RejectCode::Invalid))?;
+        let about = milestone_about(about).map_err(|_| reject(RejectCode::Invalid))?;
         let target = target
             .map(Day::checked)
             .transpose()
@@ -420,17 +475,20 @@ impl Write {
         }
         let record = sqlx::query_as!(
             MilestoneRecord,
-            r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key)
-               VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6)
+            r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key,
+                   description, kind)
+               VALUES ($1, $2, $3, $4, DATE '1970-01-01' + $5::integer, $6, $7, $8)
                RETURNING id, project_id, name, description,
                    target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!",
-                   dates_locked"#,
+                   dates_locked, kind, released_on - DATE '1970-01-01' AS released"#,
             id.as_uuid(),
             self.workspace.as_uuid(),
             project.as_uuid(),
             name,
             target.map(Day::days),
-            sort_key.as_str()
+            sort_key.as_str(),
+            about,
+            db::milestone_kind_sql(kind)
         )
         .fetch_one(&mut *self.tx)
         .await?;

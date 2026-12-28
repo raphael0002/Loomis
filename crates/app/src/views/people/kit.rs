@@ -471,6 +471,7 @@ pub(in crate::views) fn close(
         && !this.keep_unsaved(window, cx)
         && !this.close_form(window, cx)
         && !this.close_people_popup(window, cx)
+        && !this.close_planned_dialog(window, cx)
     {
         this.close_chat_popup(window, cx);
     }

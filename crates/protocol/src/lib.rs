@@ -44,8 +44,8 @@ pub use moderation::{
     WorkspaceBanRow,
 };
 pub use mutation::{
-    Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,
-    Set, TriageAction,
+    Assignee, CyclePatch, IssuePatch, LinkState, MilestonePatch, Mutation, Op, PlanDates,
+    ProjectPatch, Secret, Set, TriageAction,
 };
 pub use people::{
     PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,

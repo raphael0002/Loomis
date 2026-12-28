@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::{
     super::{
-        PickAssignee, PickCycle, PickDue, PickEstimate, PickPriority, PickStart, PickStatus,
-        ToggleChosen, ToggleTimer, Workspace,
+        PickAssignee, PickCycle, PickDue, PickEstimate, PickMilestone, PickPriority, PickRelease,
+        PickStart, PickStatus, ToggleChosen, ToggleTimer, Workspace,
         list::tick_box,
         panel::Property,
         planning::{issue_key, today},
@@ -51,6 +51,12 @@ pub(in crate::views) fn keys(root: Stateful<Div>, cx: &mut Context<Workspace>) -
     }))
     .on_action(cx.listener(|this, _: &PickCycle, window, cx| {
         this.pick_for_page(Property::Cycle, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PickMilestone, window, cx| {
+        this.pick_for_page(Property::Milestone, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PickRelease, window, cx| {
+        this.pick_for_page(Property::Release, window, cx);
     }))
     .on_action(cx.listener(
         |this, _: &ToggleTimer, window, cx| match this.page_row(window) {

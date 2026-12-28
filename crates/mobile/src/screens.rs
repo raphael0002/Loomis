@@ -3,8 +3,8 @@ use std::{cell::OnceCell, collections::HashMap};
 
 use client::{Hit, Model, Unread};
 use domain::{
-    Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, ProjectId,
-    REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
+    Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, MilestoneKind,
+    ProjectId, REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
     can_track_time, due_as, health, leaf_progress, progress_percent, progress_step, shown_health,
 };
 use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
@@ -21,6 +21,7 @@ use crate::{
 mod calls;
 mod chat;
 pub(crate) mod home;
+mod plans;
 mod reports;
 mod time;
 mod voice;
@@ -96,6 +97,7 @@ impl<'a> View<'a> {
             Screen::Timeline { id } => self
                 .timeline(id)
                 .map_or(Event::Gone { screen }, Event::Timeline),
+            Screen::Plans { id } => self.plans(id).map_or(Event::Gone { screen }, Event::Plans),
             Screen::Inbox => Event::Inbox(self.inbox()),
             Screen::Chats => Event::Chats(self.chats()),
             Screen::Chat { channel, thread } => self
@@ -379,6 +381,8 @@ impl<'a> View<'a> {
             states: self.board(project).into_iter().map(state_of).collect(),
             labels: self.model.labels(project).into_iter().map(label).collect(),
             people,
+            milestones: self.plan_refs(project, MilestoneKind::Goal),
+            releases: self.plan_refs(project, MilestoneKind::Release),
         }
     }
 
@@ -390,6 +394,8 @@ impl<'a> View<'a> {
             task: self.task(issue)?,
             description: issue.description_md.clone(),
             start: issue.start,
+            milestone: self.named_plan(issue.milestone),
+            release: self.named_plan(issue.release),
             archived: issue.archived,
             parent: issue.parent.and_then(|parent| self.known(parent)),
             subtasks: self

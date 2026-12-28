@@ -40,7 +40,7 @@ type Shows = fn(&Workspace) -> bool;
 type Opens = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 /// The pages besides a project's tasks: a name, whether it shows, and how it opens.
-const PAGES: [(&str, Shows, Opens); 14] = [
+const PAGES: [(&str, Shows, Opens); 15] = [
     (
         "home",
         |this| this.place() == Place::Home,
@@ -98,6 +98,11 @@ const PAGES: [(&str, Shows, Opens); 14] = [
         "sprints",
         |this| this.sprints.is_some(),
         Workspace::open_sprints,
+    ),
+    (
+        "milestones",
+        |this| this.milestones.is_some(),
+        Workspace::open_milestones,
     ),
     // Before the timeline, which stays open under it.
     (

@@ -22,7 +22,11 @@ const TRIES_MAX: i32 = 8;
 #[derive(Clone)]
 pub enum Mailer {
     /// The Resend API.
-    Resend { key: String, from: String },
+    Resend {
+        http: reqwest::Client,
+        key: String,
+        from: String,
+    },
     /// A folder on this machine: each message a text file, nothing leaves it.
     Local { dir: PathBuf },
 }
@@ -43,9 +47,11 @@ impl Mailer {
             .map_or_else(std::env::temp_dir, PathBuf::from)
             .join("loomis-mail");
         match (std::env::var("RESEND_API_KEY"), std::env::var("MAIL_FROM")) {
-            (Ok(key), Ok(from)) if !key.is_empty() && !from.is_empty() => {
-                Self::Resend { key, from }
-            }
+            (Ok(key), Ok(from)) if !key.is_empty() && !from.is_empty() => Self::Resend {
+                http: reqwest::Client::new(),
+                key,
+                from,
+            },
             _ => Self::Local { dir },
         }
     }
@@ -66,11 +72,7 @@ impl Mailer {
         off: Option<&str>,
     ) -> Result<(), String> {
         match self {
-            Self::Resend { key, from } => {
-                let http = reqwest::Client::builder()
-                    .timeout(TIMEOUT)
-                    .build()
-                    .map_err(|error| error.to_string())?;
+            Self::Resend { http, key, from } => {
                 let mut message = json!({
                     "from": from,
                     "to": [to],
@@ -87,6 +89,7 @@ impl Mailer {
                 }
                 let response = http
                     .post("https://api.resend.com/emails")
+                    .timeout(TIMEOUT)
                     .bearer_auth(key)
                     // Sent again after a lost answer, it still arrives once.
                     .header("Idempotency-Key", id.to_string())
@@ -389,8 +392,8 @@ pub(crate) fn escape(text: &str) -> String {
 }
 
 /// Sends every due message of `workspace`, then sets the job's next run: the earliest retry, or
-/// a day of quiet. A failed message backs off (2^attempts minutes, an hour at most) and is given
-/// up after `TRIES_MAX`.
+/// a day of quiet. A failed message is tried again after 15 seconds, a minute and five, then ever
+/// later up to an hour, and is given up after `TRIES_MAX`.
 pub(crate) async fn deliver(
     pool: &PgPool,
     workspace: domain::WorkspaceId,
@@ -408,6 +411,9 @@ pub(crate) async fn deliver(
         .fetch_all(&mut *tx)
         .await?;
         if due.is_empty() {
+            tx.commit().await?;
+            let mut tx = db::begin_files(pool, workspace).await?;
+            crate::jobs::hold(&mut tx, workspace, "mail").await?;
             sqlx::query!(
                 "UPDATE jobs SET run_at = COALESCE(
                      (SELECT min(next_at) FROM mail_outbox WHERE sent_at IS NULL),
@@ -446,7 +452,8 @@ pub(crate) async fn deliver(
                 Err(error) => {
                     sqlx::query!(
                         r#"UPDATE mail_outbox SET attempts = attempts + 1,
-                               next_at = now() + least(power(2, attempts + 1), 60) * interval '1 minute',
+                               next_at = now() + (ARRAY[15, 60, 300, 900, 1800, 3600])
+                                   [least(attempts + 1, 6)] * interval '1 second',
                                last_error = $2,
                                sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
                            WHERE id = $1"#,

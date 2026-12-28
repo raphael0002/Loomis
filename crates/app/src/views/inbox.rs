@@ -124,7 +124,8 @@ pub(super) struct Inbox {
     /// Where the press beside the floating aside went down that closed it: on the toggle, that
     /// same press must not open it again.
     closed_at: Option<Point<Pixels>>,
-    pub(super) links: details::Links,
+    /// What the aside keeps between draws.
+    pub(super) aside: details::State,
     /// The issue whose thread was last asked for, so it is asked for once.
     watching: Option<IssueId>,
     /// The composer under the conversation, whether it holds only spaces, and who its
@@ -352,6 +353,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
@@ -403,7 +405,7 @@ impl Workspace {
                 details: None,
                 leaving: None,
                 closed_at: None,
-                links: HashMap::new(),
+                aside: details::State::new(cx),
                 watching: None,
                 composer,
                 blank: true,
@@ -641,17 +643,30 @@ impl Workspace {
         }
         let found = {
             let model = self.engine.model();
-            model.notification(id).and_then(|row| {
-                let project = model.issue(row.issue)?.project;
-                Some((row.issue, project, row.read))
-            })
+            let row = model.notification(id);
+            row.filter(|row| model.issue(row.issue).is_some())
+                .map(|row| (row.issue, row.read))
         };
-        let Some((issue, project, read)) = found else {
+        let Some((issue, read)) = found else {
             return;
         };
         if !read {
             self.mark(&[id], true, cx);
         }
+        self.leave_inbox_for(issue, window, cx);
+    }
+
+    /// Opens `issue` in its project, in place of the Inbox.
+    pub(super) fn leave_inbox_for(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.engine.model().issue(issue).map(|row| row.project);
+        let Some(project) = project else {
+            return;
+        };
         self.close_inbox(window, cx);
         self.select_project(project, window, cx);
         self.open_panel(issue, window, cx);
@@ -780,11 +795,16 @@ impl Workspace {
         if self.inbox.is_none() || !self.details_float(window) || !self.details_open(window) {
             return false;
         }
+        self.put_details_away(window, cx);
+        true
+    }
+
+    /// Closes the aside; focus goes back to its toggle.
+    pub(super) fn put_details_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_details(false, cx);
         if let Some(inbox) = &self.inbox {
             inbox.details_toggle.focus(window, cx);
         }
-        true
     }
 
     /// A click or Space on a row: it is chosen, shown beside the list, and read.
@@ -1059,11 +1079,14 @@ fn conversation_of(
     let label = mention::label("Message", state.entity_id(), said.as_ref());
     let look = (blank, stacked);
     let footer = conversation::composer(&state, label, look, &send, window, p, cx);
-    let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, p, cx);
+    // The aside has an Open task of its own.
+    let open = (!shown || floating).then_some(&open);
+    let talk = conversation::pane(&conversation, id, (shown, &toggle), open, footer, p, cx);
     let details = (shown || leaving)
         .then(|| Details::read(this, issue, id, &conversation))
         .flatten();
-    let aside = details::aside(this, details, (shown, floating), p, cx);
+    let room = this.page_width(window);
+    let aside = details::aside(this, details, (shown, floating), room, p, cx);
     Some([talk.into_any_element(), aside.into_any_element()])
 }
 

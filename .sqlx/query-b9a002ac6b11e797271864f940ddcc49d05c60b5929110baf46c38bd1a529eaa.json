@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id, name, description,\n               target_date - DATE '1970-01-01' AS target, sort_key, false AS \"archived!\",\n               dates_locked\n           FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key",
+  "query": "SELECT id, project_id, name, description,\n               target_date - DATE '1970-01-01' AS target, sort_key, false AS \"archived!\",\n               dates_locked, kind, released_on - DATE '1970-01-01' AS released\n           FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key",
   "describe": {
     "columns": [
       {
@@ -80,6 +80,23 @@
             "name": "dates_locked"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "released",
+        "type_info": "Int4",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -93,8 +110,10 @@
       null,
       false,
       null,
-      false
+      false,
+      false,
+      null
     ]
   },
-  "hash": "408317d893f8eda0607b4aac203d946da2dc5538e0e04ef250f14f05d28ce0e2"
+  "hash": "b9a002ac6b11e797271864f940ddcc49d05c60b5929110baf46c38bd1a529eaa"
 }

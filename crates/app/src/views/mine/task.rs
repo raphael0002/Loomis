@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, DomainError, IssueId, IssueType, Priority, ProjectId, StatusCategory,
-    TITLE_MAX, Target, WorkflowStateId, can, is_late, issue_title,
+    TITLE_MAX, Target, UserId, WorkflowStateId, can, is_late, issue_title,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Easing, FocusHandle, FontWeight, KeyboardButton,
@@ -18,7 +18,8 @@ use uuid::Uuid;
 use super::{
     super::{
         LogTime, PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone,
-        PickParent, PickPriority, PickStart, PickStatus, ToggleDone, ToggleTimer, Workspace,
+        PickParent, PickPriority, PickRelease, PickStart, PickStatus, ToggleDone, ToggleTimer,
+        Workspace,
         panel::{Property, priority_label},
         people::clock,
         picker::Value,
@@ -579,6 +580,7 @@ pub(in crate::views) fn row_actions(
     let region = picks::<PickEstimate>(region, Property::Estimate, cx);
     let region = picks::<PickParent>(region, Property::Parent, cx);
     let region = picks::<PickMilestone>(region, Property::Milestone, cx);
+    let region = picks::<PickRelease>(region, Property::Release, cx);
     let region = picks::<PickCycle>(region, Property::Cycle, cx);
     let region = on_row::<ToggleTimer>(region, cx, |this, id, _, cx| this.toggle_timer_on(id, cx));
     let region = on_row::<ToggleDone>(region, cx, |this, id, _, cx| this.toggle_task_done(id, cx));
@@ -725,6 +727,26 @@ impl Workspace {
         due: Option<Day>,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        let me = self.engine.model().me();
+        let (id, title) = self.new_task(typed, (project, state), Some(me), cx)?;
+        if let Some(due) = due {
+            let patch = IssuePatch {
+                due: Some(Set::To(due)),
+                ..IssuePatch::default()
+            };
+            self.mutate(Op::UpdateIssue { id, patch }, cx);
+        }
+        Some(title)
+    }
+
+    /// The same for anyone, or nobody, and with no due date; gives its id and title.
+    pub(in crate::views) fn new_task(
+        &mut self,
+        typed: &str,
+        (project, state): (ProjectId, Option<WorkflowStateId>),
+        assignee: Option<UserId>,
+        cx: &mut Context<Self>,
+    ) -> Option<(IssueId, String)> {
         let title = match issue_title(typed) {
             Ok(title) => title.to_owned(),
             Err(DomainError::TitleTooLong) => {
@@ -733,11 +755,10 @@ impl Workspace {
             }
             Err(_) => return None,
         };
-        let (me, start) = {
+        let start = state.or_else(|| {
             let model = self.engine.model();
-            let start = state.or_else(|| domain::start_state(&statuses(&model, project)));
-            (model.me(), start)
-        };
+            domain::start_state(&statuses(&model, project))
+        });
         let Some((state, sort_key)) = start.and_then(|s| Some((s, self.end_of(project, s)?)))
         else {
             self.show_toast(
@@ -758,19 +779,9 @@ impl Workspace {
             state,
             issue_type: IssueType::Task,
             priority: Priority::None,
-            assignee: Some(me),
+            assignee,
             sort_key,
         };
-        if !self.mutate(made, cx) {
-            return None;
-        }
-        if let Some(due) = due {
-            let patch = IssuePatch {
-                due: Some(Set::To(due)),
-                ..IssuePatch::default()
-            };
-            self.mutate(Op::UpdateIssue { id, patch }, cx);
-        }
-        Some(title)
+        self.mutate(made, cx).then_some((id, title))
     }
 }

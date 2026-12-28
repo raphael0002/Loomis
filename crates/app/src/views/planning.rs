@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use crate::scale::px;
 use domain::{
-    Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, SortKey,
-    Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late, issue_labels,
-    label_name, milestone_name, parse_dates, phase,
+    Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, MilestoneKind,
+    SortKey, Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late,
+    issue_labels, label_name, milestone_name, parse_dates, phase,
 };
 use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
@@ -351,12 +351,6 @@ fn offer_label(query: &str) -> Option<String> {
         .map(|name| format!("Create label “{name}”"))
 }
 
-fn offer_milestone(query: &str) -> Option<String> {
-    milestone_name(query)
-        .ok()
-        .map(|name| format!("Create milestone “{name}”"))
-}
-
 /// "Cycle 3, Jan 5 to Jan 18", or by its own name; "Cycle …" until the server numbers it.
 pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
     let name = match cycle.number {
@@ -439,6 +433,48 @@ impl Workspace {
         can(&actor, action, &target)
     }
 
+    /// The project's milestones, or its releases that have not gone out, for `issue`.
+    fn planned_options(&self, issue: &IssueRow, kind: MilestoneKind) -> Options {
+        let release = kind == MilestoneKind::Release;
+        let (title, none, current, hint) = if release {
+            let hint = "Type a name to create a release.";
+            ("Release", "No release", issue.release, hint)
+        } else {
+            let hint = "Type a name to create a milestone.";
+            ("Milestone", "No milestone", issue.milestone, hint)
+        };
+        let value = |id| match kind {
+            MilestoneKind::Goal => Value::Milestone(id),
+            MilestoneKind::Release => Value::Release(id),
+        };
+        let mut choices = vec![plain(none, value(None))];
+        choices.extend(
+            self.engine
+                .model()
+                .planned(issue.project, kind)
+                .into_iter()
+                .filter(|m| m.released.is_none() || current == Some(m.id))
+                .map(|m| plain(m.name.clone(), value(Some(m.id)))),
+        );
+        // Only project managers create them, so only they are offered it.
+        let word = if release { "release" } else { "milestone" };
+        let offer = move |query: &str| {
+            let name = milestone_name(query).ok()?;
+            Some(format!("Create {word} “{name}”"))
+        };
+        let typed = Typed {
+            offer: std::rc::Rc::new(offer),
+            hint,
+        };
+        Options {
+            title,
+            choices,
+            current: Some(value(current)),
+            checked: None,
+            typed: self.may(issue.id, Action::ManageProject).then_some(typed),
+        }
+    }
+
     /// The picker for labels, parent, milestone, due date or estimate of issue `id`.
     pub(super) fn planning_options(&self, id: IssueId, property: Property) -> Option<Options> {
         let model = self.engine.model();
@@ -459,27 +495,8 @@ impl Workspace {
                 }),
             },
             Property::Parent => parent_options(&model, issue),
-            Property::Milestone => {
-                let mut choices = vec![plain("No milestone", Value::Milestone(None))];
-                choices.extend(
-                    model
-                        .milestones(issue.project)
-                        .into_iter()
-                        .map(|m| plain(m.name.clone(), Value::Milestone(Some(m.id)))),
-                );
-                // Only project managers create milestones, so only they are offered it.
-                let typed = Typed {
-                    offer: std::rc::Rc::new(offer_milestone),
-                    hint: "Type a name to create a milestone.",
-                };
-                Options {
-                    title: "Milestone",
-                    choices,
-                    current: Some(Value::Milestone(issue.milestone)),
-                    checked: None,
-                    typed: self.may(id, Action::ManageProject).then_some(typed),
-                }
-            }
+            Property::Milestone => self.planned_options(issue, MilestoneKind::Goal),
+            Property::Release => self.planned_options(issue, MilestoneKind::Release),
             Property::Cycle => {
                 let today = today();
                 let mut choices = vec![plain("No cycle", Value::Cycle(None))];
@@ -615,10 +632,16 @@ impl Workspace {
         self.edit(ops, cx);
     }
 
-    /// A new milestone named `name`, last in the project, set on `ids`.
-    pub(super) fn create_milestone(&mut self, ids: &[IssueId], name: &str, cx: &mut Context<Self>) {
+    /// A new milestone or release named `name`, last in the project, set on `ids`.
+    pub(super) fn create_milestone(
+        &mut self,
+        ids: &[IssueId],
+        kind: MilestoneKind,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(name) = milestone_name(name) else {
-            return self.show_toast("Milestone names are 1 to 80 characters.", cx);
+            return self.show_toast("Names are 1 to 80 characters.", cx);
         };
         let ops = {
             let model = self.engine.model();
@@ -626,7 +649,10 @@ impl Workspace {
                 return;
             };
             let project = first.project;
-            let last = model.milestones(project).last().map(|m| m.sort_key.clone());
+            let last = model
+                .planned(project, kind)
+                .last()
+                .map(|m| m.sort_key.clone());
             let Ok(sort_key) = SortKey::between(last.as_ref(), None) else {
                 return;
             };
@@ -637,11 +663,19 @@ impl Workspace {
                 name: name.to_owned(),
                 target: None,
                 sort_key,
+                description: String::new(),
+                kind,
             }];
+            let inside = Some(Set::To(id));
+            let (milestone, release) = match kind {
+                MilestoneKind::Goal => (inside, None),
+                MilestoneKind::Release => (None, inside),
+            };
             ops.extend(ids.iter().map(|issue| Op::UpdateIssue {
                 id: *issue,
                 patch: IssuePatch {
-                    milestone: Some(Set::To(id)),
+                    milestone,
+                    release,
                     ..IssuePatch::default()
                 },
             }));

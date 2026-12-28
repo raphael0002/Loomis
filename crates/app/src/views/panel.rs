@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory,
-    TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
+    DomainError, IssueId, IssueType, LabelId, MilestoneKind, Priority, ProjectId, SortKey,
+    StatusCategory, TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
@@ -41,7 +41,7 @@ pub(super) struct Panel {
     shown: String,
     description: Option<Editing>,
     /// One per `Property`, in its order: the current status chip, then the grid's fields.
-    properties: [FocusHandle; 11],
+    properties: [FocusHandle; 12],
     /// Sub-issue, attachment, status chip and label remove buttons, by id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
@@ -90,6 +90,10 @@ pub(super) enum Aim {
     /// Which of a project's milestones to date, then its target date.
     MilestoneFor,
     MilestoneTarget(domain::MilestoneId),
+    /// Which tasks are in a milestone or release.
+    Planned(domain::MilestoneId),
+    /// Where the unfinished tasks of a release go as it goes out.
+    Ship(domain::MilestoneId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
     /// The workspace time zone.
@@ -147,6 +151,7 @@ pub(super) enum Property {
     Due,
     Estimate,
     Start,
+    Release,
 }
 
 /// Picker order.
@@ -428,6 +433,8 @@ impl Workspace {
                 | Aim::Dates(_)
                 | Aim::MilestoneFor
                 | Aim::MilestoneTarget(_)
+                | Aim::Planned(_)
+                | Aim::Ship(_)
                 | Aim::Repo(_)
                 | Aim::NewIssue(_)
                 | Aim::RepeatTemplate(_)
@@ -626,6 +633,7 @@ impl Workspace {
         let aim = match property {
             Property::Labels
             | Property::Milestone
+            | Property::Release
             | Property::Cycle
             | Property::Start
             | Property::Due
@@ -793,6 +801,8 @@ impl Workspace {
                     self.bill_entries([id], billable, cx);
                 }
             }
+            Aim::Planned(id) => return self.planned_task_picked(*id, value, cx),
+            Aim::Ship(id) => self.ship_picked(*id, value, cx),
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
@@ -953,7 +963,8 @@ impl Workspace {
     ) {
         match property {
             Property::Labels => self.create_label(ids, text, cx),
-            Property::Milestone => self.create_milestone(ids, text, cx),
+            Property::Milestone => self.create_milestone(ids, MilestoneKind::Goal, text, cx),
+            Property::Release => self.create_milestone(ids, MilestoneKind::Release, text, cx),
             Property::Cycle => self.create_cycle(ids, text, cx),
             Property::Start => {
                 if let Ok(day) = text.parse() {
@@ -1039,6 +1050,7 @@ impl Workspace {
             Property::Labels
             | Property::Parent
             | Property::Milestone
+            | Property::Release
             | Property::Cycle
             | Property::Start
             | Property::Due
@@ -1097,6 +1109,10 @@ impl Workspace {
                 milestone: Some(Set::from_option(milestone)),
                 ..IssuePatch::default()
             }),
+            Value::Release(release) if release != issue.release => patch(IssuePatch {
+                release: Some(Set::from_option(release)),
+                ..IssuePatch::default()
+            }),
             Value::Cycle(cycle) if cycle != issue.cycle => patch(IssuePatch {
                 cycle: Some(Set::from_option(cycle)),
                 ..IssuePatch::default()
@@ -1131,6 +1147,7 @@ impl Workspace {
             | Value::Label(_)
             | Value::Parent(_)
             | Value::Milestone(_)
+            | Value::Release(_)
             | Value::Cycle(_)
             | Value::Start(_)
             | Value::Due(_)
@@ -1800,9 +1817,11 @@ struct Grid {
     due: Option<(String, String, bool)>,
     estimate: Option<u16>,
     sprint: String,
+    milestone: String,
+    release: String,
     labels: Vec<(LabelId, SharedString)>,
     percent: u8,
-    /// Type unless Task, and Parent and Milestone once set: the design has no rows for them.
+    /// Type unless Task, and Parent once set: the design has no rows for them.
     extra: Vec<(Property, &'static str, String)>,
 }
 
@@ -1847,6 +1866,11 @@ impl Grid {
             .get(&issue.id)
             .copied()
             .unwrap_or_default();
+        let planned = |id: Option<domain::MilestoneId>, none: &str| {
+            id.and_then(|id| model.milestone(id))
+                .filter(|planned| !planned.archived)
+                .map_or_else(|| none.to_owned(), |planned| planned.name.clone())
+        };
         let mut extra = Vec::new();
         if issue.issue_type != IssueType::Task {
             extra.push((
@@ -1859,9 +1883,6 @@ impl Grid {
             let text = format!("{} {}", planning::issue_key(model, parent), parent.title);
             extra.push((Property::Parent, "Parent", text));
         }
-        if let Some(milestone) = issue.milestone.and_then(|id| model.milestone(id)) {
-            extra.push((Property::Milestone, "Milestone", milestone.name.clone()));
-        }
         Self {
             issue: issue.id,
             assignee,
@@ -1870,6 +1891,8 @@ impl Grid {
             due,
             estimate: issue.estimate,
             sprint,
+            milestone: planned(issue.milestone, "No milestone"),
+            release: planned(issue.release, "No release"),
             labels,
             percent: domain::task_percent(subs, own),
             extra,
@@ -1878,7 +1901,7 @@ impl Grid {
 
     fn render(
         self,
-        focus: &[FocusHandle; 11],
+        focus: &[FocusHandle; 12],
         sections: &mut HashMap<Uuid, FocusHandle>,
         p: &theme::Palette,
         cx: &mut Context<Workspace>,
@@ -1916,6 +1939,19 @@ impl Grid {
             p,
             cx,
         );
+        let mut planned = |property: Property, name, value: String, icon| {
+            let lead = ui::icon(icon, 14., page.mu).into_any_element();
+            // The focus slots follow `Property`'s order.
+            let focus = &focus[property as usize];
+            select(property, name, value.into(), Some(lead), focus, p, cx)
+        };
+        let milestone = planned(
+            Property::Milestone,
+            "Milestone",
+            self.milestone,
+            Icon::Milestone,
+        );
+        let release = planned(Property::Release, "Release", self.release, Icon::Release);
         let extra: Vec<_> = self
             .extra
             .into_iter()
@@ -1949,6 +1985,8 @@ impl Grid {
                 &page,
             ))
             .child(grid_row("Sprint", sprint, &page))
+            .child(grid_row("Milestone", milestone, &page))
+            .child(grid_row("Release", release, &page))
             .children(extra)
             .child(grid_row(
                 "Labels",

@@ -11,9 +11,8 @@ import androidx.compose.ui.unit.dp
 
 /** Lucide (ISC licence) and the desktop app's own marks in its style: strokes on a 24 grid. */
 object Icons {
-    /** The Loomis symbol, from crates/app/assets/symbol.svg, on a 256 grid. */
-    internal const val SYMBOL = "M76 40H180A36 36 0 0 1 216 76V78A6 6 0 0 1 210 84H150V111A6 6 0 0 1 144 117H84V144A6 6 0 0 1 78 150H46A6 6 0 0 1 40 144V76A36 36 0 0 1 76 40Z" +
-        "M180 216H76A36 36 0 0 1 40 180V178A6 6 0 0 1 46 172H106V145A6 6 0 0 1 112 139H172V112A6 6 0 0 1 178 106H210A6 6 0 0 1 216 112V180A36 36 0 0 1 180 216Z"
+    /** The Loomis symbol, on a 256 grid. */
+    internal const val SYMBOL = "M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"
 
     val Today = stroke("M5 11l7-6l7 6v8a1 1 0 0 1-1 1h-4v-5h-4v5H6a1 1 0 0 1-1-1z")
     val Tasks = stroke("M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 12l3 3l5-6")
@@ -31,10 +30,13 @@ object Icons {
     val Play = fill("M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z")
     val Stop = fill("M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z")
     val Calendar = stroke("M5 5h14v15H5zM5 10h14M9 3v4M15 3v4")
+    val Milestone = stroke("M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.3 2q2 0 3.1-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.5")
+    val Release = stroke("M11 21.7a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7zM12 22V12M3.3 7L12 12l8.7-5M7.5 4.3l9 5.1")
     val Person = stroke("M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM4 21c1-4 4-6 8-6s7 2 8 6")
     val Chat = stroke("M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")
     val Send = stroke("M12 19V5M6 11l6-6l6 6", 2.3f)
     val Move = stroke("M5 12h14M13 6l6 6l-6 6", 2.2f)
+    val Next = stroke("M9 6l6 6l-6 6", 2.2f)
     val Down = stroke("M6 9l6 6l6-6", 2.2f)
     val Reports = stroke("M5 20v-6M12 20V5M19 20v-9")
     val Bell = stroke("M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4")
