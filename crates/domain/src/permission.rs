@@ -241,5 +241,13 @@ pub fn can(actor: &Actor, action: Action, target: &Target) -> bool {
     }
 }
 
+/// Whether `actor` may rename a file, move it to the trash or bring it back: whoever may edit the
+/// task or, for a document, its project's tasks; and whoever put it on a task, for as long as they
+/// may write there.
+pub fn can_change_file(actor: &Actor, on_task: bool, uploader: UserId, target: &Target) -> bool {
+    can(actor, Action::EditIssue, target)
+        || on_task && uploader == actor.user && can(actor, Action::Comment, target)
+}
+
 #[cfg(test)]
 mod tests;

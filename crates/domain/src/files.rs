@@ -2,7 +2,7 @@
 //! smaller copies made for looking at it.
 use serde::{Deserialize, Serialize};
 
-use crate::{Actor, DomainError, can_run_workspace};
+use crate::{Actor, DomainError, attachment_name, can_run_workspace, is_program};
 
 /// Largest file, unless a workspace allows less.
 pub const FILE_MAX_BYTES: i64 = 100 * 1024 * 1024;
@@ -70,6 +70,24 @@ impl FileKind {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
+
+    /// The kind of a stored file, from the media type it was stored with.
+    pub fn of_type(mime: &str) -> Self {
+        let is = |part: &str| mime.contains(part);
+        match mime.split_once('/').map_or(mime, |(family, _)| family) {
+            "text" => Self::Text,
+            "image" if mime == "image/svg+xml" => Self::Text,
+            "image" => Self::Picture,
+            "video" => Self::Video,
+            "audio" => Self::Sound,
+            _ if mime == "application/pdf" => Self::Pdf,
+            _ if WRITTEN.contains(&mime) => Self::Text,
+            _ if is("wordprocessingml") || is("msword") => Self::Word,
+            _ if is("spreadsheetml") || is("ms-excel") => Self::Excel,
+            _ if is("presentationml") || is("ms-powerpoint") => Self::PowerPoint,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// A file's kind and its media type.
@@ -80,6 +98,12 @@ pub struct FileType {
 }
 
 const UNKNOWN: &str = "application/octet-stream";
+/// Texts whose type does not say so.
+const WRITTEN: [&str; 3] = [
+    "application/json",
+    "application/xml",
+    "application/javascript",
+];
 
 /// What a file is, from its first [`FILE_HEAD`] bytes. Its name decides only what the content
 /// leaves open: which office program an archive is for, and what sort of text a text is. `claimed`
@@ -120,10 +144,7 @@ pub fn file_type(name: &str, head: &[u8], claimed: Option<&str>) -> FileType {
     };
     let says_text = claimed.starts_with("text/");
     if is_text(head, by_ending.is_some() || says_text) {
-        let written = matches!(
-            claimed.as_str(),
-            "application/json" | "application/xml" | "application/javascript"
-        );
+        let written = WRITTEN.contains(&claimed.as_str());
         let mime = match by_ending {
             Some(mime) => mime,
             None if says_text || written => &claimed,
@@ -377,6 +398,103 @@ pub fn may_store(
 /// Whether `size` more bytes leave a tenth of the disk free, which the rest of the server needs.
 pub fn disk_has_room(free: u64, total: u64, size: u64) -> bool {
     free.saturating_sub(size) >= total / 10 && free >= size
+}
+
+/// A name a stored file may be given: one that needs no cleaning, and not a program's.
+pub fn file_name(name: &str) -> Result<String, DomainError> {
+    if attachment_name(name) != name || is_program(name, &[]) {
+        return Err(DomainError::InvalidFileName);
+    }
+    Ok(name.to_owned())
+}
+
+/// The name `typed` gives a file called `old`: the ending stays when only the rest is typed.
+pub fn file_rename(old: &str, typed: &str) -> Result<String, DomainError> {
+    let ending = |name: &str| {
+        let at = name.rfind('.').filter(|&at| at > 0)?;
+        let ending = &name[at..];
+        (ending.len() > 1 && !ending.contains(' ')).then(|| ending.to_owned())
+    };
+    let typed = file_name(typed.trim())?;
+    match ending(old) {
+        Some(kept) if ending(&typed).is_none() => {
+            file_name(&format!("{}{kept}", typed.trim_end_matches('.')))
+        }
+        _ => Ok(typed),
+    }
+}
+
+/// What a file may be called on a person's disk. Whatever its name in Loomis is, this one names a
+/// file in the folder it is put in: no path, no device of Windows, no hidden stream, and nothing
+/// that turns the reading direction so that its ending seems another.
+pub fn disk_name(name: &str) -> String {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let name: String = attachment_name(name)
+        .chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    // Windows drops these, and another name would come out than the one that was checked.
+    let name = name.trim_matches([' ']).trim_end_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |stem: &str| {
+        let mut letters = stem.chars();
+        let last = letters.next_back();
+        let port = letters.as_str();
+        (port.eq_ignore_ascii_case("COM") || port.eq_ignore_ascii_case("LPT"))
+            && last.is_some_and(|last| last.is_ascii_digit() || "¹²³".contains(last))
+    };
+    if name.is_empty() {
+        "file".to_owned()
+    } else if DEVICES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+        || numbered(stem)
+    {
+        format!("_{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether a file may be handed to the program that opens its kind: never a program itself, and
+/// no page that could run scripts there.
+pub fn opens_outside(name: &str, head: &[u8]) -> bool {
+    const PAGES: [&str; 8] = [
+        "htm", "html", "xhtml", "xht", "shtml", "mht", "mhtml", "svg",
+    ];
+    let ending = name
+        .trim_end_matches(['.', ' '])
+        .rsplit_once('.')
+        .map_or("", |(_, ending)| ending);
+    !is_program(name, head)
+        && !PAGES.iter().any(|page| ending.eq_ignore_ascii_case(page))
+        && !matches!(
+            file_type(name, head, None).mime.as_str(),
+            "text/html" | "image/svg+xml"
+        )
+}
+
+/// The text in the bytes of a text file, whatever wrote it: UTF-8, UTF-16 with its mark, or else
+/// one letter to a byte.
+pub fn file_text(bytes: &[u8]) -> String {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks().0.iter().map(|&pair| unit(pair)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(b"\xff\xfe") {
+        return wide(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xfe\xff") {
+        return wide(rest, u16::from_be_bytes);
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        // Only a letter cut off at the end.
+        Err(error) if error.error_len().is_none() => String::from_utf8_lossy(bytes).into_owned(),
+        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    }
 }
 
 #[cfg(test)]
