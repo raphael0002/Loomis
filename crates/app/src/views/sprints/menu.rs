@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, Rgba, ScrollHandle,
+    AnyElement, ClickEvent, Div, FocusHandle, MouseDownEvent, Pixels, Point, Rgba, Role,
     SharedString, Stateful, Window, anchored, deferred, div, prelude::*,
 };
 
@@ -13,6 +13,7 @@ use super::{
     kit::{self, Person},
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -126,7 +127,6 @@ struct Open {
     /// Each row by its label, so a row that a sync moves keeps the keyboard.
     rows: Vec<(SharedString, FocusHandle)>,
     back: Option<FocusHandle>,
-    scroll: ScrollHandle,
 }
 
 /// A page's menus.
@@ -184,7 +184,6 @@ impl Workspace {
             id: id.clone(),
             rows: vec![(SharedString::default(), first.clone())],
             back: window.focused(cx),
-            scroll: ScrollHandle::new(),
         });
         first.focus(window, cx);
         cx.notify();
@@ -211,9 +210,7 @@ impl Workspace {
         let Some(open) = self.page_menus().and_then(|menus| menus.open.as_ref()) else {
             return;
         };
-        let next = menu::step(open.rows.iter().map(|(_, row)| row), forward, window, cx);
-        // The title is the panel's first child.
-        open.scroll.scroll_to_item(next + 1);
+        menu::step(open.rows.iter().map(|(_, row)| row), forward, window, cx);
         cx.notify();
     }
 }
@@ -297,9 +294,6 @@ fn panel(
     let walk = Workspace::step_page_menu;
     let panel = menu::surface("page-menu", look.title.clone(), look.width, &page, walk, cx)
         .debug_selector(|| "page-menu".to_owned())
-        .overflow_y_scroll()
-        .track_scroll(&open.scroll)
-        .max_h(px(380.))
         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             if let Some(menus) = this.page_menus() {
                 let open = menus.open.as_ref();
@@ -307,14 +301,13 @@ fn panel(
             }
             this.close_page_menu(window, cx);
         }))
-        // One child, so rows count from the second.
+        .child(menu::title(look.title.clone(), &page).truncate())
+        .children(head)
         .child(
-            div()
-                .flex_none()
-                .child(menu::title(look.title.clone(), &page).truncate())
-                .children(head),
-        )
-        .children(items);
+            Scroller::new("page-menu-rows", Role::Group, look.title.clone(), page.menu)
+                .most(px(380.))
+                .children(items),
+        );
     Some(panel)
 }
 

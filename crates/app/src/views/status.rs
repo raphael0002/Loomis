@@ -22,6 +22,7 @@ use super::{
     title_bar::{self, Menu},
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     keys::hint,
     scale::px,
@@ -459,8 +460,10 @@ pub(super) fn card(this: &Workspace, face: Div, p: &Palette, cx: &Context<Worksp
         .debug_selector(|| "account-menu".to_owned())
         .key_context(CONTEXT)
         .max_h(this.status.room)
-        .overflow_y_scroll()
-        .track_scroll(&this.status.scroll)
+        .flex()
+        .flex_col();
+    let parts = Scroller::new("account-parts", Role::Group, "Account", page.menu)
+        .track(&this.status.scroll)
         .child(who(this, face, &page))
         .child(field(this, &page, cx))
         .child(div().when(changed || stands, |part| {
@@ -496,7 +499,7 @@ pub(super) fn card(this: &Workspace, face: Div, p: &Palette, cx: &Context<Worksp
             "",
             Box::new(super::LogOut),
         ));
-    menu::over(panel)
+    menu::over(panel.child(parts))
 }
 
 fn who(this: &Workspace, face: Div, page: &PageColors) -> Div {

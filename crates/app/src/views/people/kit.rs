@@ -3,7 +3,7 @@
 use gpui_kit::{
     AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role,
     SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored, deferred,
-    div, point, prelude::*,
+    div, point, prelude::*, transparent_black,
 };
 
 use super::super::{FocusNext, FocusPrevious, Workspace};
@@ -203,6 +203,27 @@ pub(in crate::views) fn pressable<V: 'static>(
             press(this, window, cx);
         }))
         .child(spots::spot(None))
+}
+
+/// Something chosen, under the list it was chosen in: a press takes it out again. `name` is what
+/// the chip shows, `whole` what a screen reader hears.
+pub(in crate::views) fn chip(
+    id: impl Into<SharedString>,
+    (name, whole): (&str, &str),
+    page: &PageColors,
+    press: impl Press<Workspace>,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    button(id, format!("Take out {whole}"), page, press, cx)
+        .h(px(28.))
+        .max_w(px(180.))
+        .pl(px(10.))
+        .pr(px(8.))
+        .rounded(px(8.))
+        .border_color(transparent_black())
+        .bg(page.soft)
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .child(ui::icon(Icon::Cancel, 10., page.mu))
 }
 
 /// An outlined button (`.bt`). The caller adds its text.

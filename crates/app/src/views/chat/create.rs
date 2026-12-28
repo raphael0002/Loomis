@@ -10,12 +10,9 @@ use domain::{
     Room, UserId, Writers,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, ScrollHandle, SharedString,
-    Stateful, Subscription, Toggled, Window,
-    component::{
-        input::{Input, InputEvent, InputState},
-        scroll::{Scrollbar, ScrollbarMode},
-    },
+    AnyElement, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful,
+    Subscription, Toggled, Window,
+    component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
     transparent_black,
@@ -25,7 +22,10 @@ use uuid::Uuid;
 
 use super::{Place, Workspace, avatar_slots, conversation, who};
 use crate::{
-    components::segmented::{self, Size},
+    components::{
+        scroller::Scroller,
+        segmented::{self, Size},
+    },
     icons::Icon,
     scale::px,
     theme,
@@ -70,8 +70,6 @@ pub(super) struct Dialog {
     /// Most people in its call; empty for as many as there can be.
     places: Entity<InputState>,
     filter: Entity<InputState>,
-    /// The list of people, which scrolls by itself.
-    scroll: ScrollHandle,
     kind: ChannelKind,
     writers: Writers,
     /// People talk in it.
@@ -468,7 +466,6 @@ impl Workspace {
                 topic,
                 places,
                 filter,
-                scroll: ScrollHandle::new(),
                 kind,
                 writers,
                 voice,
@@ -729,24 +726,24 @@ pub(super) fn layer(
         (false, false) => ("Channel details", "Save"),
     };
     let foot = foot(dialog, verb, &page, cx);
-    let fields = div()
-        .id("channel-dialog-body")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(px(20.))
+    let head = div()
+        .id("channel-dialog-title")
+        .role(Role::Heading)
+        .aria_label(title)
+        .flex_none()
+        .px(px(20.))
+        .pt(px(20.))
+        .pb(px(8.))
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title);
+    let fields = Scroller::new("channel-dialog-body", Role::Group, title, page.menu)
+        .px(px(20.))
+        .pt(px(8.))
+        .pb(px(20.))
         .flex()
         .flex_col()
         .gap(px(16.))
-        .child(
-            div()
-                .id("channel-dialog-title")
-                .role(Role::Heading)
-                .aria_label(title)
-                .text_size(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
         .when(new && this.engine.model().voice_offered(), |body| {
             body.child(types(dialog, &p, cx))
         })
@@ -799,7 +796,13 @@ pub(super) fn layer(
                     body.child(people(this, dialog, &p, window, cx))
                 })
         });
-    let body = div().min_h_0().flex().flex_col().child(fields).child(foot);
+    let body = div()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(fields)
+        .child(foot);
     let shown = kit::Dialog {
         id: "channel-dialog",
         label: title.into(),
@@ -1000,7 +1003,7 @@ fn people(
     let page = tokens::page(p.mode);
     let query = dialog.filter.read(cx).value().trim().to_lowercase();
     let room = Room::new(dialog.kind, true);
-    let rows: Vec<_> = {
+    let all: Vec<_> = {
         let model = this.engine.model();
         let slots = avatar_slots(&model);
         let all = match dialog.editing {
@@ -1008,21 +1011,30 @@ fn people(
             None => addable(&model, room),
         };
         all.into_iter()
-            .filter(|m| m.name.to_lowercase().contains(&query))
             .map(|m| (m.user, who(&model, &slots, m.user), m.title.clone()))
             .collect()
     };
-    let none = rows.is_empty();
-    let rows = rows.into_iter().map(|(user, person, job)| {
+    let title = match dialog.people.len() {
+        0 => "People".to_owned(),
+        count => format!("People, {count} of {} chosen", all.len()),
+    };
+    let chosen = all.iter().filter(|(user, ..)| dialog.people.contains(user));
+    let chosen = chosen.map(|&(user, ref person, _)| {
+        let take_out = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.choose_person(user, cx);
+        };
+        let names = (person.first(), person.name.as_str());
+        kit::chip(format!("channel-chosen-{user}"), names, &page, take_out, cx)
+    });
+    let chosen: Vec<_> = chosen.collect();
+    let found = |name: &str| name.to_lowercase().contains(&query);
+    let rows = all.into_iter().filter(|(_, person, _)| found(&person.name));
+    let rows = rows.map(|(user, person, job)| {
         let on = dialog.people.contains(&user);
         person_row(user, &person, job, on, p, cx)
     });
     let rows: Vec<_> = rows.collect();
-    let count = dialog.people.len();
-    let title = match count {
-        0 => "People".to_owned(),
-        count => format!("People, {count} chosen"),
-    };
+    let none = rows.is_empty();
     div()
         .flex()
         .flex_col()
@@ -1042,18 +1054,9 @@ fn people(
             cx,
         ))
         .child(
-            div()
-                .relative()
-                .mx(px(-6.))
-                .child(
-            div()
-                .id("channel-people")
-                .role(Role::List)
-                .aria_label(title)
-                .max_h(px(PEOPLE_HEIGHT))
-                .overflow_y_scroll()
-                .track_scroll(&dialog.scroll)
-                .pr(px(10.))
+            Scroller::new("channel-people", Role::List, title, page.menu)
+                .most(px(PEOPLE_HEIGHT))
+                .mx(px(-8.))
                 .children(rows)
                 .when(none, |list| {
                     list.child(
@@ -1065,10 +1068,10 @@ fn people(
                             .child("Nobody of that name."),
                     )
                 }),
-                )
-                // It draws nothing while all of them fit.
-                .child(Scrollbar::vertical(&dialog.scroll).mode(ScrollbarMode::Always)),
         )
+        .when(!chosen.is_empty(), |people| {
+            people.child(div().flex().flex_wrap().gap(px(6.)).children(chosen))
+        })
 }
 
 fn person_row(

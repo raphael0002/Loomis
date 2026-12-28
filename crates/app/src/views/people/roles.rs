@@ -629,7 +629,12 @@ fn new_role(
                         .on_click(pick)
                 })
                 .collect();
-            menu::panel("Start from", 230., page, WALK, cx).child(menu_rows("copy-rows", items))
+            menu::panel("Start from", 230., page, WALK, cx).child(menu_rows(
+                "copy-rows",
+                "Roles",
+                items,
+                page,
+            ))
         },
     )
 }
@@ -941,7 +946,12 @@ fn give(
                 })
                 .collect();
             let title = "Their role changes at once";
-            menu::panel(title, 270., page, WALK, cx).child(menu_rows("give-rows", items))
+            menu::panel(title, 270., page, WALK, cx).child(menu_rows(
+                "give-rows",
+                "People",
+                items,
+                page,
+            ))
         },
     ))
 }

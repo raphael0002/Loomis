@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{super::Workspace, kit, members::Listed};
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme,
@@ -373,11 +374,7 @@ pub(super) fn render(
                 .bg(transparent_black())
                 .child(ui::icon(Icon::Cancel, 15., page.mu)),
         );
-    let fields = div()
-        .id("invite-fields")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let fields = Scroller::new("invite-fields", Role::Group, "Invitation", page.menu)
         .px(px(20.))
         .pt(px(16.))
         .pb(px(20.))

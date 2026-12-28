@@ -17,7 +17,10 @@ use super::{
     commands::{COMMANDS, Command},
     picker::{CONTEXT, Down, Up, Value, matches},
 };
-use crate::{spots, theme, ui};
+use crate::{
+    components::scroller::{self, Scroller},
+    spots, theme, ui,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
@@ -109,8 +112,9 @@ impl Palette {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        self.active = self.active.saturating_add_signed(delta).min(last);
-        self.scroll.scroll_to_item(self.active);
+        let was = self.active;
+        self.active = was.saturating_add_signed(delta).min(last);
+        scroller::reveal(&self.scroll, Some(was), self.active, last + 1);
         cx.notify();
     }
 }
@@ -183,13 +187,9 @@ impl Render for Palette {
                     .child(Input::new(&self.query).aria_label("Command palette")),
             )
             .child(
-                div()
-                    .id("results")
-                    .role(Role::ListBox)
-                    .aria_label("Results")
-                    .track_scroll(&self.scroll)
-                    .max_h(px(400.))
-                    .overflow_y_scroll()
+                Scroller::new("results", Role::ListBox, "Results", p.popover)
+                    .track(&self.scroll)
+                    .most(px(400.))
                     .py_1()
                     .children(rows),
             )

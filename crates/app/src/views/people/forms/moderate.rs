@@ -1,12 +1,12 @@
 //! Keeping someone out: for a while from writing and speaking, from one channel, or from the whole
 //! workspace. All say who and why, and all can be taken back.
 use domain::{ChannelId, REASON_MAX, TIME_OUTS_MS, UserId, WIPE_DAYS, moderation_reason};
-use gpui_kit::{AnyElement, Window, div, prelude::*};
+use gpui_kit::{AnyElement, Window, prelude::*};
 use protocol::Op;
 
 use super::{
     super::super::{Workspace, menu::Text, planning::moment},
-    Choice, Form, Frame, Kind, Name, Pop, Wrong, choice, field, frame,
+    Choice, Form, Frame, Kind, Name, Pop, Wrong, choice, field, fields, frame,
 };
 use crate::{icons::Icon, ui::tokens::PageColors};
 
@@ -341,6 +341,6 @@ pub(super) fn render(
         line: moderate.step.about().to_owned(),
         save: moderate.step.verb(),
     };
-    let body = div().children(long).children(wipes).child(reason);
+    let body = fields(page).children(long).children(wipes).child(reason);
     frame(form, about, body, None, page, window, cx)
 }

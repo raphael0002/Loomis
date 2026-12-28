@@ -1102,7 +1102,12 @@ fn role_cell(
                         }))
                 })
                 .collect();
-            menu::panel(title, 300., page, WALK, cx).child(menu_rows("role-rows", items))
+            menu::panel(title, 300., page, WALK, cx).child(menu_rows(
+                "role-rows",
+                "Roles",
+                items,
+                page,
+            ))
         },
     )
 }
@@ -1157,7 +1162,12 @@ fn projects_cell(
             })
             .collect();
         let title = "Projects they work in";
-        menu::panel(title, 240., page, WALK, cx).child(menu_rows("seat-rows", items))
+        menu::panel(title, 240., page, WALK, cx).child(menu_rows(
+            "seat-rows",
+            "Projects",
+            items,
+            page,
+        ))
     })
 }
 
@@ -1238,7 +1248,12 @@ fn last_cell(
                 })
                 .collect();
             let title = "Approves their timesheets";
-            menu::panel(title, 230., page, WALK, cx).child(menu_rows("lead-rows", items))
+            menu::panel(title, 230., page, WALK, cx).child(menu_rows(
+                "lead-rows",
+                "People",
+                items,
+                page,
+            ))
         },
     )
 }

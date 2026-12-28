@@ -22,6 +22,7 @@ use super::{
     weekday,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::{design, px},
     theme,
@@ -224,10 +225,11 @@ pub(super) fn task_menu(
             }))
         })
         .collect();
-    drop_menu(title, 310., page, cx)
-        .max_h(px(380.))
-        .overflow_y_scroll()
-        .children(rows)
+    drop_menu(title, 310., page, cx).child(
+        Scroller::new("sheet-tasks", Role::Group, title, page.menu)
+            .most(px(380.))
+            .children(rows),
+    )
 }
 
 fn day_menu(

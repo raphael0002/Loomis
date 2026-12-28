@@ -49,6 +49,7 @@ use super::{
     picker::{Choice, Picker, Value},
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -582,11 +583,14 @@ fn with_menu(
 const NARROW: f32 = 760.;
 
 /// A menu's rows, scrolling when there are many.
-fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .max_h(px(430.))
-        .overflow_y_scroll()
+fn menu_rows(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    rows: impl IntoIterator<Item = Stateful<Div>>,
+    page: &PageColors,
+) -> Scroller {
+    Scroller::new(id, Role::Group, label, page.menu)
+        .most(px(430.))
         .children(rows)
 }
 

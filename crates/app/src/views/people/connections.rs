@@ -20,6 +20,7 @@ use super::{
     kit,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme::{self, Palette},
@@ -444,10 +445,7 @@ pub(super) fn dialog(
         .flex_col()
         .child(head)
         .child(
-            div()
-                .id("connect-fields")
-                .min_h_0()
-                .overflow_y_scroll()
+            Scroller::new("connect-fields", Role::Group, "Connection", page.menu)
                 .px(px(20.))
                 .pt(px(14.))
                 .pb(px(20.))

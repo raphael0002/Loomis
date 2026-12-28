@@ -9,7 +9,7 @@ use super::{
         budget::hours_text,
         confirm::{self, Question},
     },
-    Form, Frame, Kind, Name, Wrong, field, frame, hint, label, pair, typed_amount, unit,
+    Form, Frame, Kind, Name, Wrong, field, fields, frame, hint, label, pair, typed_amount, unit,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -341,7 +341,7 @@ pub(super) fn render(
     });
     let fee = (budget.billing == Some(Billing::FixedFee))
         .then(|| field(form, Name::Fee, unit(currency), None, page, window, cx));
-    let body = div()
+    let body = fields(page)
         .child(pair(budgets))
         .children(bills)
         .children(fee.map(|fee| pair([fee])));

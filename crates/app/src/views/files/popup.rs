@@ -13,6 +13,7 @@ use protocol::{AttachTo, Op};
 
 use super::{Act, Item, Workspace, card::tile, pressed, viewer::KEYS};
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     keys,
     scale::px,
@@ -478,14 +479,9 @@ fn trash_dialog(
         let line = "Files deleted here can be brought back from it.";
         kit::nothing("The trash is empty", line, page).into_any_element()
     } else {
-        div()
-            .id("trashed-files")
-            .role(Role::List)
-            .aria_label(format!("Deleted files, {}", rows.len()))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
+        let label = format!("Deleted files, {}", rows.len());
+        Scroller::new("trashed-files", Role::List, label, page.menu)
+            .track(scroll)
             .px(px(12.))
             .py(px(8.))
             .children(rows)

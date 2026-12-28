@@ -2,7 +2,9 @@
 use std::rc::Rc;
 
 use domain::{MessageId, UserId};
-use gpui_kit::{Div, FocusHandle, FontWeight, SharedString, Window, div, prelude::*, relative};
+use gpui_kit::{
+    Div, FocusHandle, FontWeight, Role, SharedString, Window, div, prelude::*, relative,
+};
 use protocol::Op;
 
 use super::{
@@ -12,6 +14,7 @@ use super::{
     tool, who,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme::Palette,
@@ -114,10 +117,8 @@ pub(super) fn panel(
         );
     }
     panel.child(
-        div()
-            .id("chat-pins")
-            .max_h(px(420.))
-            .overflow_y_scroll()
+        Scroller::new("chat-pins", Role::Group, "Pinned messages", page.menu)
+            .most(px(420.))
             .children(pins),
     )
 }
@@ -210,27 +211,26 @@ pub(super) fn reactions(
     cx: &mut Context<Workspace>,
 ) -> Panel {
     let page = tokens::page(p.mode);
-    let mut list = div()
-        .id("chat-reacted")
-        .max_h(px(360.))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col();
+    let mut list = Vec::new();
     let mut at = 0;
     for (emoji, people) in reacted(this, id) {
-        list = list.child(menu::title(format!("{emoji}  {}", people.len()), &page));
+        list.push(menu::title(format!("{emoji}  {}", people.len()), &page).into_any_element());
         for person in people {
             let row = SharedString::from(format!("chat-reacted-{at}"));
             let selector = row.to_string();
             let label = format!("{emoji} {}", person.name);
             let row = menu::row(row, move || selector, label, rows.get(at), &page);
-            list = list.child(
+            list.push(
                 row.cursor_default()
                     .child(person.face(22., p))
-                    .child(div().flex_1().min_w_0().truncate().child(person.name)),
+                    .child(div().flex_1().min_w_0().truncate().child(person.name))
+                    .into_any_element(),
             );
             at += 1;
         }
     }
+    let list = Scroller::new("chat-reacted", Role::Group, "Reactions", page.menu)
+        .most(px(360.))
+        .children(list);
     surface("Reactions", REACTED_WIDTH, &page, cx).child(list)
 }

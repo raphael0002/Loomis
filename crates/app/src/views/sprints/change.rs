@@ -30,6 +30,7 @@ use super::{
     sprint_name,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -718,7 +719,7 @@ fn choices(
     places: Vec<(Option<CycleId>, String, String)>,
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
-) -> gpui_kit::Stateful<Div> {
+) -> Scroller {
     let page = *page;
     let rows = places.into_iter().enumerate().filter_map(|(at, place)| {
         let (to, name, sub) = place;
@@ -775,12 +776,9 @@ fn choices(
             );
         Some(row)
     });
-    div()
-        .id("complete-places")
-        .role(Role::RadioGroup)
-        .aria_label("Where unfinished tasks go")
-        .max_h(px(280.))
-        .overflow_y_scroll()
+    let label = "Where unfinished tasks go";
+    Scroller::new("complete-places", Role::RadioGroup, label, page.menu)
+        .most(px(280.))
         .flex()
         .flex_col()
         .gap(px(8.))
