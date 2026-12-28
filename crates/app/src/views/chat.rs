@@ -647,6 +647,13 @@ impl Workspace {
         self.write_message(Side::Log, window, cx);
     }
 
+    /// The channel on the screen.
+    pub(super) fn channel_shown(&self) -> Option<ChannelId> {
+        self.inbox.as_ref()?;
+        let chat = self.chat.as_ref()?;
+        chat.open.filter(|_| chat.tab == Tab::Messages)
+    }
+
     /// The voice channel on the screen.
     pub(super) fn open_voice(&self) -> Option<ChannelId> {
         self.inbox.as_ref()?;

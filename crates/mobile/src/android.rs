@@ -16,7 +16,7 @@ use jni::{
     sys::jlong,
 };
 
-use crate::{App, Host};
+use crate::{App, GoogleSheet, Host};
 
 static APP: OnceLock<App> = OnceLock::new();
 
@@ -30,6 +30,14 @@ impl Kotlin {
             .and_then(|vm| vm.attach_current_thread(|env| act(env, self.0.as_obj())))
             .ok()
     }
+}
+
+fn optional_text(env: &mut Env, text: JObject) -> Result<Option<String>> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    let text = env.cast_local::<JString>(text)?;
+    text.try_to_string(env).map(Some)
 }
 
 impl Host for Kotlin {
@@ -62,17 +70,31 @@ impl Host for Kotlin {
         .is_some()
     }
 
+    /// Kotlin gives the statement, nothing where it cannot show the sheet, and an empty text when
+    /// the person closed it.
+    fn google_sheet(&self, client_id: &str, nonce: &str) -> GoogleSheet {
+        let said = self.with(|env, host| {
+            let client_id = env.new_string(client_id)?;
+            let nonce = env.new_string(nonce)?;
+            let args = [JValue::Object(&client_id), JValue::Object(&nonce)];
+            let sig = jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            let said = env.call_method(host, jni_str!("googleSheet"), sig, &args)?;
+            optional_text(env, said.l()?)
+        });
+        match said.flatten() {
+            None => GoogleSheet::Unavailable,
+            Some(statement) if statement.is_empty() => GoogleSheet::Closed,
+            Some(statement) => GoogleSheet::Statement(statement),
+        }
+    }
+
     fn secret(&self, key: &str) -> Option<String> {
         self.with(|env, host| {
             let key = env.new_string(key)?;
             let args = [JValue::Object(&key)];
             let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/String;");
             let found = env.call_method(host, jni_str!("secret"), sig, &args)?.l()?;
-            if found.is_null() {
-                return Ok(None);
-            }
-            let text = env.cast_local::<JString>(found)?;
-            text.try_to_string(env).map(Some)
+            optional_text(env, found)
         })
         .flatten()
     }
@@ -111,6 +133,9 @@ pub(crate) extern "system" fn Java_com_loomis_mobile_core_Native_open<'local>(
         let host = Arc::new(Kotlin(env.new_global_ref(host)?));
         match App::open(dir, device, host) {
             Ok(app) => {
+                if let Some(updates) = client::Updates::new() {
+                    app.follow_updates(updates);
+                }
                 let _ = APP.set(app);
                 Ok(())
             }

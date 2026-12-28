@@ -174,7 +174,8 @@ fn dot(stage: Stage, t: &tokens::Sidebar) -> Div {
     }
 }
 
-fn card(t: &tokens::Sidebar) -> Div {
+/// The box of a card at the sidebar's foot.
+pub(in crate::views) fn card(t: &tokens::Sidebar) -> Div {
     div()
         .mx(px(12.))
         .mb(px(8.))

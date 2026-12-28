@@ -16,7 +16,7 @@ pub enum Call {
     Providers {
         server: String,
     },
-    /// Opens the browser, and replies once the person is in.
+    /// Opens Google's account sheet or the browser, and replies once the person is in.
     SignIn {
         server: String,
         provider: Provider,
@@ -428,6 +428,11 @@ pub enum Event {
     /// A sentence to show briefly: a change the server refused, say.
     Notice {
         text: String,
+    },
+    /// A newer Loomis is out, on the page `page`.
+    Update {
+        version: String,
+        page: String,
     },
 }
 

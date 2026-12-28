@@ -6,16 +6,17 @@ use std::{
     mem,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use client::{
     Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, address, cache_path, forget, keep_fresh,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, cache_path, forget,
+    keep_fresh,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UserId, WorkspaceId,
-    is_program,
+    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, MessageId, TYPING_MS, UPDATE_LOOK_EVERY, UserId,
+    WorkspaceId, is_program,
 };
 use protocol::{AttachTo, EmailChoices, Me, MessageScope, Op, Provider, RejectCode, Tokens};
 use serde_json::Value;
@@ -48,12 +49,27 @@ const ASK_MAX: usize = 50;
 /// How many emoji a search shows.
 const EMOJI_FOUND: usize = 60;
 
+/// What came of Google's account sheet.
+pub enum GoogleSheet {
+    /// An account was picked: who it is, signed by Google (an ID token).
+    Statement(String),
+    /// The person closed it.
+    Closed,
+    /// This phone cannot show it: no Google services, or no account.
+    Unavailable,
+}
+
 /// What the phone does for Rust. Called from Rust's own threads.
 pub trait Host: Send + Sync + 'static {
     fn reply(&self, id: i64, reply: &[u8]);
     fn event(&self, event: &[u8]);
     /// Opens `url` in the browser; false when it could not.
     fn browse(&self, url: &str) -> bool;
+    /// Shows Google's account sheet over the app and waits for the person. The statement is to be
+    /// made for `client_id` and hold `nonce`.
+    fn google_sheet(&self, _client_id: &str, _nonce: &str) -> GoogleSheet {
+        GoogleSheet::Unavailable
+    }
     fn secret(&self, key: &str) -> Option<String>;
     /// Keeps a secret, or drops it with `None`; false when it could not.
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
@@ -96,12 +112,20 @@ impl App {
             told: None,
             telling: false,
             choosing: None,
+            updates: None,
+            looked: None,
         };
         std::thread::Builder::new()
             .name("loomis".into())
             .spawn(move || desk.run(inbox))
             .map_err(|e| format!("Loomis could not start: {e}"))?;
         Ok(Self { mail })
+    }
+
+    /// From now on, looks once a day whether `updates` has a newer version, while the app is in
+    /// front.
+    pub fn follow_updates(&self, updates: Updates) {
+        let _ = self.mail.send(Mail::Updates(updates));
     }
 
     /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
@@ -117,6 +141,7 @@ impl App {
 
 const SIGN_IN: &str = "Sign in first.";
 const FILE_SENT: &str = "That file is already sent.";
+const CANCELED: &str = "Sign-in canceled.";
 
 type Answer = Result<Done, String>;
 
@@ -146,6 +171,7 @@ enum Mail {
     Uploaded(MessageId, Result<AttachmentId, AuthError>),
     /// Something on a screen may have changed.
     Changed,
+    Updates(Updates),
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
@@ -249,6 +275,9 @@ struct Desk {
     telling: bool,
     /// The last request about email on its way.
     choosing: Option<JoinHandle<()>>,
+    updates: Option<Updates>,
+    /// When it last looked for a newer version. After a failure it tries again the next day.
+    looked: Option<SystemTime>,
 }
 
 /// Where notifications for this app go.
@@ -272,7 +301,37 @@ impl Desk {
             self.load();
             self.next_file();
             self.publish();
+            self.look_for_update();
         }
+    }
+
+    fn look_for_update(&mut self) {
+        let (Some(updates), Some(account)) = (&self.updates, &self.account) else {
+            return;
+        };
+        let looked = self.looked.and_then(|looked| looked.elapsed().ok());
+        if self.away || looked.is_some_and(|ago| ago < UPDATE_LOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(SystemTime::now());
+        let (updates, server) = (updates.clone(), account.site.server.clone());
+        let host = Arc::clone(&self.host);
+        self.runtime.spawn(async move {
+            let Ok(Some(found)) = updates.look(&server).await else {
+                return;
+            };
+            // The server's turn first: nothing this person can do yet.
+            if matches!(found.way, Way::ServerFirst(_)) {
+                return;
+            }
+            let event = Event::Update {
+                version: found.version.to_string(),
+                page: found.page,
+            };
+            if let Ok(event) = serde_json::to_vec(&event) {
+                host.event(&event);
+            }
+        });
     }
 
     fn handle(&mut self, mail: Mail) {
@@ -289,6 +348,7 @@ impl Desk {
             }
             Mail::Read(id, read) => self.upload(id, read),
             Mail::Uploaded(id, sent) => self.uploaded(id, sent),
+            Mail::Updates(updates) => self.updates = Some(updates),
             Mail::Changed => self.notices(),
             Mail::SignedIn(round, id, result) => {
                 if round == self.round && self.signing_in.take().is_some() {
@@ -812,7 +872,7 @@ impl Desk {
             Call::CancelSignIn => {
                 if let Some((waiting, task)) = self.signing_in.take() {
                     task.abort();
-                    self.answer(waiting, Err("Sign-in canceled.".into()));
+                    self.answer(waiting, Err(CANCELED.into()));
                 }
                 Some(Ok(DONE))
             }
@@ -1065,12 +1125,22 @@ impl Desk {
                     Err(std::io::Error::other("no browser opened"))
                 }
             };
-            let signed = async {
-                let tokens = site.auth.sign_in(provider, &device, open).await?;
-                let me = site.auth.me(&tokens.access_token).await?;
-                Ok((tokens, me))
+            let sheet = match provider {
+                Provider::Google => ask_google(&site.auth, &host).await,
+                Provider::Microsoft | Provider::GitHub => Ok(GoogleSheet::Unavailable),
             };
-            let result = match signed.await {
+            let signed = match sheet {
+                Ok(GoogleSheet::Statement(id_token)) => {
+                    site.auth.sign_in_with_statement(id_token, &device).await
+                }
+                Ok(GoogleSheet::Unavailable) => site.auth.sign_in(provider, &device, open).await,
+                Ok(GoogleSheet::Closed) => {
+                    let _ = mail.send(Mail::SignedIn(round, id, Err(CANCELED.into())));
+                    return;
+                }
+                Err(error) => Err(error),
+            };
+            let result = match signed {
                 Ok((tokens, me)) => Ok(Box::new(SignedIn { site, tokens, me })),
                 Err(error) => Err(sign_in_error(&error)),
             };
@@ -1403,6 +1473,17 @@ fn choices(me: &Me) -> Vec<WorkspaceChoice> {
             name: space.name.clone(),
         })
         .collect()
+}
+
+/// Shows Google's account sheet, if both the server and this phone can.
+async fn ask_google(auth: &Auth, host: &Arc<dyn Host>) -> Result<GoogleSheet, AuthError> {
+    let Some((client_id, nonce)) = auth.google_sheet().await? else {
+        return Ok(GoogleSheet::Unavailable);
+    };
+    let host = Arc::clone(host);
+    // It waits for the person, so not on a thread the rest needs.
+    let shown = tokio::task::spawn_blocking(move || host.google_sheet(&client_id, &nonce));
+    Ok(shown.await.unwrap_or(GoogleSheet::Unavailable))
 }
 
 fn sign_in_error(error: &AuthError) -> String {

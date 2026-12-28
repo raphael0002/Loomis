@@ -3,6 +3,11 @@ resolver = "3"
 members = ["crates/*"]
 exclude = ["vendor"]
 
+# The oldest server this version works with. The release signs it, and an app that updates itself
+# waits for such a server (crates/domain/src/update.rs).
+[workspace.metadata.loomis]
+server-needed = "0.2.0"
+
 [workspace.package]
 version = "0.2.1"
 edition = "2024"

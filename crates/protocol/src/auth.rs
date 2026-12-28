@@ -38,6 +38,24 @@ pub struct AuthConfig {
     /// listens on its port and sends it back unchanged. None: any loopback port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+    /// Google only: whom its account sheet in the Android app makes the statement for. None, as
+    /// from an older server: the browser it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_client_id: Option<String>,
+}
+
+/// `POST /auth/google/number`: what the next statement of Google's has to hold. Good for five
+/// minutes and one sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInNumber {
+    pub nonce: String,
+}
+
+/// `POST /auth/google`: the statement of Google's account sheet; answered with `Tokens`.
+#[derive(Serialize, Deserialize)]
+pub struct StatementRequest {
+    pub id_token: String,
+    pub device_name: String,
 }
 
 #[derive(Serialize, Deserialize)]
