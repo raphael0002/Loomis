@@ -13,8 +13,11 @@ use gpui_kit::{
     Transformation, Window, div, prelude::*, radians, size, svg,
 };
 
-/// A screen, section or card arriving: the design's `up` keyframe, .35 s.
-pub(crate) const ENTER: Duration = Duration::from_millis(350);
+/// A screen or section arriving. Shorter than the design's .35 s, which made every change of page
+/// feel slow.
+pub(crate) const ENTER: Duration = Duration::from_millis(220);
+/// How long a card of a page rises, in milliseconds, after its delay.
+pub(crate) const RISE: u16 = 200;
 /// Popovers, the palette and pickers.
 pub(crate) const POPOVER: Duration = Duration::from_millis(150);
 /// Chevrons turning and other small state changes: the reference's .15 s.
