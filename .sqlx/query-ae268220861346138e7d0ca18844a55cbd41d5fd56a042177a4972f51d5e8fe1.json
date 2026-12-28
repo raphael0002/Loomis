@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO member_status (workspace_id, user_id, choice, until, note, note_until, hides_last_seen, last_seen, outward_note, outward_note_until, outward_hides_last_seen) VALUES ($1, $2, $3, to_timestamp($4::bigint / 1000.0), $5, to_timestamp($6::bigint / 1000.0), $7, to_timestamp($8::bigint / 1000.0), $9, to_timestamp($10::bigint / 1000.0), $11) ON CONFLICT (workspace_id, user_id) DO UPDATE SET choice = EXCLUDED.choice, until = EXCLUDED.until, note = EXCLUDED.note, note_until = EXCLUDED.note_until, hides_last_seen = EXCLUDED.hides_last_seen, last_seen = coalesce(EXCLUDED.last_seen, member_status.last_seen), outward_note = EXCLUDED.outward_note, outward_note_until = EXCLUDED.outward_note_until, outward_hides_last_seen = EXCLUDED.outward_hides_last_seen",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae268220861346138e7d0ca18844a55cbd41d5fd56a042177a4972f51d5e8fe1"
+}

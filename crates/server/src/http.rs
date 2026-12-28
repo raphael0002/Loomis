@@ -37,6 +37,7 @@ use crate::{
     limit::{self, Limiter},
     notices,
     push::{self, Firebase},
+    status,
     sync::{Connection, Hub},
     view::View,
     voice::{self, LiveKit},
@@ -108,16 +109,7 @@ pub async fn serve(
                 Arc::clone(&sync_limit),
                 limited,
             ));
-    // The body limit refuses a larger upload before it is read; other than for chat, less fits.
-    let attachments = Router::new()
-        .route("/attachments", post(files::upload))
-        .route("/attachments/{id}/link", get(files::link))
-        .route("/files/{id}", get(files::download))
-        .layer(DefaultBodyLimit::max(CHAT_FILE_MAX_BYTES))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&files_limit),
-            limited,
-        ));
+    let attachments = file_routes(Arc::clone(&files_limit));
     let api = api_routes(Arc::clone(&api_limit));
     let hooks = hook_routes(Arc::clone(&hooks_limit));
     let join = join_routes(Arc::clone(&join_limit));
@@ -139,6 +131,12 @@ pub async fn serve(
         }
     };
     let looking = voice::work(state.pool.clone(), Arc::clone(&state.hub));
+    let telling = status::work(state.pool.clone(), Arc::clone(&state.hub));
+    let (pool, hub) = (state.pool.clone(), Arc::clone(&state.hub));
+    let shutdown = async move {
+        shutdown.await;
+        status::stop(&pool, &hub).await;
+    };
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
@@ -167,7 +165,19 @@ pub async fn serve(
         never = jobs => match never {},
         never = pushing => match never {},
         never = looking => match never {},
+        never = telling => match never {},
     }
+}
+
+/// The routes of attachments, under the per-client limit.
+fn file_routes(limit: Arc<Limiter>) -> Router<AppState> {
+    // The body limit refuses a larger upload before it is read; other than for chat, less fits.
+    Router::new()
+        .route("/attachments", post(files::upload))
+        .route("/attachments/{id}/link", get(files::link))
+        .route("/files/{id}", get(files::download))
+        .layer(DefaultBodyLimit::max(CHAT_FILE_MAX_BYTES))
+        .route_layer(middleware::from_fn_with_state(limit, limited))
 }
 
 /// The routes of the public API, of the app's Settings and of its People page, under the per-client limit.

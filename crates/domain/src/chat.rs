@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, RoleKind, UserId,
-    allowed, can_run_workspace,
+    Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, Presence, RoleKind,
+    UserId, allowed, can_run_workspace,
 };
 
 /// Longest message, in characters.
@@ -103,13 +103,19 @@ pub enum Shout {
 }
 
 impl Shout {
-    /// Whether it tells someone who is `online` like this; being away is not being here.
-    pub const fn reaches(self, online: Online) -> bool {
-        matches!(self, Self::Everyone) || matches!(online, Online::Active)
+    /// Whether it tells someone seen like this. Being away is not being here; in a call or not to be
+    /// disturbed is, as the notice waits for them without a sound.
+    pub const fn reaches(self, presence: Presence) -> bool {
+        matches!(self, Self::Everyone)
+            || matches!(
+                presence,
+                Presence::Online | Presence::InCall | Presence::DoNotDisturb
+            )
     }
 }
 
-/// Whether a person is online, never stored.
+/// How present a person is by a device of theirs, never stored. What others see is
+/// [`Shown`](crate::Shown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum Online {
     #[default]

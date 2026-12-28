@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO member_status AS s (workspace_id, user_id, last_seen) SELECT $1, m.user_id, to_timestamp(l.seen / 1000.0) FROM unnest($2::uuid[], $3::bigint[]) AS l (user_id, seen) JOIN memberships m ON m.workspace_id = $1 AND m.user_id = l.user_id ON CONFLICT (workspace_id, user_id) DO UPDATE SET last_seen = EXCLUDED.last_seen, choice = CASE WHEN s.until <= now() THEN 'automatic' ELSE s.choice END, until = CASE WHEN s.until > now() THEN s.until END, note = CASE WHEN s.note_until <= now() THEN '' ELSE s.note END, note_until = CASE WHEN s.note_until > now() THEN s.note_until END, outward_note = CASE WHEN s.outward_note_until <= now() THEN '' ELSE s.outward_note END, outward_note_until = CASE WHEN s.outward_note_until > now() THEN s.outward_note_until END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a246c3ef4f8cc78cbcf70a3e08ae92c41ea70714575937836e851a7bec1a0ed0"
+}

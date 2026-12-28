@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT channel_id, user_id, notify, writes,\n               CASE WHEN user_id = $1 THEN read_up_to\n                    ELSE greatest(read_up_to, seen_up_to) END AS \"read_up_to!\",\n               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms\n           FROM channel_members ORDER BY channel_id, user_id",
+  "query": "SELECT channel_id, user_id, notify, writes,\n               CASE WHEN user_id = $1 THEN read_up_to\n                    ELSE coalesce(told_up_to, greatest(read_up_to, seen_up_to))\n               END AS \"read_up_to!\",\n               (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms\n           FROM channel_members ORDER BY channel_id, user_id",
   "describe": {
     "columns": [
       {
@@ -74,5 +74,5 @@
       null
     ]
   },
-  "hash": "7b9b83abc67b3b869acd8a5c5ca1a91014f3cb064d08da3916932f9f0b0856f5"
+  "hash": "c2552037678004557b1bbd732bbb9eff6e3f967731769cfd6f269e1d8f7ba3a4"
 }

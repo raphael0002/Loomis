@@ -34,6 +34,7 @@ mod people;
 mod planning;
 mod schedule;
 mod search;
+mod status;
 mod thread;
 mod time;
 mod workspace;
@@ -469,6 +470,7 @@ pub struct Model {
     histories: HashMap<IssueId, History>,
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
+    statuses: status::Statuses,
     chat: chat::Chat,
     /// Shared with the engine, so that writing a message never waits for the rows.
     device: Arc<Mutex<Device>>,
@@ -489,6 +491,7 @@ impl Model {
             cursor,
             shown: confirmed.clone(),
             chat: chat::Chat::of(&confirmed),
+            statuses: status::Statuses::default(),
             device,
             confirmed,
             pending: Vec::new(),

@@ -3,13 +3,13 @@
 //! its error and retries with backoff. The only job so far is each workspace's nightly run:
 //! project snapshots, then pruning old mutation receipts.
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     convert::Infallible,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use domain::{Online, UserId, WorkspaceId};
+use domain::WorkspaceId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -40,8 +40,8 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     loop {
         ticks.tick().await;
         let mailer = crate::mail::Mailer::from_env();
-        let online = |workspace| (started.elapsed() > SETTLED).then(|| hub.online(workspace));
-        if let Err(error) = run(&pool, mailer, HookReach::Public, online).await {
+        let live = Some((&*hub, started.elapsed() > SETTLED));
+        if let Err(error) = run(&pool, mailer, HookReach::Public, live).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -60,15 +60,16 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, mailer, reach, |_| Some(HashMap::new())).await
+    run(pool, mailer, reach, None).await
 }
 
-/// `online` says who is at a device in a workspace now, once that is known.
+/// `live` knows who is at a device now, and whether apps had the time to say so since the start;
+/// without it nobody is.
 async fn run(
     pool: &PgPool,
     mailer: crate::mail::Mailer,
     reach: HookReach,
-    online: impl Fn(WorkspaceId) -> Option<HashMap<UserId, Online>>,
+    live: Option<(&Hub, bool)>,
 ) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
@@ -83,7 +84,12 @@ async fn run(
             }
             "notices" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
-                crate::notices::mail(pool, workspace, online(workspace).as_ref()).await
+                let unrung = match live {
+                    None => Some(HashSet::new()),
+                    Some((_, false)) => None,
+                    Some((hub, true)) => Some(hub.unrung(pool, workspace).await?),
+                };
+                crate::notices::mail(pool, workspace, unrung.as_ref()).await
             }
             _ => Err(DbError::Stored("job kind")),
         };

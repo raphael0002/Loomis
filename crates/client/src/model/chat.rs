@@ -10,7 +10,7 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, MessageId, Notify, Online, RECENT_MESSAGES, Room, Shout,
+    AttachmentId, ChannelId, ChannelKind, MessageId, Notify, RECENT_MESSAGES, Room, Shout,
     TYPING_MS, UserId, Writers, can_read_channel, channel_name, direct_channel, message_emoji,
 };
 use protocol::{
@@ -50,7 +50,6 @@ pub(super) struct Chat {
     absent: HashSet<MessageId>,
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
-    online: HashMap<UserId, Online>,
     /// The voice channel each person is in who is in one.
     voices: HashMap<UserId, ChannelId>,
     /// The server this device is connected to has voice channels.
@@ -84,16 +83,18 @@ impl Chat {
         let live = std::mem::take(self);
         *self = Self {
             typing: live.typing,
-            online: live.online,
             voices: live.voices,
             voice_offered: live.voice_offered,
             ..Self::of(rows)
         };
     }
 
+    pub(super) fn is_in_voice(&self, user: UserId) -> bool {
+        self.voices.contains_key(&user)
+    }
+
     pub(super) fn forget_live(&mut self) {
         self.typing.clear();
-        self.online.clear();
         self.voices.clear();
         self.voice_offered = false;
         // An answer that was on its way will not come.
@@ -576,11 +577,6 @@ impl Model {
         typing
     }
 
-    /// Whether someone is at their computer; `Offline` for everyone while this device is.
-    pub fn online(&self, user: UserId) -> Online {
-        self.chat.online.get(&user).copied().unwrap_or_default()
-    }
-
     pub(crate) fn hear_typing(
         &mut self,
         channel: ChannelId,
@@ -589,10 +585,6 @@ impl Model {
         now_ms: i64,
     ) {
         self.chat.typing.insert((channel, user), (thread, now_ms));
-    }
-
-    pub(crate) fn see_online(&mut self, user: UserId, online: Online) {
-        self.chat.online.insert(user, online);
     }
 
     /// Who is in the call of a voice channel, in a stable order; nobody while this device is

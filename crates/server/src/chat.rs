@@ -332,6 +332,29 @@ pub(crate) async fn notify_row(
     row.transpose()
 }
 
+/// How far others were told that someone read a channel, where that is less than they read: they
+/// appeared offline.
+pub(crate) async fn untold(
+    tx: &mut Tx,
+    me: UserId,
+) -> Result<HashMap<(ChannelId, UserId), i64>, DbError> {
+    let rows = sqlx::query!(
+        r#"SELECT channel_id, user_id, told_up_to AS "told_up_to!"
+           FROM channel_members WHERE told_up_to IS NOT NULL AND user_id <> $1"#,
+        me.as_uuid()
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let told = rows.into_iter().map(|row| {
+        let of = (
+            ChannelId::from_uuid(row.channel_id),
+            UserId::from_uuid(row.user_id),
+        );
+        (of, row.told_up_to)
+    });
+    Ok(told.collect())
+}
+
 /// Chat in a snapshot: every channel with its people, the newest messages of those the member is
 /// in, and their own reading, settings, saved messages and Activity. The caller passes each row
 /// through the view.
@@ -339,11 +362,13 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
     let channels = channel_rows(tx, None).await?;
     let mut rows: Vec<Row> = channels.into_iter().map(Row::Channel).collect();
     let me = view.user();
-    // Others see how far someone has read, not that they marked it unread.
+    // Others see how far someone has read, not that they marked it unread nor what they read while
+    // they appeared offline.
     let people = sqlx::query!(
         r#"SELECT channel_id, user_id, notify, writes,
                CASE WHEN user_id = $1 THEN read_up_to
-                    ELSE greatest(read_up_to, seen_up_to) END AS "read_up_to!",
+                    ELSE coalesce(told_up_to, greatest(read_up_to, seen_up_to))
+               END AS "read_up_to!",
                (extract(epoch FROM muted_until) * 1000)::bigint AS muted_until_ms
            FROM channel_members ORDER BY channel_id, user_id"#,
         me.as_uuid()
