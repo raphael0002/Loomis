@@ -350,7 +350,7 @@ pub(crate) struct Workspace {
     layout_tabs: [FocusHandle; 3],
     panel: Option<panel::Panel>,
     /// Comments half written, by their task.
-    comments: HashMap<IssueId, SharedString>,
+    comments: HashMap<IssueId, thread::Written>,
     picker: Option<panel::OpenPicker>,
     /// The `@` being completed in a comment or message.
     mention: Option<mention::Mention>,

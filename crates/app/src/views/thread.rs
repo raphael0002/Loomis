@@ -83,6 +83,15 @@ enum Mode {
     Edit(CommentId),
 }
 
+/// What is written for a task and not sent. It waits while the task is closed.
+#[derive(Clone, Default)]
+pub(super) struct Written {
+    /// A new comment, which also waits while a reply or an edit takes its place.
+    comment: SharedString,
+    /// The reply or the edit.
+    over: Option<(Mode, SharedString)>,
+}
+
 /// Which half of the conversation shows; Comments first (`Main.dc.html:339`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -100,12 +109,9 @@ impl Tab {
 }
 
 impl Thread {
-    /// The thread of a task whose half-written comment is `draft`.
-    pub(super) fn new(
-        draft: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> Self {
+    /// The thread of a task for which `written` waits.
+    pub(super) fn new(written: Written, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let (mode, draft) = written.over.unwrap_or((Mode::New, written.comment));
         let blank = draft.trim().is_empty();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -132,7 +138,7 @@ impl Thread {
             );
         Self {
             composer,
-            mode: Mode::New,
+            mode,
             tab: Tab::Comments,
             loaded: false,
             left: None,
@@ -319,11 +325,18 @@ impl Workspace {
                 body_md: body,
             },
             Mode::Edit(id) => {
-                let live = self
-                    .engine
-                    .model()
-                    .comment(id)
-                    .is_some_and(|comment| !comment.archived);
+                let (loading, live) = {
+                    let model = self.engine.model();
+                    let comment = model.comment(id);
+                    (
+                        model.history(issue).is_none(),
+                        comment.is_some_and(|comment| !comment.archived),
+                    )
+                };
+                if loading && !live {
+                    // Kept from before, the edit is open sooner than its comment.
+                    return self.show_toast("Comments are still loading. Try again shortly.", cx);
+                }
                 if !live {
                     // Keep the text: Ctrl+Enter now posts it as a new comment.
                     if let Some(panel) = &mut self.panel {
@@ -352,8 +365,7 @@ impl Workspace {
         }
     }
 
-    /// A comment half written waits while a reply or an edit takes its place, and while its task
-    /// is closed.
+    /// Keeps what is written, for when its task is opened again.
     fn comment_typed(&mut self, text: SharedString, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.panel else {
             return;
@@ -363,13 +375,10 @@ impl Workspace {
             panel.thread.blank = blank;
             cx.notify();
         }
-        if panel.thread.mode != Mode::New {
-            return;
-        }
-        if blank {
-            self.comments.remove(&panel.issue);
-        } else {
-            self.comments.insert(panel.issue, text);
+        let written = self.comments.entry(panel.issue).or_default();
+        match panel.thread.mode {
+            Mode::New => written.comment = text,
+            mode => written.over = (!blank).then_some((mode, text)),
         }
     }
 
@@ -377,8 +386,9 @@ impl Workspace {
     fn reset_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mention = None;
         if let Some(panel) = &mut self.panel {
-            let draft = self.comments.get(&panel.issue).cloned();
-            let draft = draft.unwrap_or_default();
+            let written = self.comments.entry(panel.issue).or_default();
+            written.over = None;
+            let draft = written.comment.clone();
             panel.thread.mode = Mode::New;
             panel.thread.blank = draft.trim().is_empty();
             (panel.thread.composer)
