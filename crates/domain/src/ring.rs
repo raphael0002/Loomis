@@ -27,6 +27,9 @@ pub const JOIN_MS: i64 = 30_000;
 /// Whoever is left alone in a direct call is asked after this long, and leaves after `ALONE_MAX_MS`.
 pub const ALONE_ASKS_MS: i64 = 60_000;
 pub const ALONE_MAX_MS: i64 = 5 * 60_000;
+/// The same in a voice channel, where someone may sit and wait for others.
+pub const WAITS_ASKS_MS: i64 = 5 * 60_000;
+pub const WAITS_MAX_MS: i64 = 6 * 60_000;
 
 /// Whose calls ring for someone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

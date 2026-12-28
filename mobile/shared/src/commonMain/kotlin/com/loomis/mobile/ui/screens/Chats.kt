@@ -39,10 +39,11 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.ChannelKind
-import com.loomis.mobile.ui.model.Colleague
 import com.loomis.mobile.ui.model.Chat
+import com.loomis.mobile.ui.model.Colleague
 import com.loomis.mobile.ui.model.InboxItem
 import com.loomis.mobile.ui.model.InboxKind
+import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.WeekApproval
 import com.loomis.mobile.ui.parts.Actions
@@ -140,6 +141,7 @@ internal fun ChatsScreen(place: Place) {
     val actions = LocalActions.current
     val session = LocalSession.current
     val here = LocalHere.current
+    val calling = LocalCalling.current
     val activity = place.activity
     Watch(if (activity) Screen.Inbox else Screen.Chats)
     val chats by actions.loomis.chats.collectAsStateWithLifecycle()
@@ -192,7 +194,9 @@ internal fun ChatsScreen(place: Place) {
         if (data.chats.isEmpty()) {
             item("none") { Message(Icons.Chat, "No messages yet", "Write to someone on your team.", action = "New message") { go.open(Over.People) } }
         }
-        items(data.chats, key = { it.id }) { chat -> ChatRow(chat, here, { go.chat(chat.id) }, moves()) }
+        items(data.chats, key = { it.id }) { chat ->
+            ChatRow(chat, here, { if (!chat.voice) go.chat(chat.id) else if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id)) }, moves())
+        }
     }
 }
 
@@ -208,6 +212,10 @@ internal fun ChatMark(chat: Chat, size: Dp) {
             ChannelKind.Client -> colors.ok
             ChannelKind.Direct -> colors.neutral
         }
+        if (chat.voice) {
+            Box(Modifier.size(size).background(tone.fill, round(if (size > 40.dp) 16 else 12)), Alignment.Center) { Icon(Icons.Sound, null, Modifier.size(size * 0.46f), tint = tone.text) }
+            return
+        }
         Letters("#", tone.fill, tone.text, size = size, shape = round(if (size > 40.dp) 16 else 12), scale = 0.44f)
         return
     }
@@ -218,7 +226,7 @@ internal fun ChatMark(chat: Chat, size: Dp) {
 private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifier) {
     val colors = LoomisTheme.colors
     val new = chat.unread > 0
-    val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft })
+    val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft }, "In the call: ${chat.inCall.joinToString { it.first }}".takeIf { chat.inCall.isNotEmpty() })
     Row(
         modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 76.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         Arrangement.spacedBy(14.dp),
@@ -245,13 +253,14 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
                     else -> "${last.author.substringBefore(' ')}: "
                 }
                 Text(
-                    by + (last?.text ?: chat.topic.ifEmpty { "No messages yet" }),
+                    by + (last?.text ?: chat.topic.ifEmpty { if (chat.voice) "Voice channel" else "No messages yet" }),
                     Modifier.weight(1f),
                     if (new) colors.text else colors.quiet,
                     style = type(14f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (chat.inCall.isNotEmpty()) Faces(chat.inCall)
                 if (chat.draft) Icon(Icons.Pencil, null, Modifier.size(16.dp), tint = colors.accent)
                 if (chat.quiet) Icon(Icons.Mute, null, Modifier.size(16.dp), tint = colors.quiet)
                 if (new) {
@@ -264,6 +273,23 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
         }
     }
 }
+
+/** Who is in the call, as many as fit. */
+@Composable
+private fun Faces(people: List<Person>) {
+    val ok = LoomisTheme.colors.ok
+    Row(
+        Modifier.background(ok.fill, CircleShape).padding(start = 7.dp, end = 3.dp, top = 3.dp, bottom = 3.dp).clearAndSetSemantics { },
+        Arrangement.spacedBy(3.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Phone, null, Modifier.size(12.dp), tint = ok.text)
+        people.take(FACES).forEach { Avatar(it, size = 20.dp) }
+        if (people.size > FACES) Text("+${people.size - FACES}", Modifier.padding(end = 4.dp), ok.text, style = type(12f, Strong), maxLines = 1)
+    }
+}
+
+private const val FACES = 3
 
 @Composable
 private fun ActivityRow(item: InboxItem, at: String, today: Int, onOpen: () -> Unit, modifier: Modifier, onHold: () -> Unit) {
@@ -325,13 +351,14 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
     val data by actions.loomis.chats.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf("") }
     var private by rememberSaveable { mutableStateOf(false) }
+    var voice by rememberSaveable { mutableStateOf(false) }
     var members by remember { mutableStateOf(emptySet<String>()) }
     val sending = rememberOnce()
     val focus = remember { FocusRequester() }
     Sheet("New channel", onClosed) { close ->
         fun create() {
             if (name.isBlank()) return actions.refuse("Give the channel a name first")
-            sending.send(Call.CreateChannel(name, private, members.toList())) { reply ->
+            sending.send(Call.CreateChannel(name, private, members.toList(), voice)) { reply ->
                 haptics.confirm()
                 close()
                 reply.read(String.serializer())?.let { go.chat(it) }
@@ -347,7 +374,13 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
                     ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
                 }
             }
-            Box(Modifier.layoutOut(12.dp)) {
+            Column(Modifier.layoutOut(12.dp)) {
+                if (data?.voice == true) {
+                    SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice) {
+                        haptics.toggle(!voice)
+                        voice = !voice
+                    }
+                }
                 SheetRow("Private", "Only the people in it can find and read it", turned = private) {
                     haptics.toggle(!private)
                     private = !private

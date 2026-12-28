@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use domain::{ALONE_ASKS_MS, ALONE_MAX_MS, Show, Shows, UserId};
+use domain::{ALONE_ASKS_MS, ALONE_MAX_MS, Show, Shows, UserId, WAITS_ASKS_MS, WAITS_MAX_MS};
 use voice::{Connection, Film};
 
 use super::{super::chat::Who, glide::Glide, peek::Peek};
@@ -15,8 +15,8 @@ use super::{super::chat::Who, glide::Glide, peek::Peek};
 const STAYS: Duration = Duration::from_secs(5);
 /// Alone this long, and Loomis asks whether they are still there; it leaves for them if nobody
 /// answers.
-const ASKS: Duration = Duration::from_mins(5);
-const LEAVES: Duration = Duration::from_mins(6);
+const ASKS: Duration = Duration::from_millis(WAITS_ASKS_MS.unsigned_abs());
+const LEAVES: Duration = Duration::from_millis(WAITS_MAX_MS.unsigned_abs());
 
 /// The same in the call of two, where there is nobody else to come.
 const ASKS_DIRECT: Duration = Duration::from_millis(ALONE_ASKS_MS.unsigned_abs());

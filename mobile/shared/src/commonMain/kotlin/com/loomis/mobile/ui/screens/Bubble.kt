@@ -63,10 +63,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.model.Block
+import com.loomis.mobile.ui.model.CallLine
+import com.loomis.mobile.ui.model.CallWent
 import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Message
+import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Quote
 import com.loomis.mobile.ui.model.Replied
 import com.loomis.mobile.ui.model.RepliedState
@@ -84,6 +88,7 @@ import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Swipe
 import com.loomis.mobile.ui.parts.Swiped
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.moment
@@ -113,6 +118,9 @@ internal interface Talk {
     fun react(message: Message)
     fun who(message: Message)
     fun follow(link: Follow)
+
+    /** Joins the call of this line, or calls back. */
+    fun call(message: Message)
 }
 
 /** What a press on some words leads to. */
@@ -139,7 +147,9 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
     val mine = message.mine
     val side = if (mine) Alignment.End else Alignment.Start
     val glow by animateColorAsState(if (lit) colors.info.fill else colors.ground, tween(if (lit) 0 else 600))
+    if (message.call != null) return Called(message, message.call, channel, talk)
     if (message.event != null) return Happened(message, glow, talk)
+    val author = message.author?.let { Modifier.press({ go.open(Over.Someone(it.id, channel)) }, CircleShape, label = "Open ${it.name}") } ?: Modifier
     val answer = if (message.canAnswer) Swipe("Reply", colors.ownBubble) { talk.reply(message) } else null
     Swiped(right = null, left = answer) {
         Column(
@@ -154,7 +164,7 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
                 }
             }
             Row(Modifier.fillMaxWidth(0.88f).align(side), Arrangement.spacedBy(8.dp, side)) {
-                if (!mine) if (first) Avatar(message.author, size = 32.dp) else Spacer(Modifier.width(32.dp))
+                if (!mine) if (first) Avatar(message.author, author, 32.dp) else Spacer(Modifier.width(32.dp))
                 Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(5.dp), side) {
                     if (message.deleted) {
                         Quiet("This message was deleted", Modifier.border(1.5.dp, colors.line, if (mine) OwnShape else TheirShape).padding(horizontal = 15.dp, vertical = 10.dp), 14.5f)
@@ -321,6 +331,54 @@ private fun Happened(message: Message, glow: Color, talk: Talk) {
     ) {
         Icon(Icons.Pin, null, Modifier.size(15.dp), tint = LoomisTheme.colors.quiet)
         Quiet("${message.event}, ${moment(message.createdMs, LocalHere.current)}", size = 13f)
+    }
+}
+
+/** "24 minutes", for as long as a call was. */
+internal fun lasted(ms: Long): String {
+    val minutes = (ms.coerceAtLeast(0) / 60_000).toInt()
+    return when {
+        minutes == 0 -> "less than a minute"
+        minutes < 60 -> count(minutes, "minute")
+        minutes % 60 == 0 -> "${minutes / 60} h"
+        else -> "${minutes / 60} h ${minutes % 60} min"
+    }
+}
+
+/** How it is, or was, with a call. [here] is how many are in it now. */
+internal fun CallLine.said(by: Person?, mine: Boolean, here: Int): String {
+    val who = by?.first ?: "Former member"
+    return when (went) {
+        CallWent.Runs -> "${if (mine) "You" else who} started a call${if (here > 1) " · $here people" else ""}"
+        CallWent.Over -> {
+            val from = metMs ?: beganMs
+            val more = people.size - NAMED
+            "Call · ${lasted((endedMs ?: from) - from)} · ${people.take(NAMED).joinToString { it.first }}${if (more > 0) " and $more more" else ""}"
+        }
+        CallWent.Missed -> if (mine) "Nobody answered your call" else "Missed call from $who"
+    }
+}
+
+private const val NAMED = 3
+
+/** The line of a call, with the way into it or back to whoever called. */
+@Composable
+private fun Called(message: Message, call: CallLine, channel: String, talk: Talk) {
+    val colors = LoomisTheme.colors
+    val own by LocalCalling.current.own.collectAsStateWithLifecycle()
+    val chats by LocalActions.current.loomis.chats.collectAsStateWithLifecycle()
+    val people = chats?.chats?.find { it.id == channel }?.inCall?.size ?: 0
+    val missed = call.went == CallWent.Missed && !message.mine
+    val act = when {
+        chats?.voice != true -> null
+        call.went == CallWent.Runs -> "Join".takeIf { own?.channel != channel }
+        missed && message.author != null -> "Call back"
+        else -> null
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        if (call.went == CallWent.Missed) HangUp(Modifier.size(15.dp), if (missed) colors.bad.text else colors.quiet) else Icon(Icons.Phone, null, Modifier.size(15.dp), tint = colors.quiet)
+        Quiet("${call.said(message.author, message.mine, people)}, ${moment(message.createdMs, LocalHere.current)}", Modifier.weight(1f, fill = false), 13f, if (missed) colors.bad.text else colors.quiet)
+        if (act != null) TextAction(act, { talk.call(message) })
     }
 }
 

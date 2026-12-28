@@ -1,16 +1,20 @@
 package com.loomis.mobile.app
 
+import android.Manifest.permission.RECORD_AUDIO
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -27,8 +31,9 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private val app get() = activity.application as LoomisApplication
     private val asking = AndroidAlerts(activity) { app.alerts }
     override val alerts get() = asking.takeIf { app.alerts.possible }
-    var light by mutableStateOf(false)
-        private set
+    /** How many parts of the page ask for light signs on the phone's own bars. */
+    private var dark by mutableIntStateOf(0)
+    val light get() = dark > 0
     private var then: ((Picked) -> Unit)? = null
     private var shot: File? = null
 
@@ -43,6 +48,26 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
         if (uri != null && done != null) activity.lifecycleScope.launch { copied(uri)?.let(done) }
     }
 
+    private var heard: ((Boolean) -> Unit)? = null
+    private var refusedBefore = false
+    private val question = activity.registerForActivityResult(RequestPermission()) { yes ->
+        val then = heard
+        heard = null
+        then?.invoke(yes)
+        // Refused twice, Android shows its question no more, and only its settings can say yes.
+        if (!yes && insists && !refusedBefore && !activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)) {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+        }
+    }
+    private var insists = false
+
+    override fun microphone(insist: Boolean, then: (Boolean) -> Unit) {
+        heard = then
+        insists = insist
+        refusedBefore = activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)
+        question.launch(RECORD_AUDIO)
+    }
+
     override fun copy(text: String) =
         activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Loomis", text))
 
@@ -55,7 +80,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     override fun file(then: (Picked) -> Unit) = open(files, arrayOf("*/*"), then)
 
     override fun lightBars(on: Boolean) {
-        light = on
+        dark += if (on) 1 else -1
     }
 
     /** A phone without a camera or a file app has nothing to open. */

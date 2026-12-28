@@ -186,7 +186,7 @@ private val SIGNED_FROM = 24.dp
 
 /** A person's letters in their colours, with the sign of their status. */
 @Composable
-fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp) {
+fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp, signed: Boolean = true) {
     if (person == null) {
         val quiet = LoomisTheme.colors.quiet
         Box(modifier.size(size).border(1.5.dp, LoomisTheme.colors.faint, CircleShape), Alignment.Center) {
@@ -195,7 +195,7 @@ fun Avatar(person: Person?, modifier: Modifier = Modifier, size: Dp = 28.dp) {
         return
     }
     val (fill, text) = LoomisTheme.colors.avatar(person.slot)
-    Letters(initials(person.name), fill, text, modifier.signed(person.presence, size), size, scale = if (size < 40.dp) 0.35f else 0.32f)
+    Letters(initials(person.name), fill, text, if (signed) modifier.signed(person.presence, size) else modifier, size, scale = if (size < 40.dp) 0.35f else 0.32f)
 }
 
 /** The small square in a project's colour. */

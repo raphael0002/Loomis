@@ -145,8 +145,8 @@ pub use project::{
 };
 pub use ring::{
     ALONE_ASKS_MS, ALONE_MAX_MS, Alone, Called, Going, JOIN_MS, RING_MS, RINGS_AT_ONCE, RINGS_MAX,
-    RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, SHORT_ANSWER_MAX, SHORT_ANSWERS, alone,
-    can_ring, has_calls, rings_again_at, short_answer,
+    RINGS_PAUSE_MS, RINGS_WITHIN_MS, Ringing, RingsFrom, SHORT_ANSWER_MAX, SHORT_ANSWERS,
+    WAITS_ASKS_MS, WAITS_MAX_MS, alone, can_ring, has_calls, rings_again_at, short_answer,
 };
 pub use role::{MembershipStatus, ProjectRole, WorkspaceRole};
 pub use schedule::{

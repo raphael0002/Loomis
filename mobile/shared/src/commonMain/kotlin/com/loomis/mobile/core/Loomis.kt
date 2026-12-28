@@ -1,5 +1,6 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
@@ -7,6 +8,7 @@ import com.loomis.mobile.ui.model.EmojiBook
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.KeptData
+import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.ReportsData
@@ -15,6 +17,7 @@ import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
+import com.loomis.mobile.ui.model.VoiceData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -38,6 +41,13 @@ interface Loomis {
     val reports: StateFlow<ReportsData?>
     val compose: StateFlow<ComposeData?>
 
+    /** What rings for this person and whom they ring, known also while no screen is open. */
+    val calls: StateFlow<CallsData?>
+
+    /** Watched calls by their channel, and the sheets on people by their id. */
+    val openVoices: StateFlow<Map<String, VoiceData>>
+    val openPeople: StateFlow<Map<String, PersonData>>
+
     /** A newer version of this app, once one was found. */
     val update: StateFlow<Event.Update?>
 
@@ -59,7 +69,11 @@ interface Loomis {
     /** Things the person must hear once, kept until someone listens. */
     val notices: Flow<String>
 
+    /** What the open screens show. */
     fun watch(screens: List<Screen>)
+
+    /** What has to be known whatever is open. */
+    fun follow(screens: List<Screen>)
     suspend fun call(call: Call): Reply
 
     /** Fills [emoji] the first time, and again for another [tone]. Returns what went wrong. */
@@ -77,6 +91,9 @@ abstract class EventLoomis : Loomis {
     final override val time = MutableStateFlow<TimeData?>(null)
     final override val reports = MutableStateFlow<ReportsData?>(null)
     final override val compose = MutableStateFlow<ComposeData?>(null)
+    final override val calls = MutableStateFlow<CallsData?>(null)
+    final override val openVoices = MutableStateFlow<Map<String, VoiceData>>(emptyMap())
+    final override val openPeople = MutableStateFlow<Map<String, PersonData>>(emptyMap())
     final override val update = MutableStateFlow<Event.Update?>(null)
     final override val openProjects = MutableStateFlow<Map<String, ProjectData>>(emptyMap())
     final override val openTimelines = MutableStateFlow<Map<String, TimelineData>>(emptyMap())
@@ -88,6 +105,29 @@ abstract class EventLoomis : Loomis {
     final override val notices = unheard.receiveAsFlow()
 
     final override val emoji = MutableStateFlow<EmojiBook?>(null)
+
+    private var shown = emptyList<Screen>()
+    private var followed = emptyList<Screen>()
+
+    final override fun watch(screens: List<Screen>) {
+        shown = screens
+        look()
+    }
+
+    final override fun follow(screens: List<Screen>) {
+        followed = screens
+        look()
+    }
+
+    private fun look() {
+        val screens = (shown + followed).distinct()
+        // Someone was muted or moved there once, which must not count when they come back.
+        openVoices.update { voices -> voices.filterKeys { Screen.Voice(it) in screens } }
+        tell(screens)
+    }
+
+    /** Has the core send these screens and no others. */
+    protected abstract fun tell(screens: List<Screen>)
 
     final override suspend fun readEmoji(tone: Tone?): String? {
         if (tone == null && emoji.value != null) return null
@@ -124,6 +164,9 @@ abstract class EventLoomis : Loomis {
             is Event.Chats -> chats.value = event.data
             is Event.Chat -> openChats.update { it + (Screen.Chat(event.data.chat.id, event.data.thread) to event.data) }
             is Event.Kept -> kept.update { it + (event.data.channel to event.data) }
+            is Event.Calls -> calls.value = event.data
+            is Event.Voice -> openVoices.update { it + (event.data.channel to event.data) }
+            is Event.Someone -> openPeople.update { it + (event.data.person.id to event.data) }
             is Event.Reports -> reports.value = event.data
             is Event.Time -> time.value = event.data
             is Event.Compose -> compose.value = event.data
@@ -134,6 +177,8 @@ abstract class EventLoomis : Loomis {
                     is Screen.Timeline -> openTimelines.update { it - screen.id }
                     is Screen.Chat -> openChats.update { it - screen }
                     is Screen.Task -> openTasks.update { it - screen.id }
+                    is Screen.Voice -> openVoices.update { it - screen.channel }
+                    is Screen.Someone -> openPeople.update { it - screen.user }
                     else -> Unit
                 }
                 gone.tryEmit(event.screen)
@@ -157,5 +202,8 @@ abstract class EventLoomis : Loomis {
         openTasks.value = emptyMap()
         openChats.value = emptyMap()
         kept.value = emptyMap()
+        calls.value = null
+        openVoices.value = emptyMap()
+        openPeople.value = emptyMap()
     }
 }

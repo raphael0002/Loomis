@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.Need
+import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.parts.Figure
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
@@ -79,6 +80,7 @@ internal fun TodayScreen() {
     val go = LocalGo.current
     val data by LocalActions.current.loomis.home.collectAsStateWithLifecycle()
     val update by LocalActions.current.loomis.update.collectAsStateWithLifecycle()
+    val own by LocalCalling.current.own.collectAsStateWithLifecycle()
     val home = held(data)
     TabPage(null, loaded = home != null && session.loaded) {
         if (home == null) return@TabPage
@@ -88,7 +90,8 @@ internal fun TodayScreen() {
                 Title("${greeting(here.hour)}, ${session.me.first}")
             }
         }
-        update?.let { item("update") { NewVersion(it, Modifier.arrives()) } }
+        // Whoever is in a call, or wants quiet, hears of it later.
+        update?.takeIf { own == null && session.me.presence != Presence.DoNotDisturb }?.let { item("update") { NewVersion(it, Modifier.arrives()) } }
         if (home.canTrack) item("day") { Day(home) }
         if (home.needs.isNotEmpty()) {
             item("needs") {

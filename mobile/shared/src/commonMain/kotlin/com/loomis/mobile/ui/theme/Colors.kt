@@ -116,6 +116,7 @@ internal val StepGreen = Color(0xFF22C55E)
 internal val SwipeGreen = Color(0xFF15803D)
 internal val SwipeAmber = Color(0xFFB45309)
 internal val BadgeRed = Color(0xFFDC2626)
+internal val EndedGray = Color(0xFF52525B)
 internal val Scrim = Color(0x7308080E)
 
 internal val LightColors = LoomisColors(

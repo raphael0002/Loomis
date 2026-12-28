@@ -214,6 +214,12 @@ impl Model {
         Some((channel, alone(since, now_ms)))
     }
 
+    /// How far the server's clock is ahead of this device's, once it was told.
+    pub fn server_ahead_ms(&self) -> Option<i64> {
+        let ringing = &self.chat.ringing;
+        (ringing.told.now_ms != 0).then_some(ringing.ahead_ms)
+    }
+
     /// How often the server told something new: a timer for rings from before is done.
     pub(crate) const fn ring_round(&self) -> u64 {
         self.chat.ringing.round
