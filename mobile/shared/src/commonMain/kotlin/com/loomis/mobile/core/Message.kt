@@ -293,6 +293,11 @@ sealed interface Call {
     @SerialName("JoinCall")
     data class JoinCall(val channel: String) : Call
 
+    /** Before this phone shows something to the call it is in, and once it no longer does. */
+    @Serializable
+    @SerialName("Show")
+    data class Show(val channel: String, val show: com.loomis.mobile.ui.model.Show, val on: Boolean) : Call
+
     /** Which call this phone is in, and how; null once it left. */
     @Serializable
     @SerialName("InCall")

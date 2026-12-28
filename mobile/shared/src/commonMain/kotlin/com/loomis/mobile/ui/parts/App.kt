@@ -83,6 +83,12 @@ interface Phone {
     /** Asks for the microphone. Who [insist]s is shown where to allow it once the phone does not ask any more. */
     fun microphone(insist: Boolean = false, then: (Boolean) -> Unit)
 
+    /** Asks for the camera, and shows where to allow it once the phone does not ask any more. */
+    fun camera(then: (Boolean) -> Unit)
+
+    /** The phone's own question whether its screen may be shared. A yes is good for one time. */
+    fun screen(then: (Boolean) -> Unit)
+
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
 }

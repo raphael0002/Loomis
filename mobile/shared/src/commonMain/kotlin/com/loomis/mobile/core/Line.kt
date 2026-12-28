@@ -1,6 +1,10 @@
 package com.loomis.mobile.core
 
 import com.loomis.mobile.ui.model.Door
+import com.loomis.mobile.ui.model.Show
+import com.loomis.mobile.ui.parts.Film
+import com.loomis.mobile.ui.parts.Reel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /** Why a call ended that nobody here left. One that [passes] may work a moment later. */
@@ -34,6 +38,26 @@ interface Line {
     suspend fun ended(): Why
 
     fun speak(on: Boolean)
+
+    /** The cameras that are on, this person's own too, and the shared screens that are watched. */
+    val films: StateFlow<Map<Reel, Film>>
+
+    /** What this person shows and the phone ended by itself. */
+    val dropped: Flow<Show>
+
+    /** Runs the own camera for this person alone, the one on their side or the other. False when that is not possible. */
+    fun look(front: Boolean): Boolean
+
+    /** Lets everybody see the camera that runs, or the screen the phone was allowed to share. */
+    suspend fun show(show: Show): Boolean
+
+    fun hide(show: Show)
+
+    /** The camera takes no picture meanwhile, but stays on. */
+    fun rest(on: Boolean)
+
+    /** Whose shared screens are taken in. */
+    fun watch(users: Set<String>)
 
     /** How loud each person is, those who come later too, in percent up to 200. */
     fun loudness(of: (user: String) -> Int)

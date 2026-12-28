@@ -1,6 +1,8 @@
 package com.loomis.mobile.app
 
+import android.Manifest.permission.CAMERA
 import android.Manifest.permission.RECORD_AUDIO
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -20,6 +23,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
@@ -51,7 +55,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private var then: ((Picked) -> Unit)? = null
     private var shot: File? = null
 
-    private val camera = activity.registerForActivityResult(TakePicture()) { taken ->
+    private val shutter = activity.registerForActivityResult(TakePicture()) { taken ->
         val file = shot
         if (taken && file != null) then?.invoke(Picked(file.name, file.path))
         then = null
@@ -75,26 +79,49 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
         heard = null
         then?.invoke(yes)
         // Refused twice, Android shows its question no more, and only its settings can say yes.
-        if (!yes && insists && !refusedBefore && !activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)) {
+        if (!yes && insists && !refusedBefore && !activity.shouldShowRequestPermissionRationale(asked)) {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
         }
     }
     private var insists = false
+    private var asked = RECORD_AUDIO
 
-    override fun microphone(insist: Boolean, then: (Boolean) -> Unit) {
+    private fun ask(what: String, insist: Boolean, then: (Boolean) -> Unit) {
         heard = then
         insists = insist
-        refusedBefore = activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)
-        question.launch(RECORD_AUDIO)
+        asked = what
+        refusedBefore = activity.shouldShowRequestPermissionRationale(what)
+        question.launch(what)
+    }
+
+    override fun microphone(insist: Boolean, then: (Boolean) -> Unit) = ask(RECORD_AUDIO, insist, then)
+
+    override fun camera(then: (Boolean) -> Unit) = ask(CAMERA, insist = true, then)
+
+    private var shares: ((Boolean) -> Unit)? = null
+    private val sharing = activity.registerForActivityResult(StartActivityForResult()) { result ->
+        val then = shares
+        shares = null
+        val yes = result.data.takeIf { result.resultCode == Activity.RESULT_OK }
+        yes?.let(app.screen::allow)
+        then?.invoke(yes != null)
+    }
+
+    override fun screen(then: (Boolean) -> Unit) {
+        shares = then
+        sharing.launch(activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
 
     override fun copy(text: String) =
         activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Loomis", text))
 
-    override fun photo(then: (Picked) -> Unit) {
+    /** Android asks this of an app that can use the camera itself, too. */
+    override fun photo(then: (Picked) -> Unit) = camera { yes -> if (yes) shoot(then) }
+
+    private fun shoot(then: (Picked) -> Unit) {
         val file = File(folder(), "photo-${System.currentTimeMillis()}.jpg")
         shot = file
-        open(camera, FileProvider.getUriForFile(activity, "${activity.packageName}.files", file), then)
+        open(shutter, FileProvider.getUriForFile(activity, "${activity.packageName}.files", file), then)
     }
 
     override fun file(then: (Picked) -> Unit) = open(files, arrayOf("*/*"), then)

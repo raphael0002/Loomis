@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
@@ -120,6 +121,9 @@ sealed interface Over {
     data class Invite(val channel: String) : Over
     data class Someone(val user: String, val channel: String?) : Over
     data object Outputs : Over
+
+    /** What the own camera sees. */
+    data object Camera : Over
     data object RingsFrom : Over
 
     /** Someone who is away or not to be disturbed, before they are called, or rung [into] a channel's call. */
@@ -154,6 +158,10 @@ interface Go {
     fun call()
     fun leaveCall()
 
+    /** Someone's shared screen on the whole phone, and from there back to the call. */
+    fun watch(user: String)
+    fun leaveWatch()
+
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)
     fun invite(channel: String, one: Invitee)
@@ -185,6 +193,7 @@ internal fun TabPage(
     list: LazyListState = rememberLazyListState(),
     fresh: Any = Unit,
     scrolls: Boolean = true,
+    bottom: Dp = LocalBottomSpace.current,
     content: LazyListScope.() -> Unit,
 ) {
     val top = LocalTop.current
@@ -203,7 +212,7 @@ internal fun TabPage(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 list,
-                PaddingValues(top = status, bottom = LocalBottomSpace.current),
+                PaddingValues(top = status, bottom = bottom),
                 userScrollEnabled = scrolls,
             ) {
                 item("who") { Who() }

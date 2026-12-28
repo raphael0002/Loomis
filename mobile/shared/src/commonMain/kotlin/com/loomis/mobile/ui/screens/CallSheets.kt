@@ -111,7 +111,7 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
                 if (seats.isEmpty()) Icon(Icons.Sound, null, Modifier.size(28.dp), tint = LoomisTheme.colors.quiet) else FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     seats.forEach { seat ->
                         Column(
-                            Modifier.semantics(mergeDescendants = true) { if (seat.muted) stateDescription = "muted" },
+                            Modifier.semantics(mergeDescendants = true) { stateDescription = listOfNotNull("muted".takeIf { seat.muted }, "shares a screen".takeIf { seat.shows.screen }).joinToString() },
                             Arrangement.spacedBy(5.dp),
                             Alignment.CenterHorizontally,
                         ) {
@@ -119,6 +119,7 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(seat.person.first, style = type(13f, Medium), maxLines = 1)
                                 if (seat.muted) Icon(Icons.MicOff, null, Modifier.size(13.dp), tint = LoomisTheme.colors.quiet)
+                                if (seat.shows.screen) Icon(Icons.Screen, null, Modifier.size(14.dp), tint = LoomisTheme.colors.quiet)
                             }
                         }
                     }
