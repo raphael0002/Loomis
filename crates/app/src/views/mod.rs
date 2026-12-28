@@ -2064,11 +2064,13 @@ impl Workspace {
         if self.toasts.is_empty() {
             return None;
         }
+        // Over My tasks' bulk bar (`MyTasks.dc.html:288`) and a call's buttons, not on them.
+        let over_a_bar = self.choosing_tasks()
+            || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()
                 .absolute()
-                // Over My tasks' bulk bar, not on it (`MyTasks.dc.html:288`).
-                .bottom(px(if self.choosing_tasks() { 84. } else { 24. }))
+                .bottom(px(if over_a_bar { 84. } else { 24. }))
                 .left_0()
                 .right_0()
                 .flex()

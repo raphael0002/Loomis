@@ -796,7 +796,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .role(Role::Alert)
             .aria_label(text)
             .occlude()
-            .child(text)
+            .child(div().min_w_0().child(text))
             .child(kit::button("call-stay", "Stay in the call", &page, press, cx).child("Stay"))
     });
     Some(
@@ -805,6 +805,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .left_0()
             .right_0()
             .bottom(px(16.))
+            .px(px(EDGE))
             .flex()
             .flex_col()
             .items_center()
@@ -861,7 +862,7 @@ fn with_devices(
 /// A line over the controls.
 fn note(page: &PageColors) -> Div {
     div()
-        .mx(px(EDGE))
+        .max_w_full()
         .px(px(12.))
         .py(px(7.))
         .rounded(px(10.))
