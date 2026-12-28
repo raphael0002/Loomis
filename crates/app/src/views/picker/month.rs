@@ -258,10 +258,14 @@ impl Render for Month {
         let name = LONG_MONTHS[(month as usize).saturating_sub(1) % 12];
         let start = self.first.plus(-weekday(self.first));
         let walked = self.days.is_focused(window);
-        let mut cells = Vec::with_capacity(42);
-        for at in 0..CELLS {
-            cells.push(self.day(start.plus(at), walked, &p, cx));
-        }
+        // Weeks of their own, so that a day never wraps where a pixel is missing.
+        let weeks: Vec<_> = (0..CELLS)
+            .step_by(7)
+            .map(|week| {
+                let days = (week..week + 7).map(|at| self.day(start.plus(at), walked, &p, cx));
+                div().flex().children(days.collect::<Vec<_>>())
+            })
+            .collect();
         let week = WEEKDAYS.iter().map(|day| {
             div()
                 .w(px(CELL))
@@ -293,11 +297,9 @@ impl Render for Month {
             .on_action(cx.listener(move |this, _: &MonthBefore, _, cx| last(this, cx)))
             .on_action(cx.listener(move |this, _: &MonthAfter, _, cx| next(this, cx)))
             .on_action(cx.listener(|this, _: &TakeDay, _, cx| this.take(this.cursor, cx)))
-            .flex()
-            .flex_wrap()
-            .w(px(WIDTH))
-            .children(cells);
+            .children(weeks);
         div()
+            .flex_none()
             .w(px(WIDTH))
             .child(Self::head(format!("{name} {year}"), &p, cx))
             .child(div().flex().pt(px(4.)).pb(px(2.)).children(week))

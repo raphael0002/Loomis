@@ -372,7 +372,8 @@ pub(super) fn place(
                         .snap_to_window_with_margin(px(8.))
                         .child(motion::pop_in("menu-in", panel)),
                 )
-                .with_priority(1),
+                // Over a dialog, whose own fields have menus.
+                .with_priority(3),
             ),
         )
 }
