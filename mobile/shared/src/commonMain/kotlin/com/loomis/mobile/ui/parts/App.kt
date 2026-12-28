@@ -55,6 +55,17 @@ class Prefs(read: (String) -> String?, private val write: (String, String) -> Un
             hapticsState = value
             write("haptics", if (value) "on" else "off")
         }
+
+    /** Whose camera goes on without the question. Someone else on this phone is asked. */
+    private var cameraState by mutableStateOf(read("camera"))
+
+    fun turnsCameraOn(user: String): Boolean = cameraState == user
+
+    fun turnCameraOn(user: String, atOnce: Boolean) {
+        val whose = if (atOnce) user else ""
+        cameraState = whose
+        write("camera", whose)
+    }
 }
 
 val LocalPrefs = staticCompositionLocalOf<Prefs> { error("no Prefs") }
