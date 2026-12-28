@@ -9,8 +9,8 @@ use protocol::{
     ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
     ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
     ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
-    PushDevice, RefreshRequest, SessionRow, SignInNumber, SignInRequest, StatementRequest, Tokens,
-    VoicePass,
+    PushDevice, RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest,
+    StatementRequest, Tokens, VoicePass,
 };
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use serde::{Serialize, de::DeserializeOwned};
@@ -287,6 +287,15 @@ impl Auth {
         let request = self.http.post(url).json(&ask);
         let response = request.bearer_auth(access_token).send().await?;
         Ok(check(response)?.json().await?)
+    }
+
+    /// Before this person shows a screen or their camera in the call they are in, and once they no
+    /// longer do. The server answers 403 when they may not, 404 when they are not in that call, 409
+    /// when as many as fit show one already and 503 without voice.
+    pub async fn show_in_call(&self, access_token: &str, ask: ShowInCall) -> Result<(), AuthError> {
+        let url = self.url("voice/show")?;
+        let request = self.http.post(url).json(&ask);
+        check(request.bearer_auth(access_token).send().await?).map(drop)
     }
 
     /// Does something to someone in a call. The server answers 403 when this person may not, 404

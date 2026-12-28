@@ -38,7 +38,8 @@ pub use insights::{
 };
 pub use message::{Change, ClientMessage, Here, RejectCode, ServerMessage, StatusOf};
 pub use moderation::{
-    CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, TimeOutRow, WorkspaceBanRow,
+    CallAction, CallNow, ChannelBanRow, InCall, ModerateCall, ShowInCall, TimeOutRow,
+    WorkspaceBanRow,
 };
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, Mutation, Op, PlanDates, ProjectPatch, Secret,

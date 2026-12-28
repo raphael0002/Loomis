@@ -14,8 +14,8 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ChannelId, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel, has_calls,
-    voice_has_room,
+    ChannelId, Show, Shows, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel,
+    can_share_screen, has_calls, voice_has_room,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{JoinVoice, Row, Secret, VoicePass};
@@ -36,8 +36,10 @@ use crate::{
 };
 
 mod moderate;
+mod show;
 
 pub(crate) use moderate::moderate;
+pub(crate) use show::show;
 
 /// How long a pass opens the door; the call then goes on without it.
 const PASS_SECONDS: u64 = 60;
@@ -89,6 +91,10 @@ pub struct LiveKit {
     alone: Mutex<HashMap<(Place, UserId), Alone>>,
     /// The workspaces whose calls are looked at more often, and since when.
     watched: Mutex<HashMap<WorkspaceId, Instant>>,
+    /// What each person was let show in each call, for the calls looked at since the start. Locked
+    /// as long as `LiveKit` is told, or two who ask at once would both get the last place.
+    // ponytail: one lock for all calls; one for each if telling LiveKit ever takes long.
+    shown: tokio::sync::Mutex<HashMap<Place, HashMap<UserId, Shows>>>,
     /// Asks for a look at every call now.
     soon: Notify,
     failed: AtomicU64,
@@ -132,15 +138,58 @@ struct People {
 struct Person {
     identity: String,
     #[serde(default)]
-    permission: Speaks,
+    permission: Permission,
 }
 
 #[derive(Default, Deserialize)]
-struct Speaks {
-    #[serde(default)]
+#[serde(default)]
+struct Permission {
     can_publish: bool,
-    #[serde(default)]
+    /// With none named, anything can be published.
+    #[serde(rename = "can_publish_sources")]
+    sources: HashSet<String>,
     can_subscribe: bool,
+}
+
+impl Permission {
+    fn shows(&self) -> Shows {
+        let has = |show| self.sources.contains(source(show));
+        Show::ALL.into_iter().fold(Shows::default(), |all, show| {
+            all.with(show, self.can_publish && has(show))
+        })
+    }
+
+    fn is(&self, rights: Rights) -> bool {
+        let sources = rights.sources();
+        self.can_subscribe == rights.hears
+            && self.can_publish != sources.is_empty()
+            && self.sources.len() == sources.len()
+            && sources.iter().all(|&one| self.sources.contains(one))
+    }
+}
+
+/// As `LiveKit` names it.
+const fn source(show: Show) -> &'static str {
+    match show {
+        Show::Screen => "SCREEN_SHARE",
+        Show::Camera => "CAMERA",
+    }
+}
+
+/// What `LiveKit` lets someone do.
+#[derive(Clone, Copy)]
+struct Rights {
+    speaks: bool,
+    hears: bool,
+    shows: Shows,
+}
+
+impl Rights {
+    fn sources(self) -> Vec<&'static str> {
+        let shows = Show::ALL.into_iter().filter(|show| self.shows.has(*show));
+        let voice = self.speaks.then_some("MICROPHONE");
+        voice.into_iter().chain(shows.map(source)).collect()
+    }
 }
 
 /// What someone may do in a call.
@@ -148,9 +197,22 @@ struct Speaks {
 pub(crate) struct Access {
     pub(crate) speaks: bool,
     hears: bool,
+    /// Whether they may ask to show a screen or a camera.
+    shows: bool,
     pub(crate) limits: Limits,
     /// Most people in this call, if someone limited that.
     places: Option<u8>,
+}
+
+impl Access {
+    /// With what they were let `show`, as far as they still may.
+    fn rights(self, show: Shows) -> Rights {
+        Rights {
+            speaks: self.speaks,
+            hears: self.hears,
+            shows: if self.shows { show } else { Shows::default() },
+        }
+    }
 }
 
 impl LiveKit {
@@ -173,6 +235,7 @@ impl LiveKit {
             every: LOOK_EVERY,
             alone: Mutex::new(HashMap::new()),
             watched: Mutex::new(HashMap::new()),
+            shown: tokio::sync::Mutex::default(),
             soon: Notify::new(),
             failed: AtomicU64::new(0),
         })
@@ -201,7 +264,8 @@ impl LiveKit {
         signed(&self.secret, &claims.to_string()).ok_or(LiveKitError::Unsigned)
     }
 
-    /// Every right is written out: `LiveKit` grants what a pass does not name.
+    /// Every right is written out: `LiveKit` grants what a pass does not name. Screens and cameras
+    /// are asked for in the call.
     fn person_pass(
         &self,
         place: Place,
@@ -264,20 +328,16 @@ impl LiveKit {
             .map(|_: serde::de::IgnoredAny| ())
     }
 
-    /// Gives someone in a call exactly the rights of `access`, whatever their pass said: what they
-    /// may not send or hear any more stops at once.
-    async fn permit(&self, room: &str, identity: &str, access: Access) -> Result<(), LiveKitError> {
-        let sources = if access.speaks {
-            vec!["MICROPHONE"]
-        } else {
-            Vec::new()
-        };
+    /// Gives someone in a call exactly these rights, whatever their pass said: what they may not
+    /// send or hear any more stops at once.
+    async fn permit(&self, room: &str, identity: &str, rights: Rights) -> Result<(), LiveKitError> {
+        let sources = rights.sources();
         let body = json!({
             "room": room,
             "identity": identity,
             "permission": {
-                "canSubscribe": access.hears,
-                "canPublish": access.speaks,
+                "canSubscribe": rights.hears,
+                "canPublish": !sources.is_empty(),
                 "canPublishSources": sources,
                 "canPublishData": false,
             },
@@ -376,7 +436,11 @@ impl LiveKit {
     /// Takes out of `room` whoever may not be there, and corrects what the others may do.
     async fn tidy(&self, pool: &PgPool, hub: &Hub, place: Place) -> Result<(), TidyError> {
         let room = &room_name(place);
+        // Before the list: what is given meanwhile would be missing in it.
+        let mut shown = self.shown.lock().await;
         let people = self.people(room).await?;
+        let before = shown.get(&place).cloned();
+        let mut now = HashMap::new();
         let (workspace, channel) = place;
         let talking = hub.talking(workspace);
         let (mut strangers, mut out, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
@@ -397,12 +461,23 @@ impl LiveKit {
                 continue;
             };
             hub.limit(place, user, access.limits);
-            let has = &person.permission;
-            if has.can_publish != access.speaks || has.can_subscribe != access.hears {
-                wrong.push((person.identity, access));
+            let has = person.permission.shows();
+            let given = (before.as_ref()).map_or(has, |before| show::given(before, user));
+            let rights = access.rights(show::fitting(&now, has, given));
+            now.insert(user, rights.shows);
+            if !person.permission.is(rights) {
+                wrong.push((person.identity, rights));
             }
         }
         tx.commit().await?;
+        for user in before.iter().flatten().map(|(user, _)| user) {
+            now.entry(*user).or_default();
+        }
+        for (&user, &shows) in &now {
+            hub.show(place, user, shows);
+        }
+        now.retain(|_, shows| !shows.is_empty());
+        shown.insert(place, now);
         if !out.is_empty() || !wrong.is_empty() {
             self.watch(workspace);
         }
@@ -414,8 +489,8 @@ impl LiveKit {
                 tracing::warn!(%error, "a stranger stays in a call until the next look");
             }
         }
-        for (identity, access) in wrong {
-            if let Err(error) = self.permit(room, &identity, access).await {
+        for (identity, rights) in wrong {
+            if let Err(error) = self.permit(room, &identity, rights).await {
                 tracing::warn!(%error, "someone keeps old rights in a call until the next look");
             }
         }
@@ -497,6 +572,7 @@ pub(crate) async fn access(
     Ok(Some(Access {
         speaks: can_post(&actor, found.room) && limits.muted_by.is_none(),
         hears: limits.sound_off_by.is_none(),
+        shows: can_share_screen(&actor, found.room),
         limits,
         places: found.call_places,
     }))
@@ -625,8 +701,12 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
                 continue;
             }
         };
-        let places = rooms.iter().filter_map(|room| place(&room.name));
-        for place in places.filter(|(workspace, _)| all || watched.contains(workspace)) {
+        let places: HashSet<Place> = rooms.iter().filter_map(|room| place(&room.name)).collect();
+        livekit.forget_shown(&places).await;
+        for place in places
+            .into_iter()
+            .filter(|(workspace, _)| all || watched.contains(workspace))
+        {
             if let Err(error) = livekit.tidy(&pool, &hub, place).await {
                 tracing::warn!(%error, "a call was not looked at");
             }

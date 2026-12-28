@@ -9,7 +9,7 @@ use std::{
 
 use domain::{
     ChannelId, ChosenStatus, IssueId, MessageId, OFFLINE_AFTER_MS, Online, Presence, ProjectId,
-    Shown, UserId, Whereabouts,
+    Shown, Shows, UserId, Whereabouts,
 };
 use protocol::{CallNow, Here, InCall};
 use tokio::sync::broadcast;
@@ -109,6 +109,8 @@ struct Calls {
     going: HashMap<ChannelId, Going>,
     /// Whose connection was lost in a call, when, and since when they were in it.
     lost: HashMap<UserId, (Instant, ChannelId, i64)>,
+    /// What people show, and in which call.
+    shows: HashMap<UserId, (ChannelId, Shows)>,
 }
 
 impl Calls {
@@ -509,6 +511,7 @@ impl Board {
 
     fn hang_up(&self, state: &mut State, user: UserId, channel: ChannelId) {
         state.calls.talkers.remove(&user);
+        state.calls.shows.remove(&user);
         state.calls.leave(channel);
         state.dirty = true;
         self.say(Move::Talks(Talk {
@@ -552,6 +555,24 @@ impl Board {
             && talker.limits != limits
         {
             talker.limits = limits;
+            self.say(Move::How(user));
+        }
+    }
+
+    /// Records what `user` shows in `channel`'s call.
+    pub(crate) fn show(&self, user: UserId, channel: ChannelId, shows: Shows) {
+        let mut state = self.state();
+        let was = state.calls.shows.get(&user).copied();
+        if shows.is_empty() {
+            // What they show in another call is not over.
+            if was.is_none_or(|(place, _)| place != channel) {
+                return;
+            }
+            state.calls.shows.remove(&user);
+        } else {
+            state.calls.shows.insert(user, (channel, shows));
+        }
+        if was != Some((channel, shows)) {
             self.say(Move::How(user));
         }
     }
@@ -650,6 +671,9 @@ impl Board {
             sound_off,
             muted_by: talker.limits.muted_by,
             sound_off_by: talker.limits.sound_off_by,
+            shows: (state.calls.shows.get(&user))
+                .filter(|(channel, _)| *channel == talker.channel)
+                .map_or_default(|&(_, shows)| shows),
         })
     }
 
