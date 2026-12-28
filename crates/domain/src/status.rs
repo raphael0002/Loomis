@@ -190,8 +190,8 @@ impl ChosenStatus {
             .min()
     }
 
-    /// Whether nothing may sound, pop up or ring for this person, a call neither. All of it still
-    /// arrives in the Inbox.
+    /// Whether nothing may sound, pop up or ring for this person, a call or a new version of Loomis
+    /// neither. All of it still arrives in the Inbox, and the version in About.
     pub fn quiet(&self, now_ms: i64) -> bool {
         self.choice_at(now_ms) == Choice::DoNotDisturb
     }
