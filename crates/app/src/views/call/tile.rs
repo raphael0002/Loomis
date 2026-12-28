@@ -54,27 +54,8 @@ pub(super) fn tile(
     let [left, top, width, height] = shown.place;
     let (fill, ink) = seat.who.colours(p);
     let small = height < LOW;
-    let edge = if small { 8. } else { 12. };
     let face = initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill);
-    let foot = div()
-        .absolute()
-        .left(px(edge))
-        .right(px(edge))
-        .bottom(px(if small { 6. } else { 10. }))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(if small { 12. } else { 13.5 }))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink)
-                .child(name(seat)),
-        )
-        .children(signs(seat, small, &page));
+    let foot = foot(seat, name(seat), small, ink, &page);
     let label = match (alone, large == Some(user)) {
         (true, _) => seat.label(),
         (false, true) => format!("{}. Show everybody", seat.label()),
@@ -125,6 +106,72 @@ pub(super) fn tile(
                 this.open_seat_menu(user, window, cx);
             }
         }))
+}
+
+/// The name of someone on their tile, and what is always seen of how they are.
+fn foot(seat: &Seat, name: String, small: bool, ink: gpui_kit::Rgba, page: &PageColors) -> Div {
+    let edge = if small { 8. } else { 12. };
+    div()
+        .absolute()
+        .left(px(edge))
+        .right(px(edge))
+        .bottom(px(if small { 6. } else { 10. }))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(if small { 12. } else { 13.5 }))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(name),
+        )
+        .children(signs(seat, small, page))
+}
+
+/// One person of the call alone, with `count` of how many there are. Nothing on it is pressed.
+pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (fill, ink) = seat.who.colours(p);
+    let name = match &seat.rung {
+        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
+        None => name(seat),
+    };
+    let count = div()
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(page.card)
+        .text_size(px(11.5))
+        .text_color(page.tx2)
+        .child(count);
+    div()
+        .id("call-portrait")
+        .role(Role::Image)
+        .aria_label(seat.label())
+        .relative()
+        .flex_none()
+        .h(px(height))
+        .rounded(px(12.))
+        .bg(fill)
+        .border_2()
+        .border_color(if seat.speaks > 0 {
+            page.acc_fill
+        } else {
+            transparent_black().into()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(initials(seat, height * 0.46, ink, fill))
+        .child(foot(seat, name, false, ink, &page))
+        .child(count)
 }
 
 /// Someone who is rung into the call, or did not come: the place they would take, and what can be
@@ -295,19 +342,6 @@ fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -
         .justify_center()
         .when(seat.state.is_some(), |face| face.opacity(0.5))
         .child(theme::initials(&seat.who.name))
-}
-
-/// The round face alone, with a ring while they speak.
-pub(super) fn face(seat: &Seat, size: f32, p: &Palette) -> Div {
-    let page = tokens::page(p.mode);
-    let (fill, ink) = seat.who.colours(p);
-    initials(seat, size, fill, ink)
-        .border_2()
-        .border_color(if seat.speaks > 0 {
-            page.acc_fill
-        } else {
-            transparent_black().into()
-        })
 }
 
 /// Around the ring of someone who speaks: louder is wider, the ring itself stands still.
