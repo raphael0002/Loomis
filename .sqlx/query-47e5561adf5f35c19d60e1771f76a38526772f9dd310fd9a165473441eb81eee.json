@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE channel_members SET writes = NOT writes WHERE channel_id = $1 AND writes <> (user_id = ANY($2)) RETURNING user_id, writes",
+  "query": "UPDATE channel_members SET writes = NOT writes WHERE channel_id = $1 AND writes <> (user_id = ANY($2)) RETURNING user_id, writes, manager",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "writes"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "manager",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "manager"
+          }
+        }
       }
     ],
     "parameters": {
@@ -34,8 +45,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "d61da7a7f609e96271547b9f379f355d08d10d4b5880a1b27eda0217db836b03"
+  "hash": "47e5561adf5f35c19d60e1771f76a38526772f9dd310fd9a165473441eb81eee"
 }

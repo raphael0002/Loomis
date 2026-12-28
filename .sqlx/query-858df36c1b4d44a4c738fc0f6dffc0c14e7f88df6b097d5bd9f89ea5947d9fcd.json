@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE memberships SET status = 'active', suspended_reason = '' WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "858df36c1b4d44a4c738fc0f6dffc0c14e7f88df6b097d5bd9f89ea5947d9fcd"
+}

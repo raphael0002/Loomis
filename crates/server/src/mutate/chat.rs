@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::{MutationError, Write, planning::NewAttachment, reject};
 use crate::{
+    audit::Kind,
     chat,
     db::{self, DbError},
     mail, notices,
@@ -23,10 +24,30 @@ use crate::{
 const PINNED: &str = "Pinned a message";
 
 /// A channel the actor reads.
-struct Place {
-    room: Room,
-    creator: UserId,
+pub(super) struct Place {
+    pub(super) room: Room,
+    pub(super) creator: UserId,
     archived: bool,
+    pub(super) voice: bool,
+    pub(super) name: String,
+}
+
+impl Place {
+    /// What the audit log calls it: whoever reads that may not know the channel.
+    pub(super) fn called(&self) -> String {
+        chat::called(self.room.kind, &self.name)
+    }
+}
+
+/// Someone new in a channel.
+pub(super) const fn joined(channel: ChannelId, user: UserId) -> ChannelMemberRow {
+    ChannelMemberRow {
+        channel,
+        user,
+        removed: false,
+        writes: false,
+        manager: false,
+    }
 }
 
 /// A message in a channel the actor reads.
@@ -99,35 +120,22 @@ impl Write {
     }
 
     /// A channel the actor reads; any other does not exist for them.
-    async fn channel(&mut self, id: ChannelId) -> Result<Place, MutationError> {
-        let found = sqlx::query!(
-            r#"SELECT c.kind, c.creator_id, c.writers, c.archived_at IS NOT NULL AS "archived!",
-                   cm.user_id IS NOT NULL AS "member!", coalesce(cm.writes, false) AS "chosen!"
-               FROM channels c
-               LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
-               WHERE c.id = $1"#,
-            id.as_uuid(),
-            self.actor.user.as_uuid()
-        )
-        .fetch_optional(&mut *self.tx)
-        .await?
-        .ok_or(reject(RejectCode::NotFound))?;
-        let creator = UserId::from_uuid(found.creator_id);
-        let chosen = found.chosen || creator == self.actor.user;
-        let room = Room::new(chat::channel_kind(&found.kind)?, found.member)
-            .written_by(chat::writers(&found.writers)?, chosen);
-        if !can_read_channel(&self.actor, room) {
-            return Err(reject(RejectCode::NotFound));
-        }
+    pub(super) async fn channel(&mut self, id: ChannelId) -> Result<Place, MutationError> {
+        let found = chat::standing(&mut self.tx, id, self.actor.user)
+            .await?
+            .filter(|found| can_read_channel(&self.actor, found.room))
+            .ok_or(reject(RejectCode::NotFound))?;
         Ok(Place {
-            room,
-            creator,
+            room: found.room,
+            creator: found.creator,
             archived: found.archived,
+            voice: found.voice,
+            name: found.name,
         })
     }
 
     /// The same for one that is not archived: an archived channel can only be read.
-    async fn open_channel(&mut self, id: ChannelId) -> Result<Place, MutationError> {
+    pub(super) async fn open_channel(&mut self, id: ChannelId) -> Result<Place, MutationError> {
         let place = self.channel(id).await?;
         if place.archived {
             return Err(reject(RejectCode::NotFound));
@@ -251,7 +259,7 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         for &user in people {
-            self.log_channel_member(id, user, (false, false)).await?;
+            self.log_channel_member(joined(id, user)).await?;
         }
         Ok(())
     }
@@ -261,28 +269,21 @@ impl Write {
         Ok(Row::Channel(row.ok_or(DbError::Stored("channel"))?))
     }
 
-    async fn log_channel(&mut self, id: ChannelId) -> Result<(), MutationError> {
+    pub(super) async fn log_channel(&mut self, id: ChannelId) -> Result<(), MutationError> {
         let row = self.channel_row(id).await?;
         self.log_in(None, row, id.as_uuid()).await
     }
 
-    async fn log_channel_member(
+    pub(super) async fn log_channel_member(
         &mut self,
-        channel: ChannelId,
-        user: UserId,
-        (removed, writes): (bool, bool),
+        row: ChannelMemberRow,
     ) -> Result<(), MutationError> {
-        let row = Row::ChannelMember(ChannelMemberRow {
-            channel,
-            user,
-            removed,
-            writes,
-        });
-        self.log_in(None, row, channel.as_uuid()).await
+        let channel = row.channel.as_uuid();
+        self.log_in(None, Row::ChannelMember(row), channel).await
     }
 
     /// Nothing to write about a channel or message: the answer names the change that made it so.
-    async fn already_so(&mut self, id: Uuid) -> Result<(), MutationError> {
+    pub(super) async fn already_so(&mut self, id: Uuid) -> Result<(), MutationError> {
         let last = sqlx::query_scalar!(
             r#"SELECT COALESCE(max(sync_id), 0) AS "last!" FROM change_log
                WHERE entity IN ('channel', 'message') AND entity_id = $1"#,
@@ -377,7 +378,10 @@ impl Write {
         user: UserId,
     ) -> Result<(), MutationError> {
         let place = self.open_channel(channel).await?;
-        if !self.may_add(place.room, user).await? {
+        let banned = chat::standing(&mut self.tx, channel, user)
+            .await?
+            .is_some_and(|theirs| theirs.room.banned);
+        if banned || !self.may_add(place.room, user).await? {
             return Err(reject(RejectCode::Forbidden));
         }
         self.join(channel, user).await
@@ -397,8 +401,7 @@ impl Write {
         let Some(up_to) = read else {
             return self.already_so(channel.as_uuid()).await;
         };
-        self.log_channel_member(channel, user, (false, false))
-            .await?;
+        self.log_channel_member(joined(channel, user)).await?;
         self.log_read(channel, up_to, user, false).await?;
         self.log_notify(channel, user).await
     }
@@ -410,16 +413,38 @@ impl Write {
     ) -> Result<(), MutationError> {
         let place = self.channel(channel).await?;
         if !can_remove_from_channel(&self.actor, place.room, Some(place.creator), user) {
-            return Err(reject(RejectCode::Forbidden));
+            let (_, powers) = self.over(Some(&place), user).await?;
+            if !powers.remove {
+                return Err(reject(RejectCode::Forbidden));
+            }
         }
-        sqlx::query!(
+        if self.end_membership(channel, user).await? && user != self.actor.user {
+            let (member, _) = self.member(user).await?;
+            let what = format!("Took {} out of {}", member.name, place.called());
+            self.audit(Kind::Member, &what).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes someone out of a channel; whether they were in it.
+    pub(super) async fn end_membership(
+        &mut self,
+        channel: ChannelId,
+        user: UserId,
+    ) -> Result<bool, MutationError> {
+        let ended = sqlx::query!(
             "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2",
             channel.as_uuid(),
             user.as_uuid()
         )
         .execute(&mut *self.tx)
         .await?;
-        self.log_channel_member(channel, user, (true, false)).await
+        self.log_channel_member(ChannelMemberRow {
+            removed: true,
+            ..joined(channel, user)
+        })
+        .await?;
+        Ok(ended.rows_affected() > 0)
     }
 
     /// Says who writes in a channel; those chosen before and not named now write no longer.
@@ -458,7 +483,7 @@ impl Write {
         let changed = sqlx::query!(
             "UPDATE channel_members SET writes = NOT writes \
              WHERE channel_id = $1 AND writes <> (user_id = ANY($2)) \
-             RETURNING user_id, writes",
+             RETURNING user_id, writes, manager",
             channel.as_uuid(),
             &ids
         )
@@ -466,8 +491,12 @@ impl Write {
         .await?;
         for person in changed {
             let user = UserId::from_uuid(person.user_id);
-            self.log_channel_member(channel, user, (false, person.writes))
-                .await?;
+            self.log_channel_member(ChannelMemberRow {
+                writes: person.writes,
+                manager: person.manager,
+                ..joined(channel, user)
+            })
+            .await?;
         }
         Ok(())
     }
@@ -782,7 +811,7 @@ impl Write {
     }
 
     /// What `user` hears about `channel`; `None` when they cannot read it.
-    async fn hears(
+    pub(super) async fn hears(
         &mut self,
         channel: ChannelId,
         user: UserId,
@@ -790,22 +819,21 @@ impl Write {
         let Some((person, _)) = db::actor(&mut self.tx, user).await? else {
             return Ok(None);
         };
+        let reads = chat::standing(&mut self.tx, channel, user)
+            .await?
+            .is_some_and(|found| can_read_channel(&person, found.room));
+        if !reads {
+            return Ok(None);
+        }
         let found = sqlx::query!(
-            r#"SELECT c.kind, cm.notify AS "notify?",
-                   coalesce(cm.muted_until > now(), false) AS "muted!"
-               FROM channels c
-               LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
-               WHERE c.id = $1"#,
+            r#"SELECT notify, coalesce(muted_until > now(), false) AS "muted!"
+               FROM channel_members WHERE channel_id = $1 AND user_id = $2"#,
             channel.as_uuid(),
             user.as_uuid()
         )
-        .fetch_one(&mut *self.tx)
+        .fetch_optional(&mut *self.tx)
         .await?;
-        let room = Room::new(chat::channel_kind(&found.kind)?, found.notify.is_some());
-        if !can_read_channel(&person, room) {
-            return Ok(None);
-        }
-        let notify = found.notify.map(|stored| chat::hears(&stored, found.muted));
+        let notify = found.map(|found| chat::hears(&found.notify, found.muted));
         Ok(Some(notify.transpose()?.unwrap_or_default()))
     }
 
@@ -1005,7 +1033,7 @@ impl Write {
         let Some(deleter) = said.deleter else {
             return self.already_so(id.as_uuid()).await;
         };
-        if !can_restore_message(&self.actor, said.place.room, deleter) {
+        if !can_restore_message(&self.actor, said.place.room, said.author, deleter) {
             return Err(reject(RejectCode::Forbidden));
         }
         if !said.returns {

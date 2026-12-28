@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE invitations i SET used_at = now() FROM roles r\n           WHERE i.email = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL\n             AND i.expires_at > now() AND r.id = i.role_id\n           RETURNING i.id, i.role_id, i.projects, r.kind, r.name",
+  "query": "UPDATE invitations i SET used_at = now() FROM roles r\n           WHERE i.email = $1 AND i.used_at IS NULL AND i.cancelled_at IS NULL\n             AND i.expires_at > now() AND r.id = i.role_id\n             AND NOT EXISTS (SELECT 1 FROM workspace_bans b WHERE b.email = i.email)\n           RETURNING i.id, i.role_id, i.projects, r.kind, r.name",
   "describe": {
     "columns": [
       {
@@ -72,5 +72,5 @@
       false
     ]
   },
-  "hash": "b5afab798817679367424f6df2e577259773afa8e3ab9ca77c29a1b672218622"
+  "hash": "5c3fe3b0e010635a2101c37b8806a789874f6f4fb9d5e3f1d96490bb700a946a"
 }

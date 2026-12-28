@@ -5,7 +5,7 @@ use domain::{
     ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleId, RoleKind, UserId, WEEK_MINUTES_MAX, can,
     can_change_role, can_invite, can_invite_as, can_manage_member, can_save_role, can_set_lead,
     can_set_project_role, can_set_week_hours, duration_text, finance_denied, invite_email,
-    job_title, member_name, project_role_for, valid_usual_day,
+    job_title, member_name, moderation_reason, project_role_for, valid_usual_day,
 };
 use protocol::{InvitationState, MemberRow, Op, ProjectMemberRow, RejectCode, RoleRow, Row};
 
@@ -16,6 +16,7 @@ use crate::{
     audit::{self, Kind},
     db::{self, DbError},
     invite::{self, Invitation},
+    moderation,
 };
 
 impl Write {
@@ -68,7 +69,11 @@ impl Write {
             } => self.set_project_role(project, user, role).await,
             Op::ResendInvitation { id } => self.resend(id).await,
             Op::CancelInvitation { id, cancelled } => self.cancel(id, cancelled).await,
-            Op::ArchiveMember { user, archived } => self.suspend(user, archived).await,
+            Op::ArchiveMember {
+                user,
+                archived,
+                reason,
+            } => self.suspend(user, archived, &reason).await,
             Op::SignOutMember { user } => self.sign_out_member(user).await,
             Op::SetProfile {
                 name,
@@ -108,11 +113,15 @@ impl Write {
     }
 
     pub(super) async fn audit(&mut self, kind: Kind, what: &str) -> Result<(), MutationError> {
-        let by = audit::By {
+        let by = self.by();
+        Ok(audit::record(&mut self.tx, self.workspace, by, kind, what).await?)
+    }
+
+    pub(super) const fn by(&self) -> audit::By {
+        audit::By {
             user: self.actor.user,
             session: self.session,
-        };
-        Ok(audit::record(&mut self.tx, self.workspace, by, kind, what).await?)
+        }
     }
 
     async fn save_role(
@@ -349,6 +358,9 @@ impl Write {
 
     async fn cancel(&mut self, id: InvitationId, cancelled: bool) -> Result<(), MutationError> {
         let email = self.waiting(id).await?;
+        if !cancelled && moderation::is_banned(&mut self.tx, &email).await? {
+            return Err(reject(RejectCode::Conflict));
+        }
         sqlx::query!(
             "UPDATE invitations SET cancelled_at = CASE WHEN $2 THEN now() END WHERE id = $1",
             id.as_uuid(),
@@ -364,23 +376,72 @@ impl Write {
 
     /// Suspending ends access on every device and keeps everything they did; `suspended: false`
     /// lets them back in.
-    async fn suspend(&mut self, user: UserId, suspended: bool) -> Result<(), MutationError> {
+    async fn suspend(
+        &mut self,
+        user: UserId,
+        suspended: bool,
+        reason: &str,
+    ) -> Result<(), MutationError> {
         let member = self.managed(user).await?;
+        let reason = moderation_reason(reason).map_err(|_| reject(RejectCode::Invalid))?;
+        if suspended {
+            self.end_access(user, reason).await?;
+            // Suspended by hand now: a ban that ends does not let them in.
+            sqlx::query!(
+                "UPDATE workspace_bans SET suspended = false WHERE user_id = $1",
+                user.as_uuid()
+            )
+            .execute(&mut *self.tx)
+            .await?;
+        } else {
+            self.lift_workspace_ban(user).await?;
+            sqlx::query!(
+                "UPDATE memberships SET status = 'active', suspended_reason = '' WHERE user_id = $1",
+                user.as_uuid()
+            )
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        let done = if suspended { "Suspended" } else { "Restored" };
+        let what = if suspended && !reason.is_empty() {
+            format!("{done} {}: {reason}", member.name)
+        } else {
+            format!("{done} {}", member.name)
+        };
+        self.audit(Kind::Member, &what).await?;
+        self.log_member(user, "update").await
+    }
+
+    /// Ends someone's membership for now, on every device.
+    pub(super) async fn end_access(
+        &mut self,
+        user: UserId,
+        reason: &str,
+    ) -> Result<(), MutationError> {
         sqlx::query!(
-            "UPDATE memberships SET status = $2 WHERE user_id = $1",
+            "UPDATE memberships SET status = 'archived', suspended_reason = $2 WHERE user_id = $1",
             user.as_uuid(),
-            if suspended { "archived" } else { "active" }
+            reason
         )
         .execute(&mut *self.tx)
         .await?;
-        if suspended {
-            self.end_sessions(user).await?;
-            self.recheck_invitations(user).await?;
+        self.end_sessions(user).await?;
+        self.recheck_invitations(user).await
+    }
+
+    /// Cancels the invitations that wait for `email`.
+    pub(super) async fn cancel_invitations_of(&mut self, email: &str) -> Result<(), MutationError> {
+        let cancelled = sqlx::query_scalar!(
+            "UPDATE invitations SET cancelled_at = now() \
+             WHERE email = lower($1) AND used_at IS NULL AND cancelled_at IS NULL RETURNING id",
+            email
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for id in cancelled {
+            self.log_invitation(InvitationId::from_uuid(id)).await?;
         }
-        let done = if suspended { "Suspended" } else { "Restored" };
-        self.audit(Kind::Member, &format!("{done} {}", member.name))
-            .await?;
-        self.log_member(user, "update").await
+        Ok(())
     }
 
     /// Cancels the invitations `user` sent that they could not send any more.
@@ -588,7 +649,7 @@ impl Write {
         self.log_in(None, Row::Invitation(row), id.as_uuid()).await
     }
 
-    async fn log_member(&mut self, user: UserId, op: &str) -> Result<(), MutationError> {
+    pub(super) async fn log_member(&mut self, user: UserId, op: &str) -> Result<(), MutationError> {
         let row = db::member_row(&mut self.tx, user)
             .await?
             .ok_or(DbError::Stored("member"))?;
@@ -623,7 +684,7 @@ impl Write {
 }
 
 /// A role as `domain` weighs it.
-fn held(role: &RoleRow) -> Held {
+pub(super) fn held(role: &RoleRow) -> Held {
     Held {
         kind: role.kind,
         rights: role.rights,

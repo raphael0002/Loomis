@@ -27,6 +27,7 @@ mod cycles;
 mod expense;
 mod github;
 mod import;
+mod moderation;
 mod money;
 mod notifications;
 mod people;
@@ -273,12 +274,7 @@ impl Write {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
             Op::CreateIssue { .. } => self.create_issue_op(op).await,
-            Op::UpdateIssue { id, patch } => self.update_issue(id, patch).await,
-            Op::MoveIssue {
-                id,
-                state,
-                sort_key,
-            } => self.move_issue(id, state, sort_key).await,
+            Op::UpdateIssue { .. } | Op::MoveIssue { .. } => self.issue_op(op).await,
             Op::SaveView { .. } | Op::ArchiveView { .. } => self.view_op(op).await,
             Op::InviteMember { .. }
             | Op::SetMemberRole { .. }
@@ -365,7 +361,24 @@ impl Write {
             | Op::SetMessageCard { .. }
             | Op::ReactToMessage { .. }
             | Op::SaveMessage { .. } => self.chat_op(op).await,
+            Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. } => self.moderation_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    async fn issue_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::UpdateIssue { id, patch } => self.update_issue(id, patch).await,
+            Op::MoveIssue {
+                id,
+                state,
+                sort_key,
+            } => self.move_issue(id, state, sort_key).await,
+            _ => Err(reject(RejectCode::Invalid)),
         }
     }
 

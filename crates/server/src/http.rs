@@ -215,6 +215,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         )
         .route("/push-device", put(push::register).delete(push::unregister))
         .route("/voice/join", post(voice::join))
+        .route("/voice/moderate", post(voice::moderate))
         .route(
             "/workspaces/{workspace}/invite-link",
             get(crate::settings::invite_link).put(crate::settings::change_invite_link),

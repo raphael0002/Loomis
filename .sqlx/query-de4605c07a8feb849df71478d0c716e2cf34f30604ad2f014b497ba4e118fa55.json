@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workspace_bans (workspace_id, user_id, email, by_id, until, reason, suspended) VALUES ($1, $2, lower($3::text), $4, to_timestamp($5::bigint::float8 / 1000), $6, $7) ON CONFLICT (workspace_id, user_id) DO UPDATE SET by_id = EXCLUDED.by_id, at = now(), until = EXCLUDED.until, reason = EXCLUDED.reason",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "de4605c07a8feb849df71478d0c716e2cf34f30604ad2f014b497ba4e118fa55"
+}

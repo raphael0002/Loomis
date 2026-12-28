@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, kind, name, topic, creator_id, writers, voice, archived_at IS NOT NULL AS \"archived!\",\n               (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\"\n           FROM channels WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at",
+  "query": "SELECT id, kind, name, topic, creator_id, writers, voice, call_places,\n               archived_at IS NOT NULL AS \"archived!\",\n               (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\"\n           FROM channels WHERE $1::uuid IS NULL OR id = $1 ORDER BY created_at",
   "describe": {
     "columns": [
       {
@@ -82,12 +82,23 @@
       },
       {
         "ordinal": 7,
+        "name": "call_places",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "call_places"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "created_ms!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -106,9 +117,10 @@
       false,
       false,
       false,
+      true,
       null,
       null
     ]
   },
-  "hash": "3d1e62096527a08aca1b3729500164edc93d2d55ba0b4ba63fd074341a95e6bf"
+  "hash": "2c363f530da20728a3f5b7486b60514488a3019e61c3a85e62776822d0b79e1b"
 }

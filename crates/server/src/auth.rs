@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{NAME_MAX, UserId, WorkspaceId};
-use protocol::{Change, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, Tokens};
+use protocol::{
+    Change, ClosedWorkspace, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest, Tokens,
+};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -929,7 +931,25 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    let closed = sqlx::query!(
+        r#"SELECT w.id, w.name, coalesce(b.reason, m.suspended_reason) AS "reason!",
+               b.user_id IS NOT NULL AS "banned!",
+               (extract(epoch FROM b.until) * 1000)::bigint AS until_ms
+           FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+           LEFT JOIN workspace_bans b ON b.workspace_id = m.workspace_id AND b.user_id = m.user_id
+           WHERE m.user_id = $1 AND m.status = 'archived' ORDER BY w.name"#,
+        user.as_uuid()
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
+    let closed = closed.into_iter().map(|closed| ClosedWorkspace {
+        id: WorkspaceId::from_uuid(closed.id),
+        name: closed.name,
+        banned: closed.banned,
+        until_ms: closed.until_ms,
+        reason: closed.reason,
+    });
     let workspaces = memberships
         .into_iter()
         .map(|m| {
@@ -946,6 +966,7 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
         name: row.name,
         email: row.email,
         workspaces,
+        closed: closed.collect(),
     })
 }
 

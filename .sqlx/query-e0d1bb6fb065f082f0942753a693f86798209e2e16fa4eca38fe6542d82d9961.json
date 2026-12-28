@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT notify, coalesce(muted_until > now(), false) AS \"muted!\"\n               FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "notify",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "muted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "e0d1bb6fb065f082f0942753a693f86798209e2e16fa4eca38fe6542d82d9961"
+}

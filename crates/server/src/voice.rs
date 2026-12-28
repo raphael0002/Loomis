@@ -2,7 +2,7 @@
 //! sound never comes here. Who may listen and speak is decided by `domain`; who is in a call is
 //! kept in `presence`. Neither a pass nor the secret is ever logged.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     sync::{
         Arc, Mutex, PoisonError,
@@ -14,15 +14,16 @@ use std::{
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
-    ChannelId, Room, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel, voice_has_room,
+    ChannelId, MembershipStatus, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel,
+    voice_has_room,
 };
 use hmac::{Hmac, KeyInit, Mac};
-use protocol::{JoinVoice, Secret, VoicePass};
+use protocol::{JoinVoice, Row, Secret, VoicePass};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use sqlx::PgPool;
-use tokio::time::MissedTickBehavior;
+use tokio::{sync::Notify, time::MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::{
@@ -30,16 +31,24 @@ use crate::{
     auth, chat,
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    presence::Limits,
     sync::Hub,
 };
+
+mod moderate;
+
+pub(crate) use moderate::moderate;
 
 /// How long a pass opens the door; the call then goes on without it.
 const PASS_SECONDS: u64 = 60;
 /// How often `LiveKit`'s list is compared with who may be in each call.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// `LiveKit` renews the pass of whoever is in a call, each time for ten minutes. For longer than
-/// that, someone taken out who comes back without asking Loomis is taken out on sight.
+/// that, someone taken out who comes back without asking Loomis is taken out on sight, and the
+/// calls of a workspace where somebody lost a right are looked at more often.
 const REMEMBERED: Duration = Duration::from_mins(15);
+/// How much more often.
+const CLOSER: u32 = 30;
 
 /// A voice channel, which is a room in `LiveKit`. Channel ids are unique only in their workspace, so
 /// a room is named after both: else a workspace could make a channel that opens another's call.
@@ -78,6 +87,10 @@ pub struct LiveKit {
     http: reqwest::Client,
     every: Duration,
     alone: Mutex<HashMap<(Place, UserId), Alone>>,
+    /// The workspaces whose calls are looked at more often, and since when.
+    watched: Mutex<HashMap<WorkspaceId, Instant>>,
+    /// Asks for a look at every call now.
+    soon: Notify,
     failed: AtomicU64,
 }
 
@@ -126,6 +139,18 @@ struct Person {
 struct Speaks {
     #[serde(default)]
     can_publish: bool,
+    #[serde(default)]
+    can_subscribe: bool,
+}
+
+/// What someone may do in a call.
+#[derive(Clone, Copy)]
+pub(crate) struct Access {
+    pub(crate) speaks: bool,
+    hears: bool,
+    pub(crate) limits: Limits,
+    /// Most people in this call, if someone limited that.
+    places: Option<u8>,
 }
 
 impl LiveKit {
@@ -147,6 +172,8 @@ impl LiveKit {
             http: auth::http_client().ok()?,
             every: LOOK_EVERY,
             alone: Mutex::new(HashMap::new()),
+            watched: Mutex::new(HashMap::new()),
+            soon: Notify::new(),
             failed: AtomicU64::new(0),
         })
     }
@@ -179,19 +206,20 @@ impl LiveKit {
         &self,
         place: Place,
         user: UserId,
-        speaks: bool,
+        access: Access,
     ) -> Result<String, LiveKitError> {
         self.pass(json!({
             "sub": user,
             "video": {
                 "room": room_name(place),
                 "roomJoin": true,
-                "canSubscribe": true,
-                "canPublish": speaks,
-                "canPublishSources": if speaks { vec!["microphone"] } else { Vec::new() },
+                "canSubscribe": access.hears,
+                "canPublish": access.speaks,
+                "canPublishSources": if access.speaks { vec!["microphone"] } else { Vec::new() },
                 "canPublishData": false,
                 "canUpdateOwnMetadata": false,
             },
+            // LiveKit reads it only when the call begins, so a channel's own limit is kept in `join`.
             "roomConfig": { "maxParticipants": VOICE_MAX },
         }))
     }
@@ -236,11 +264,55 @@ impl LiveKit {
             .map(|_: serde::de::IgnoredAny| ())
     }
 
+    /// Gives someone in a call exactly the rights of `access`, whatever their pass said: what they
+    /// may not send or hear any more stops at once.
+    async fn permit(&self, room: &str, identity: &str, access: Access) -> Result<(), LiveKitError> {
+        let sources = if access.speaks {
+            vec!["MICROPHONE"]
+        } else {
+            Vec::new()
+        };
+        let body = json!({
+            "room": room,
+            "identity": identity,
+            "permission": {
+                "canSubscribe": access.hears,
+                "canPublish": access.speaks,
+                "canPublishSources": sources,
+                "canPublishData": false,
+            },
+        });
+        self.ask("UpdateParticipant", Some(room), body)
+            .await
+            .map(|_: serde::de::IgnoredAny| ())
+    }
+
+    /// Has every call looked at now, because of who may be in one or speak there.
+    pub(crate) fn look_soon(&self) {
+        self.soon.notify_one();
+    }
+
+    /// Looks at the calls of a workspace more often from now on, for as long as a pass from before
+    /// can be used: whoever lost a right may come back with one, also when they are in no call now.
+    pub(crate) fn watch(&self, workspace: WorkspaceId) {
+        self.watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(workspace, Instant::now());
+    }
+
+    fn watched(&self) -> HashSet<WorkspaceId> {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        watched.retain(|_, since| since.elapsed() < REMEMBERED);
+        watched.keys().copied().collect()
+    }
+
     /// Whether someone has been in a call for too long without telling Loomis. `connected` is what
     /// their app says now.
     fn too_long_alone(&self, place: Place, user: UserId, connected: bool) -> bool {
         let mut alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
-        if connected {
+        // Taken out while this look went on, they were still connected when it began.
+        if connected && alone.get(&(place, user)).is_none_or(|alone| !alone.barred) {
             alone.remove(&(place, user));
             return false;
         }
@@ -249,8 +321,9 @@ impl LiveKit {
             since: now,
             barred: false,
         });
-        // The third look: the second comes sooner than a lost connection needs to return.
-        if !seen.barred && now - seen.since < self.every * 3 / 2 {
+        // The third ordinary look: the second, or a closer one, comes sooner than a lost connection
+        // needs to return.
+        if !seen.barred && now - seen.since < self.every * 19 / 10 {
             return false;
         }
         *seen = Alone {
@@ -266,8 +339,8 @@ impl LiveKit {
         alone.get(&(place, user)).is_some_and(|alone| alone.barred)
     }
 
-    /// Ends someone's part in a call at once: they may not be there any more.
-    pub(crate) fn put_out(self: &Arc<Self>, place: Place, user: UserId) {
+    /// Lets someone back into a call only with a new pass.
+    fn bar(&self, place: Place, user: UserId) {
         let barred = Alone {
             since: Instant::now(),
             barred: true,
@@ -276,50 +349,74 @@ impl LiveKit {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((place, user), barred);
-        let livekit = Arc::clone(self);
-        tokio::spawn(async move {
-            let gone = livekit.remove(&room_name(place), &user.to_string()).await;
-            if let Err(error) = gone {
-                tracing::warn!(%error, "someone stays in a call until the next look");
-            }
-        });
     }
 
-    /// Takes out of `room` whoever may not be there.
-    async fn tidy(
-        &self,
-        pool: &PgPool,
-        hub: &Hub,
-        room: &str,
-        place: Place,
-    ) -> Result<(), TidyError> {
+    /// Ends someone's part in a call at once: they may not be there any more.
+    pub(crate) fn put_out(self: &Arc<Self>, place: Place, user: UserId) {
+        self.bar(place, user);
+        self.watch(place.0);
+        self.look_soon();
+        let livekit = Arc::clone(self);
+        tokio::spawn(async move { livekit.remove_barred(place, user).await });
+    }
+
+    /// Takes someone who is barred out of a call; whoever has a new pass by now is let be.
+    async fn remove_barred(&self, place: Place, user: UserId) {
+        if !self.is_barred(place, user) {
+            return;
+        }
+        match self.remove(&room_name(place), &user.to_string()).await {
+            Ok(()) => tracing::info!(workspace = %place.0, "someone was taken out of a call"),
+            Err(error) => {
+                tracing::warn!(%error, "someone stays in a call until the next look");
+            }
+        }
+    }
+
+    /// Takes out of `room` whoever may not be there, and corrects what the others may do.
+    async fn tidy(&self, pool: &PgPool, hub: &Hub, place: Place) -> Result<(), TidyError> {
+        let room = &room_name(place);
         let people = self.people(room).await?;
         let (workspace, channel) = place;
         let talking = hub.talking(workspace);
-        let mut out = Vec::new();
+        let (mut strangers, mut out, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
         let mut tx = db::begin_read(pool, workspace).await?;
         for person in people {
-            let stays = match Uuid::try_parse(&person.identity) {
-                Ok(user) => {
-                    let user = UserId::from_uuid(user);
-                    let connected = talking.get(&user) == Some(&channel);
-                    let speaks = access(&mut tx, user, None, channel).await?;
-                    speaks.is_some_and(|speaks| speaks || !person.permission.can_publish)
-                        && !self.too_long_alone(place, user, connected)
-                }
-                Err(_) => false,
+            let Ok(user) = Uuid::try_parse(&person.identity).map(UserId::from_uuid) else {
+                strangers.push(person.identity);
+                continue;
             };
-            if !stays {
-                out.push(person.identity);
+            let connected = talking.get(&user) == Some(&channel);
+            let access = access(&mut tx, user, None, channel).await?;
+            if access.is_none() {
+                self.bar(place, user);
+            }
+            let Some(access) = access.filter(|_| !self.too_long_alone(place, user, connected))
+            else {
+                out.push(user);
+                continue;
+            };
+            hub.limit(place, user, access.limits);
+            let has = &person.permission;
+            if has.can_publish != access.speaks || has.can_subscribe != access.hears {
+                wrong.push((person.identity, access));
             }
         }
         tx.commit().await?;
-        for identity in out {
-            match self.remove(room, &identity).await {
-                Ok(()) => tracing::info!(%workspace, "someone was taken out of a call"),
-                Err(error) => {
-                    tracing::warn!(%error, "someone stays in a call until the next look");
-                }
+        if !out.is_empty() || !wrong.is_empty() {
+            self.watch(workspace);
+        }
+        for user in out {
+            self.remove_barred(place, user).await;
+        }
+        for identity in strangers {
+            if let Err(error) = self.remove(room, &identity).await {
+                tracing::warn!(%error, "a stranger stays in a call until the next look");
+            }
+        }
+        for (identity, access) in wrong {
+            if let Err(error) = self.permit(room, &identity, access).await {
+                tracing::warn!(%error, "someone keeps old rights in a call until the next look");
             }
         }
         Ok(())
@@ -352,35 +449,83 @@ fn signed(secret: &str, payload: &str) -> Option<String> {
     Some(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
-/// Whether `user`, signed in as `session`, may speak in the voice channel; `None` when they may
-/// not be there, or it is no open voice channel.
+/// Whether this change may take a right in a call from someone.
+pub(crate) fn may_take(row: &Row) -> bool {
+    match row {
+        Row::TimeOut(out) => out.until_ms.is_some(),
+        Row::ChannelBan(ban) => !ban.lifted,
+        Row::Channel(channel) => channel.voice,
+        Row::ChannelMember(member) => member.removed,
+        Row::Member(member) => member.status != MembershipStatus::Active,
+        Row::Role(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether this change may take away or give someone a right in a call.
+pub(crate) const fn may_change(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::TimeOut(_)
+            | Row::ChannelBan(_)
+            | Row::Channel(_)
+            | Row::ChannelMember(_)
+            | Row::Member(_)
+            | Row::Role(_)
+    )
+}
+
+/// What `user`, signed in as `session`, may do in the voice channel; `None` when they may not be
+/// there, or it is no open voice channel.
 pub(crate) async fn access(
     tx: &mut Tx,
     user: UserId,
     session: Option<Uuid>,
     channel: ChannelId,
-) -> Result<Option<bool>, DbError> {
+) -> Result<Option<Access>, DbError> {
     let Some((actor, _)) = db::acting(tx, user, session).await? else {
         return Ok(None);
     };
+    let found = chat::standing(tx, channel, user)
+        .await?
+        .filter(|found| found.voice && !found.archived && can_read_channel(&actor, found.room));
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let limits = limits(tx, channel, user).await?;
+    Ok(Some(Access {
+        speaks: can_post(&actor, found.room) && limits.muted_by.is_none(),
+        hears: limits.sound_off_by.is_none(),
+        limits,
+        places: found.call_places,
+    }))
+}
+
+async fn limits(tx: &mut Tx, channel: ChannelId, user: UserId) -> Result<Limits, DbError> {
     let found = sqlx::query!(
-        r#"SELECT c.kind, c.creator_id, c.writers, cm.user_id IS NOT NULL AS "member!",
-               coalesce(cm.writes, false) AS "chosen!"
-           FROM channels c
-           LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
-           WHERE c.id = $1 AND c.voice AND c.archived_at IS NULL"#,
+        "SELECT muted_by, sound_off_by FROM call_limits WHERE channel_id = $1 AND user_id = $2",
         channel.as_uuid(),
         user.as_uuid()
     )
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    let chosen = found.chosen || found.creator_id == user.as_uuid();
-    let room = Room::new(chat::channel_kind(&found.kind)?, found.member)
-        .written_by(chat::writers(&found.writers)?, chosen);
-    Ok(can_read_channel(&actor, room).then(|| can_post(&actor, room)))
+    Ok(found.map_or_else(Limits::default, |found| Limits {
+        muted_by: found.muted_by.map(UserId::from_uuid),
+        sound_off_by: found.sound_off_by.map(UserId::from_uuid),
+    }))
+}
+
+/// Forgets what moderators took from people in a call that is over.
+async fn forget_limits(pool: &PgPool, (workspace, channel): Place) -> Result<(), DbError> {
+    let mut tx = db::begin_write(pool, workspace).await?;
+    sqlx::query!(
+        "DELETE FROM call_limits WHERE channel_id = $1",
+        channel.as_uuid()
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// `POST /voice/join`: where the call is, and a pass into it.
@@ -391,32 +536,55 @@ pub(crate) async fn join(
 ) -> Result<Json<VoicePass>, ApiError> {
     let livekit = state.hub.voice().ok_or(ApiError::NoVoice)?;
     let mut tx = db::begin_read(&state.pool, ask.workspace).await?;
-    let speaks = access(&mut tx, session.user, Some(session.id), ask.channel).await?;
+    let (me, sign_in) = (session.user, Some(session.id));
+    let found = access(&mut tx, me, sign_in, ask.channel).await?;
+    let mut found = found.ok_or(ApiError::NotFound)?;
+    let limited = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM call_limits WHERE channel_id = $1) AS "limited!""#,
+        ask.channel.as_uuid()
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
-    let speaks = speaks.ok_or(ApiError::NotFound)?;
     let place = (ask.workspace, ask.channel);
     let failed = |error: LiveKitError| {
         livekit.failed.fetch_add(1, Ordering::Relaxed);
         tracing::warn!(%error, "someone could not join a call");
         ApiError::NoVoice
     };
-    let me = session.user.to_string();
+    let identity = me.to_string();
     let people = livekit.people(&room_name(place)).await.map_err(failed)?;
-    let others = people.iter().filter(|person| person.identity != me).count();
-    if !voice_has_room(others) {
+    // Nobody is in it: the last call is over, and what was taken from people there with it.
+    if limited
+        && people.is_empty()
+        && !state
+            .hub
+            .talking(ask.workspace)
+            .values()
+            .any(|&other| other == ask.channel)
+    {
+        forget_limits(&state.pool, place).await?;
+        let mut tx = db::begin_read(&state.pool, ask.workspace).await?;
+        let again = access(&mut tx, me, sign_in, ask.channel).await?;
+        tx.commit().await?;
+        found = again.ok_or(ApiError::NotFound)?;
+    }
+    // Counted when someone asks: two who ask at once may both get the last place. LiveKit's own
+    // limit is the hard one.
+    let others = (people.iter()).filter(|person| person.identity != identity);
+    let others = others.count();
+    if !voice_has_room(others, found.places) {
         livekit.failed.fetch_add(1, Ordering::Relaxed);
         return Err(ApiError::Full);
     }
-    let pass = livekit
-        .person_pass(place, session.user, speaks)
-        .map_err(failed)?;
+    let pass = livekit.person_pass(place, me, found).map_err(failed)?;
     // Someone who is in the call already gains no time by asking again.
-    if others == people.len() || livekit.is_barred(place, session.user) {
+    if others == people.len() || livekit.is_barred(place, me) {
         livekit
             .alone
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(place, session.user));
+            .remove(&(place, me));
     }
     Ok(Json(VoicePass {
         url: livekit.url.clone(),
@@ -432,25 +600,33 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     };
     let mut ticks = tokio::time::interval(livekit.every);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut closer = tokio::time::interval(livekit.every / CLOSER);
+    closer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        ticks.tick().await;
+        let watched = livekit.watched();
+        let all = tokio::select! {
+            _ = ticks.tick() => true,
+            () = livekit.soon.notified() => true,
+            _ = closer.tick(), if !watched.is_empty() => false,
+        };
         livekit
             .alone
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, alone| alone.since.elapsed() < REMEMBERED);
-        let rooms: Rooms = match livekit.ask("ListRooms", None, json!({})).await {
-            Ok(rooms) => rooms,
+        let rooms = match livekit.ask("ListRooms", None, json!({})).await {
+            Ok(Rooms { rooms }) => rooms,
             Err(error) => {
-                tracing::warn!(%error, "calls were not looked at");
+                // Not once a second while it is away.
+                if all {
+                    tracing::warn!(%error, "calls were not looked at");
+                }
                 continue;
             }
         };
-        for room in rooms.rooms {
-            let Some(place) = place(&room.name) else {
-                continue;
-            };
-            if let Err(error) = livekit.tidy(&pool, &hub, &room.name, place).await {
+        let places = rooms.iter().filter_map(|room| place(&room.name));
+        for place in places.filter(|(workspace, _)| all || watched.contains(workspace)) {
+            if let Err(error) = livekit.tidy(&pool, &hub, place).await {
                 tracing::warn!(%error, "a call was not looked at");
             }
         }

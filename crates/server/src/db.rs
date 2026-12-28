@@ -307,6 +307,9 @@ pub(crate) async fn log_change(
         Row::SavedMessage(_) => "saved_message",
         Row::ChatNotice(_) => "chat_notice",
         Row::WeekNotice(_) => "week_notice",
+        Row::TimeOut(_) => "time_out",
+        Row::ChannelBan(_) => "channel_ban",
+        Row::WorkspaceBan(_) => "workspace_ban",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -378,7 +381,9 @@ pub(crate) async fn member_rows(
 pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, RoleId)>, DbError> {
     let Some(found) = sqlx::query!(
         r#"SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,
-               r.levels::text AS "levels!"
+               r.levels::text AS "levels!",
+               EXISTS (SELECT 1 FROM time_outs t
+                       WHERE t.user_id = m.user_id AND t.until > now()) AS "timed_out!"
            FROM memberships m
            JOIN roles r ON r.workspace_id = m.workspace_id
                AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))
@@ -397,6 +402,7 @@ pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, Ro
         rights: rights(&found.levels)?.held(kind, found.can_view_financials),
         project_role: None,
         status: membership_status(&found.status)?,
+        timed_out: found.timed_out,
     };
     Ok(Some((actor, RoleId::from_uuid(found.role_id))))
 }
