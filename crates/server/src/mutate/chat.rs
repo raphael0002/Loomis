@@ -1033,7 +1033,7 @@ impl Write {
         let Some(deleter) = said.deleter else {
             return self.already_so(id.as_uuid()).await;
         };
-        if !can_restore_message(&self.actor, said.place.room, said.author, deleter) {
+        if !can_restore_message(&self.actor, said.place.room, deleter) {
             return Err(reject(RejectCode::Forbidden));
         }
         if !said.returns {
