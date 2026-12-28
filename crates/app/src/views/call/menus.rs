@@ -2,10 +2,10 @@
 use std::iter;
 
 use client::{AuthError, LOUDEST, SoundDevice};
-use domain::{ChannelId, ChannelKind, UserId, can_name_manager};
+use domain::{ChannelId, ChannelKind, Show, UserId, can_name_manager};
 use gpui_kit::{ClickEvent, Div, FocusHandle, Stateful, Window, div, prelude::*};
 use protocol::{CallAction, ModerateCall, Op};
-use voice::{Device, Devices};
+use voice::{Device, Devices, Film};
 
 use super::{super::Workspace, Line, bar};
 use crate::{
@@ -43,6 +43,8 @@ enum Row {
     PushToTalk,
     Settings,
     Silence,
+    /// Whether their camera is seen here.
+    Camera,
     Call,
     Message,
     Mention,
@@ -66,7 +68,12 @@ impl Row {
     const fn group(self) -> u8 {
         match self {
             Self::Device(_) => 0,
-            Self::Silence | Self::Call | Self::Message | Self::Mention | Self::Members => 1,
+            Self::Silence
+            | Self::Camera
+            | Self::Call
+            | Self::Message
+            | Self::Mention
+            | Self::Members => 1,
             Self::PushToTalk | Self::Settings => 2,
             Self::Mute | Self::SoundOff | Self::Moves | Self::To(_) | Self::Disconnect => 3,
             Self::Remove | Self::Manager | Self::Keep(_) | Self::EndTimeOut => 4,
@@ -200,6 +207,13 @@ impl Workspace {
         user != model.me() && model.channel(channel).is_some_and(|row| row.voice)
     }
 
+    /// Whether `user` shows their camera in the call of `channel` that this person is in.
+    fn shows_camera(&self, user: UserId, channel: ChannelId) -> bool {
+        let here = self.calls.current.as_ref();
+        let here = here.filter(|call| call.channel == channel);
+        here.is_some_and(|call| call.state.shown.contains(&camera(user)))
+    }
+
     fn call_rows(&self, which: Which) -> Vec<Row> {
         match which {
             Which::Device(line) => {
@@ -216,6 +230,7 @@ impl Workspace {
                 let other = user != self.engine.model().me();
                 let offers = [
                     (Row::Silence, self.is_heard(user, channel)),
+                    (Row::Camera, self.shows_camera(user, channel)),
                     // Who is in this call together talks already.
                     (Row::Call, !self.is_calling(channel) && self.may_call(user)),
                     (Row::Message, other && self.may_message(user)),
@@ -390,6 +405,7 @@ impl Workspace {
             (Row::Silence, Which::Person(user, _)) => {
                 self.change_calls(|calls| calls.set_muted(user, !calls.muted(user)), cx);
             }
+            (Row::Camera, Which::Person(user, _)) => self.hide_film(camera(user), cx),
             (Row::Call, Which::Person(user, _)) => self.call_person(user, window, cx),
             (Row::Message, Which::Person(user, _)) => self.message_person(user, window, cx),
             (Row::Mention, Which::Person(user, channel)) => {
@@ -428,6 +444,10 @@ impl Workspace {
                 let on = self.prefs.calls().muted(user);
                 (named("Mute for me", Icon::SpeakerOff), on)
             }
+            (Row::Camera, Which::Person(user, _)) => {
+                let on = self.calls.films.hidden.contains(&camera(user));
+                (named("Hide their camera", Icon::CameraOff), on)
+            }
             (Row::Mute, Which::Person(user, channel)) => {
                 let (muted, _) = self.taken(user, channel);
                 (named("Mute for everyone", Icon::MicrophoneOff), muted)
@@ -455,9 +475,15 @@ impl Workspace {
                 let on = self.is_manager(user, channel);
                 (named("Moderates this channel", Icon::NavRoles), on)
             }
-            (Row::Device(_) | Row::Silence | Row::Mute | Row::SoundOff | Row::Manager, _) => {
-                (Text::default(), false)
-            }
+            (
+                Row::Device(_)
+                | Row::Silence
+                | Row::Camera
+                | Row::Mute
+                | Row::SoundOff
+                | Row::Manager,
+                _,
+            ) => (Text::default(), false),
             (Row::Moves, _) => (named("Move to\u{2026}", Icon::ArrowRight), false),
             (Row::Disconnect, _) => (named("Take out of the call", Icon::HangUp), false),
             (Row::Remove, _) => (named("Take out of the channel", Icon::Remove), false),
@@ -480,6 +506,13 @@ impl Workspace {
 }
 
 /// Whether this person may let `user` moderate `channel`. Whoever made it does so anyway.
+const fn camera(who: UserId) -> Film {
+    Film {
+        who,
+        show: Show::Camera,
+    }
+}
+
 fn names_manager(model: &client::Model, user: UserId, channel: ChannelId) -> bool {
     let stands = (model.actor(None))
         .zip(model.room(channel))

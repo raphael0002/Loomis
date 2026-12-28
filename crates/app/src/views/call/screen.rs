@@ -1,16 +1,18 @@
 //! The page of the call this person is in: everybody in a grid, and the controls over it.
 use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use domain::{ChannelId, UserId};
+use domain::{ChannelId, Show, Shows, UserId};
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, Role, Stateful, Window, canvas, div, prelude::*,
     transparent_black,
 };
 use protocol::RingState;
-use voice::{Connection, Stage};
+use voice::{Connection, Film, Stage};
 
 use super::{
     super::{
@@ -20,11 +22,12 @@ use super::{
     },
     Line,
     bar::{self, Control},
+    films::pixels,
     glide::Place,
     grid::{GAP, Grid, LEAST},
     peek,
-    seat::{Alone, Quality, Seat},
-    tile::{bars, rung_tile, tile},
+    seat::{Alone, Quality, Seat, Spot},
+    tile::{bars, rung_tile, screen_tile, tile},
 };
 use crate::{
     icons::Icon,
@@ -116,11 +119,11 @@ impl Workspace {
         self.open_channel(channel, window, cx);
     }
 
-    /// Fills the room with `user`, or shows everybody again.
-    pub(super) fn enlarge(&mut self, user: UserId, cx: &mut Context<Self>) {
+    /// Fills the room with `spot`, or shows everybody again.
+    pub(super) fn enlarge(&mut self, spot: Spot, cx: &mut Context<Self>) {
         if let Some(current) = &mut self.calls.current {
             let large = &mut current.screen.large;
-            *large = (*large != Some(user)).then_some(user);
+            *large = (*large != Some(spot)).then_some(spot);
             cx.notify();
         }
     }
@@ -150,6 +153,11 @@ impl Workspace {
         if current.state.stage != Stage::In {
             return;
         }
+        // A page that is not drawn any more needs no pictures.
+        self.follow_films(cx);
+        let Some(current) = &mut self.calls.current else {
+            return;
+        };
         let model = self.engine.model();
         let me = model.me();
         let others = model.in_voice(current.channel).into_iter();
@@ -201,6 +209,11 @@ impl Workspace {
             } else {
                 said.map_or((false, false), |said| (said.muted, said.sound_off))
             };
+            let shows = if user == me {
+                self.own_shows()
+            } else {
+                said.map_or_else(Shows::default, |said| said.shows)
+            };
             let muted_by = said.and_then(|said| said.muted_by);
             let deaf_by = said.and_then(|said| said.sound_off_by);
             let by = deaf_by.or(muted_by.filter(|_| !own.1));
@@ -214,6 +227,7 @@ impl Workspace {
                 by: by.map(|by| self.who_is(&model, by).name),
                 silenced: prefs.muted(user),
                 weak: call.state.weak.contains(&user),
+                shows,
                 state: state.filter(|_| user == me),
                 rung: None,
             }
@@ -229,6 +243,7 @@ impl Workspace {
             by: None,
             silenced: false,
             weak: false,
+            shows: Shows::default(),
             state: None,
             rung: Some(rung),
         });
@@ -601,6 +616,17 @@ fn connection(way: Connection, page: &PageColors) -> Stateful<Div> {
     tip(shown, text)
 }
 
+/// The shared screens; one's own is there before the server says so.
+fn screens(seats: &[Seat], shown: &BTreeSet<Film>, own: bool) -> Vec<Spot> {
+    let mine = seats.iter().filter(|seat| seat.me && own);
+    let theirs = shown.iter().filter(|film| film.show == Show::Screen);
+    mine.map(|seat| seat.user)
+        .chain(theirs.map(|film| film.who))
+        .filter(|user| seats.iter().any(|seat| seat.user == *user))
+        .map(Spot::Screen)
+        .collect()
+}
+
 /// The people, each in their place.
 fn room(
     this: &mut Workspace,
@@ -613,6 +639,8 @@ fn room(
     let call = this.calls.current.as_mut()?;
     let screen = &mut call.screen;
     let direct = screen.direct;
+    let films = &this.calls.films;
+    let screens = screens(&seats, &call.state.shown, this.calls.share.is_some());
     let size = Rc::clone(&screen.size);
     let (width, height) = size.get();
     let (wide, high) = (width - EDGE * 2., height - EDGE - DOCK);
@@ -621,7 +649,7 @@ fn room(
     screen.drawn = (width, height);
 
     let people: Vec<UserId> = seats.iter().map(|seat| seat.user).collect();
-    let count = people.len();
+    let count = people.len() + screens.len();
     let grid = Grid::new(count, wide, high);
     let scrolls = grid.height() > high + 0.5;
     #[expect(
@@ -630,24 +658,37 @@ fn room(
         reason = "a handful of rows"
     )]
     let rows = ((high + GAP) / (grid.tile.1 + GAP)).max(1.) as usize;
-    let seen = scrolls.then_some(rows * grid.columns);
+    let seen = scrolls.then_some((rows * grid.columns).saturating_sub(screens.len()));
     screen.arrange(&people, &call.state.speaking, seen, now);
+    if let Some(large @ Spot::Screen(_)) = screen.large
+        && !screens.contains(&large)
+    {
+        screen.large = None;
+    }
     let large = screen.large;
-    let places: Vec<(UserId, Place)> = if let Some(large) = large {
-        spotlight(&screen.order, large, (wide, high))
+    let people = screen.order.iter().copied().map(Spot::Person);
+    let spots: Vec<Spot> = screens.into_iter().chain(people).collect();
+    let places: Vec<(Spot, Place)> = if let Some(large) = large {
+        spotlight(&spots, large, (wide, high))
     } else {
-        let order = screen.order.iter().enumerate();
-        let place = |(at, user): (usize, &UserId)| {
+        let place = |(at, spot): (usize, &Spot)| {
             let (left, top) = grid.place(at, count, wide, high);
-            (*user, [left, top, grid.tile.0, grid.tile.1])
+            (*spot, [left, top, grid.tile.0, grid.tile.1])
         };
-        order.map(place).collect()
+        spots.iter().enumerate().map(place).collect()
     };
     // Nothing has been measured before the first picture.
+    let mut rooms = BTreeMap::new();
     if width > 0. {
-        let wanted = places.into_iter().filter_map(|(user, place)| {
+        rooms.extend(
+            places
+                .iter()
+                .map(|(spot, place)| (spot.film(), pixels((place[2], place[3]), window))),
+        );
+        let wanted = places.into_iter().filter_map(|(spot, place)| {
+            let (Spot::Screen(user) | Spot::Person(user)) = spot;
             let seat = seats.iter().find(|seat| seat.user == user)?;
-            Some((user, seat.clone(), place))
+            Some((spot, (spot, seat.clone()), place))
         });
         screen.tiles.go(wanted, now, still);
     }
@@ -660,12 +701,27 @@ fn room(
         high.max(0.)
     };
     let tiles: Vec<_> = (screen.tiles.shown(now).iter())
-        .map(|shown| match &shown.what.rung {
-            Some(rung) => rung_tile(shown, rung, direct, p, cx),
-            None => tile(shown, large, count == 1, p, cx),
+        .map(|shown| {
+            let (spot, seat) = &shown.what;
+            match (spot, &seat.rung) {
+                (Spot::Screen(_), _) => screen_tile(shown, films, large, p, cx),
+                (Spot::Person(_), Some(rung)) => rung_tile(shown, rung, direct, p, cx),
+                (Spot::Person(_), None) => tile(shown, films, large, count == 1, p, cx),
+            }
         })
         .collect();
+    this.films_drawn(rooms, window, cx);
 
+    Some(floor(tiles, below, size, cx))
+}
+
+/// Where the `tiles` lie, as high as they need it; says how large it is.
+fn floor(
+    tiles: Vec<Stateful<Div>>,
+    high: f32,
+    size: Rc<Cell<(f32, f32)>>,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let this = cx.weak_entity();
     let measure = canvas(
         move |bounds, window, _| {
@@ -691,29 +747,31 @@ fn room(
                 .mx(px(EDGE))
                 .mt(px(EDGE))
                 .mb(px(DOCK))
-                .h(px(below))
+                .h(px(high))
                 .children(tiles),
         );
-    Some(
-        div()
-            .relative()
-            .size_full()
-            .child(measure.absolute().size_full())
-            .child(list),
-    )
+    div()
+        .relative()
+        .size_full()
+        .child(measure.absolute().size_full())
+        .child(list)
 }
 
 /// `large` fills the room; the others stand in a row below as far as they fit.
-fn spotlight(order: &[UserId], large: UserId, (wide, high): (f32, f32)) -> Vec<(UserId, Place)> {
-    let others = order.iter().copied().filter(|user| *user != large);
-    let mut row: Vec<(UserId, f32)> = Vec::new();
+fn spotlight<K: Copy + PartialEq>(
+    order: &[K],
+    large: K,
+    (wide, high): (f32, f32),
+) -> Vec<(K, Place)> {
+    let others = order.iter().copied().filter(|other| *other != large);
+    let mut row: Vec<(K, f32)> = Vec::new();
     let mut end = 0.;
     if high > SMALL.1 * 2.5 {
-        for user in others {
+        for other in others {
             if end + SMALL.0 > wide {
                 break;
             }
-            row.push((user, end));
+            row.push((other, end));
             end += SMALL.0 + GAP;
         }
     }
@@ -723,7 +781,7 @@ fn spotlight(order: &[UserId], large: UserId, (wide, high): (f32, f32)) -> Vec<(
     let top = high - SMALL.1;
     let shift = (wide - (end - GAP)) / 2.;
     let row = row.into_iter();
-    let row = row.map(|(user, left)| (user, [shift + left, top, SMALL.0, SMALL.1]));
+    let row = row.map(|(other, left)| (other, [shift + left, top, SMALL.0, SMALL.1]));
     std::iter::once((large, [0., 0., wide, top - GAP]))
         .chain(row)
         .collect()
@@ -748,6 +806,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
     let deafen = round(&bar::sound(this, "call-dock-sound"), &page, press, cx);
     let mute = with_devices(mute, Line::Microphone, &page, cx);
     let deafen = with_devices(deafen, Line::Speaker, &page, cx);
+    let shows = shows(this, call.channel, &page, cx);
     let bar = div()
         .id("call-dock")
         .debug_selector(|| "call-dock".to_owned())
@@ -765,6 +824,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .gap(px(6.))
         .child(mute)
         .child(deafen)
+        .children(shows)
         .child(hang_up("call-dock-leave", p, leave, cx));
     let trouble = call.trouble().map(|text| {
         note(&page)
@@ -814,6 +874,35 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .children(asks)
             .child(bar),
     )
+}
+
+/// The buttons for the camera and the screen, for whoever may show them here.
+fn shows(
+    this: &Workspace,
+    channel: ChannelId,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Vec<Stateful<Div>> {
+    let shown = this.own_shows();
+    if !this.may_show(channel) && shown.is_empty() {
+        return Vec::new();
+    }
+    let on = |button: Stateful<Div>, show: Show| {
+        button.when(shown.has(show), |button| {
+            button.bg(page.sel).border_color(page.acc_fill)
+        })
+    };
+    let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.press_camera(window, cx);
+    };
+    let camera = bar::camera(shown.has(Show::Camera), "call-dock-camera");
+    let camera = round(&camera, page, press, cx);
+    let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.press_share(window, cx);
+    };
+    let share = bar::share(shown.has(Show::Screen), "call-dock-share");
+    let share = round(&share, page, press, cx);
+    vec![on(camera, Show::Camera), on(share, Show::Screen)]
 }
 
 /// `button` with the arrow to the devices of `line` beside it.

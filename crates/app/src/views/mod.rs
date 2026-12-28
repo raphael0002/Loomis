@@ -531,7 +531,10 @@ impl Workspace {
             loop {
                 let now = *here.borrow_and_update();
                 if this
-                    .update(cx, |this, _| this.engine.set_here(now))
+                    .update(cx, |this, cx| {
+                        this.engine.set_here(now);
+                        this.follow_place(now, cx);
+                    })
                     .is_err()
                     || here.changed().await.is_err()
                 {
@@ -1415,7 +1418,7 @@ impl Workspace {
     /// or view name, description edit, title edit, the X selection, panel, then the newest toast.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.close_confirm(window, cx) || self.let_go(cx) {
+        if self.close_confirm(window, cx) || self.close_choice(window, cx) || self.let_go(cx) {
             return;
         }
         if self.bar.menu_open() {
@@ -2020,6 +2023,7 @@ impl Render for Workspace {
                     .as_ref()
                     .map(|palette| palette_layer(palette.view())),
             )
+            .children(call::layer(self, window, cx))
             .children(confirm::layer(self, window, cx))
             .children(self.toast_layer(&p, cx))
             .children(theme::wave::front(window, cx))

@@ -1,0 +1,399 @@
+//! What is shown in a call: the screens and cameras of the others that are watched, and what this
+//! person shows.
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use domain::{Show, UserId};
+use livekit::{
+    options::{VideoCodec, VideoEncoding},
+    prelude::{
+        LocalParticipant, LocalTrack, LocalVideoTrack, RemoteTrackPublication, RemoteVideoTrack,
+        Room, TrackDimension, TrackKind, TrackPublishOptions, TrackSid, TrackSource,
+    },
+    webrtc::{
+        rtp_parameters::DegradationPreference,
+        video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
+        video_stream::native::NativeVideoStream,
+    },
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::AbortHandle,
+};
+
+use super::id;
+use crate::{
+    Camera, Film, NotShown, Setup, Share, Showing, Size, State,
+    film::{Feed, Frame, Pictures, camera, screen},
+};
+
+/// How something this person shows went on, told by what sends it.
+pub(super) type News = (Arc<Feed>, Showing);
+
+pub(super) struct Shows {
+    pictures: Pictures,
+    /// Takes the pictures of each film that is watched.
+    readers: HashMap<Film, Reader>,
+    screen: Option<Own<Share>>,
+    camera: Option<Own<Camera>>,
+    news: mpsc::UnboundedSender<News>,
+    /// How many were sent, to tell one from the next.
+    count: u32,
+}
+
+struct Reader {
+    track: TrackSid,
+    size: Size,
+    task: AbortHandle,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Something this person shows. Dropping it ends it at once.
+struct Own<W> {
+    wanted: W,
+    feed: Arc<Feed>,
+    /// Closed to take it out of the call.
+    _on: oneshot::Sender<()>,
+}
+
+impl<W> Drop for Own<W> {
+    fn drop(&mut self) {
+        self.feed.stop();
+    }
+}
+
+impl Shows {
+    pub(super) fn new(pictures: Pictures) -> (Self, mpsc::UnboundedReceiver<News>) {
+        let (news, told) = mpsc::unbounded_channel();
+        let shows = Self {
+            pictures,
+            readers: HashMap::new(),
+            screen: None,
+            camera: None,
+            news,
+            count: 0,
+        };
+        (shows, told)
+    }
+
+    /// Shows what the setup says and nothing else.
+    pub(super) fn follow(&mut self, room: &Room, setup: &Setup, state: &watch::Sender<State>) {
+        if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
+            // The one before has to be over first: two would not fit.
+            self.screen = None;
+            self.screen = setup.screen.map(|share| {
+                let (feed, ended) = Feed::new(None);
+                screen::start(share.source, share.style, &feed);
+                self.send(room, Show::Screen, share, (feed, ended))
+            });
+            tell(state, Show::Screen, now(setup.screen.is_some()));
+        }
+        if self.camera.as_ref().map(|own| &own.wanted) != setup.camera.as_ref() {
+            self.camera = None;
+            self.camera = setup.camera.clone().map(|wanted| {
+                let me = id(room.local_participant().identity().as_str());
+                let mirror = me.map(|who| Film {
+                    who,
+                    show: Show::Camera,
+                });
+                let (feed, ended) = Feed::new(mirror.map(|film| (film, self.pictures.clone())));
+                camera::start(wanted.device.clone(), &feed);
+                self.send(room, Show::Camera, wanted, (feed, ended))
+            });
+            tell(state, Show::Camera, now(setup.camera.is_some()));
+        }
+    }
+
+    /// Sends what `feed` gets into the call.
+    fn send<W>(
+        &mut self,
+        room: &Room,
+        show: Show,
+        wanted: W,
+        (feed, ended): (Arc<Feed>, watch::Receiver<Option<NotShown>>),
+    ) -> Own<W>
+    where
+        W: Sent,
+    {
+        self.count += 1;
+        let (on, over) = oneshot::channel();
+        let sending = Sending {
+            to: room.local_participant(),
+            name: format!("{show:?} {}", self.count),
+            text: wanted.is_text(),
+            options: wanted.options(),
+            feed: feed.clone(),
+            news: self.news.clone(),
+        };
+        tokio::spawn(sending.run(ended, over));
+        Own {
+            wanted,
+            feed,
+            _on: on,
+        }
+    }
+
+    /// Takes in what was told, unless it is about one that is over.
+    pub(super) fn hear(&self, (feed, how): News, state: &watch::Sender<State>) {
+        let is = |own: Option<&Arc<Feed>>| own.is_some_and(|own| Arc::ptr_eq(own, &feed));
+        if is(self.screen.as_ref().map(|own| &own.feed)) {
+            tell(state, Show::Screen, how);
+        } else if is(self.camera.as_ref().map(|own| &own.feed)) {
+            tell(state, Show::Camera, how);
+        }
+    }
+
+    /// Ends what this person shows, before the call is over: that takes a while.
+    pub(super) fn stop(&mut self) {
+        (self.screen, self.camera) = (None, None);
+    }
+
+    /// Asks for the films that are watched and for no others, and tells what there is.
+    pub(super) fn watch(&mut self, room: &Room, setup: &Setup, state: &watch::Sender<State>) {
+        let films = films(room);
+        for (film, publication) in &films {
+            let size = setup.watched.get(film).copied();
+            if publication.is_desired() != size.is_some() {
+                publication.set_subscribed(size.is_some());
+            }
+            if let (Some(size), Some(reader)) = (size, self.readers.get_mut(film))
+                && reader.size != size
+                && reader.track == publication.sid()
+            {
+                reader.size = size;
+                publication.update_video_dimensions(dimension(size));
+            }
+        }
+        (self.readers)
+            .retain(|film, _| films.contains_key(film) && setup.watched.contains_key(film));
+        let shown: BTreeSet<Film> = films.into_keys().collect();
+        state.send_if_modified(|state| {
+            let changed = state.shown != shown;
+            state.shown = shown;
+            changed
+        });
+    }
+
+    /// The pictures of a film begin to arrive.
+    pub(super) fn arrived(
+        &mut self,
+        who: UserId,
+        publication: &RemoteTrackPublication,
+        track: &RemoteVideoTrack,
+        setup: &Setup,
+    ) {
+        let Some(show) = show(publication.source()) else {
+            return;
+        };
+        let film = Film { who, show };
+        let Some(&size) = setup.watched.get(&film) else {
+            return publication.set_subscribed(false);
+        };
+        publication.update_video_dimensions(dimension(size));
+        let (pictures, track) = (self.pictures.clone(), track.rtc_track());
+        let reads = tokio::spawn(async move {
+            // It keeps one picture at most and drops the older one.
+            let mut frames = NativeVideoStream::new(track);
+            while let Some(frame) = futures_util::StreamExt::next(&mut frames).await {
+                pictures.put(film, Frame::new(frame.buffer, frame.rotation));
+            }
+        });
+        let reader = Reader {
+            track: publication.sid(),
+            size,
+            task: reads.abort_handle(),
+        };
+        self.readers.insert(film, reader);
+    }
+}
+
+/// The films there are, without those that rest.
+fn films(room: &Room) -> BTreeMap<Film, RemoteTrackPublication> {
+    let mut films = BTreeMap::new();
+    for somebody in room.remote_participants().values() {
+        let Some(who) = id(somebody.identity().as_str()) else {
+            continue;
+        };
+        for publication in somebody.track_publications().into_values() {
+            if publication.kind() != TrackKind::Video {
+                continue;
+            }
+            match show(publication.source()) {
+                Some(show) if !publication.is_muted() => {
+                    films.insert(Film { who, show }, publication);
+                }
+                // It is sent to nobody who does not know what it is.
+                _ if publication.is_desired() => publication.set_subscribed(false),
+                _ => {}
+            }
+        }
+    }
+    films
+}
+
+const fn show(source: TrackSource) -> Option<Show> {
+    match source {
+        TrackSource::Screenshare => Some(Show::Screen),
+        TrackSource::Camera => Some(Show::Camera),
+        _ => None,
+    }
+}
+
+/// The call server picks what it sends by this.
+const fn dimension(size: Size) -> TrackDimension {
+    match size {
+        Size::Small => TrackDimension(640, 360),
+        Size::Large => TrackDimension(1920, 1080),
+    }
+}
+
+const fn now(wanted: bool) -> Showing {
+    if wanted {
+        Showing::Starting
+    } else {
+        Showing::Off
+    }
+}
+
+fn tell(state: &watch::Sender<State>, show: Show, how: Showing) {
+    state.send_if_modified(|state| {
+        let place = match show {
+            Show::Screen => &mut state.screen,
+            Show::Camera => &mut state.camera,
+        };
+        let changed = *place != how;
+        *place = how;
+        changed
+    });
+}
+
+/// How something is sent.
+trait Sent {
+    /// Whether it is mostly text, which is packed in another way.
+    fn is_text(&self) -> bool;
+    fn options(&self) -> TrackPublishOptions;
+}
+
+impl Sent for Share {
+    fn is_text(&self) -> bool {
+        self.style == screen::Style::Text
+    }
+
+    fn options(&self) -> TrackPublishOptions {
+        let (bitrate, gives_way) = match self.style {
+            screen::Style::Text => (3_000_000, DegradationPreference::MaintainResolution),
+            screen::Style::Video => (2_500_000, DegradationPreference::Balanced),
+        };
+        TrackPublishOptions {
+            source: TrackSource::Screenshare,
+            degradation_preference: Some(gives_way),
+            ..options(bitrate, self.style.rate())
+        }
+    }
+}
+
+impl Sent for Camera {
+    fn is_text(&self) -> bool {
+        false
+    }
+
+    /// In several sizes, so that a grid of nine takes the small one.
+    fn options(&self) -> TrackPublishOptions {
+        TrackPublishOptions {
+            source: TrackSource::Camera,
+            ..options(1_700_000, 30)
+        }
+    }
+}
+
+fn options(max_bitrate: u64, rate: u32) -> TrackPublishOptions {
+    TrackPublishOptions {
+        video_codec: VideoCodec::VP8,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate,
+            max_framerate: f64::from(rate),
+        }),
+        simulcast: true,
+        ..TrackPublishOptions::default()
+    }
+}
+
+struct Sending {
+    to: LocalParticipant,
+    name: String,
+    text: bool,
+    options: TrackPublishOptions,
+    feed: Arc<Feed>,
+    news: mpsc::UnboundedSender<News>,
+}
+
+impl Sending {
+    fn tell(&self, how: Showing) {
+        // Without anyone who listens the call is over.
+        let _ = self.news.send((self.feed.clone(), how));
+    }
+
+    /// Sends from the first picture to the last one, or until `over` is closed.
+    async fn run(
+        self,
+        mut ended: watch::Receiver<Option<NotShown>>,
+        mut over: oneshot::Receiver<()>,
+    ) {
+        let mut size = self.feed.size.subscribe();
+        let first = async {
+            let known = size.wait_for(Option::is_some).await.ok()?;
+            *known
+        };
+        let (width, height) = tokio::select! {
+            biased;
+            _ = &mut over => return,
+            why = why(&mut ended) => return self.tell(Showing::Failed(why)),
+            Some(size) = first => size,
+        };
+        let source = NativeVideoSource::new(VideoResolution { width, height }, self.text);
+        self.feed.send_to(source.clone());
+        let source = RtcVideoSource::Native(source);
+        let track = LocalVideoTrack::create_video_track(&self.name, source);
+        // Not given up half way: the call server would keep something that nobody sends.
+        let sent = self
+            .to
+            .publish_track(LocalTrack::Video(track), self.options.clone());
+        if Box::pin(sent).await.is_err() {
+            self.feed.stop();
+            return self.tell(Showing::Failed(NotShown::Unsent));
+        }
+        if !self.feed.is_stopped() {
+            self.tell(Showing::On);
+        }
+        tokio::select! {
+            biased;
+            _ = &mut over => {}
+            why = why(&mut ended) => self.tell(Showing::Failed(why)),
+        }
+        // By its name: a connection that came back gave it a new number.
+        for (sid, sent) in self.to.track_publications() {
+            if sent.name() == self.name {
+                // Without a connection the call server took it out already.
+                let _ = self.to.unpublish_track(&sid).await;
+            }
+        }
+    }
+}
+
+/// Waits until there are no more pictures.
+async fn why(ended: &mut watch::Receiver<Option<NotShown>>) -> NotShown {
+    match ended.wait_for(Option::is_some).await {
+        Ok(why) => why.unwrap_or(NotShown::Gone),
+        Err(_) => NotShown::Gone,
+    }
+}
+
+#[cfg(test)]
+mod tests;

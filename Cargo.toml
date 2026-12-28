@@ -32,14 +32,20 @@ gpui-kit = "=0.13.0"
 # Only for its switch: the picture of the window that the theme change needs (theme/wave.rs).
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["test-support"] }
 hmac = "=0.13.0"
+# Unpacks what cameras send (voice) and hands pictures to the window (app).
+image = { version = "=0.25.10", default-features = false }
 insta = "=1.49.0"
 jiff = "=1.1.1"
 jni = "=0.22.4"
 keyring-core = "=1.1.0"
 livekit = { version = "=0.15.0", features = ["rustls-tls-native-roots"] }
+# The cameras. Its own unpacking would bring a second library written in C.
+nokhwa = { version = "=0.10.11", default-features = false }
 notify-rust = { version = "=4.19.0", default-features = false }
 proptest = "=1.12.0"
 protocol = { path = "crates/protocol" }
+# Names a window to the system, to keep it out of a shared screen (app, unseen.rs).
+raw-window-handle = "=0.6.2"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form"] }
 # LiveKit brings a second TLS library beside ours; this picks which one is used.
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }

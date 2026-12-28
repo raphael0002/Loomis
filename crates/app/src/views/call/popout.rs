@@ -18,6 +18,7 @@ use crate::{
     scale::px,
     theme::{self, Palette},
     ui::{self, tokens},
+    unseen,
 };
 
 const WIDTH: f32 = 320.;
@@ -51,12 +52,14 @@ impl PopOut {
             if this.shown.is_none() {
                 window.remove_window();
             }
+            unseen::hide(window, workspace.read(cx).screen_is_seen());
             cx.notify();
         });
         // Nothing of a call is left once Loomis itself is closed.
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        unseen::hide(window, workspace.read(cx).screen_is_seen());
         Self {
             workspace: workspace.downgrade(),
             shown: workspace.update(cx, |this, _| shown(this)),

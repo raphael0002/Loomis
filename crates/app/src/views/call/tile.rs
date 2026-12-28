@@ -1,8 +1,8 @@
 //! One person of a call: their face, their name, and what is always seen of how they are.
-use domain::UserId;
+use domain::{Show, UserId};
 use gpui_kit::{
-    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, Role, SharedString, Stateful,
-    div, prelude::*, transparent_black,
+    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
+    SharedString, Stateful, div, img, prelude::*, rgb, transparent_black, white,
 };
 
 use super::{
@@ -10,9 +10,12 @@ use super::{
         Workspace,
         people::kit::{self, Press},
     },
+    films::Films,
     glide::Shown,
-    seat::{Rung, Seat},
+    seat::{Rung, Seat, Spot},
 };
+use voice::Film;
+
 use crate::{
     icons::Icon,
     motion,
@@ -26,6 +29,15 @@ use crate::{
 
 /// Below this height a tile draws everything smaller.
 const LOW: f32 = 120.;
+/// Under what is written on a picture, which can be bright or dark.
+const SCRIM: Rgba = Rgba {
+    r: 0.,
+    g: 0.,
+    b: 0.,
+    a: 0.6,
+};
+/// Around a screen that has another shape than its tile, in the light theme too.
+const STAGE: u32 = 0x0012_1215;
 
 /// Three bars of which `on` count.
 pub(super) fn bars(on: usize, ink: gpui_kit::Rgba, off: gpui_kit::Rgba) -> Div {
@@ -40,22 +52,51 @@ pub(super) fn bars(on: usize, ink: gpui_kit::Rgba, off: gpui_kit::Rgba) -> Div {
     div().flex().items_end().gap(px(2.)).children(bars)
 }
 
-/// The tile of one person; `alone` when there is nobody to enlarge them among.
+/// Says that a screen is shown right now.
+pub(in crate::views) fn live() -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(5.))
+        .bg(tokens::DANGER_FILL)
+        .text_color(white())
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .child("LIVE")
+}
+
+/// The tile of one person, with what their camera sees; `alone` when there is nobody to enlarge
+/// them among.
 pub(super) fn tile(
-    shown: &Shown<Seat>,
-    large: Option<UserId>,
+    shown: &Shown<(Spot, Seat)>,
+    films: &Films,
+    large: Option<Spot>,
     alone: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let seat = &shown.what;
+    let (spot, seat) = (shown.what.0, &shown.what.1);
     let user = seat.user;
     let [left, top, width, height] = shown.place;
     let (fill, ink) = seat.who.colours(p);
+    let picture = films.shots.get(&spot.film());
     let small = height < LOW;
     let edge = if small { 8. } else { 12. };
-    let face = initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill);
+    let round = if small { 10. } else { 14. };
+    let face = match picture {
+        Some(of) => img(of.image.clone())
+            .absolute()
+            .inset_0()
+            .size_full()
+            // Inside the edge of the tile.
+            .rounded(px(round - 2.))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill)
+            .into_any_element(),
+    };
     let foot = div()
         .absolute()
         .left(px(edge))
@@ -65,17 +106,14 @@ pub(super) fn tile(
         .items_center()
         .gap(px(6.))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(if small { 12. } else { 13.5 }))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink)
-                .child(name(seat)),
+            div().flex_1().min_w_0().flex().child(
+                caption(name(seat), small)
+                    .text_color(ink)
+                    .when(picture.is_some(), on_picture),
+            ),
         )
         .children(signs(seat, small, &page));
-    let label = match (alone, large == Some(user)) {
+    let label = match (alone, large == Some(spot)) {
         (true, _) => seat.label(),
         (false, true) => format!("{}. Show everybody", seat.label()),
         (false, false) => format!("{}. Enlarge", seat.label()),
@@ -93,7 +131,7 @@ pub(super) fn tile(
         .top(px(top))
         .w(px(width))
         .h(px(height))
-        .rounded(px(if small { 10. } else { 14. }))
+        .rounded(px(round))
         .bg(fill)
         .border_2()
         .border_color(if seat.speaks > 0 {
@@ -112,7 +150,7 @@ pub(super) fn tile(
         .child(foot)
         .when(!alone && !shown.left, |tile| {
             tile.cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.enlarge(user, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
         })
         .on_mouse_down(
             MouseButton::Right,
@@ -127,17 +165,194 @@ pub(super) fn tile(
         }))
 }
 
+/// A short name on a tile.
+fn caption(name: String, small: bool) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(px(if small { 12. } else { 13.5 }))
+        .font_weight(FontWeight::MEDIUM)
+        .child(name)
+}
+
+fn on_picture(text: Div) -> Div {
+    text.px(px(7.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .bg(SCRIM)
+        .text_color(white())
+}
+
+/// The screen that someone shares.
+pub(super) fn screen_tile(
+    shown: &Shown<(Spot, Seat)>,
+    films: &Films,
+    large: Option<Spot>,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (spot, seat) = (shown.what.0, &shown.what.1);
+    let user = seat.user;
+    let [left, top, width, height] = shown.place;
+    let small = height < LOW;
+    let film = spot.film();
+    let hidden = films.hidden.contains(&film);
+    let title = if seat.me {
+        "Your screen".to_owned()
+    } else {
+        format!("{}\u{2019}s screen", seat.who.first())
+    };
+    let picture = films.shots.get(&film).filter(|_| !hidden && !seat.me);
+    let inside = match picture {
+        Some(of) => img(of.image.clone())
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        None => blank(seat, film, hidden, small, cx).into_any_element(),
+    };
+    let foot = div()
+        .absolute()
+        .left(px(8.))
+        .right(px(8.))
+        .bottom(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(live())
+        .child(on_picture(caption(title.clone(), small)));
+    let watched = picture.is_some() && !small && width >= 200. && !shown.left;
+    let tools = watched.then(|| over_screen(film, &title, cx));
+    let label = if large == Some(spot) {
+        format!("{title}, live. Show everybody")
+    } else {
+        format!("{title}, live. Enlarge")
+    };
+    let edge = tokens::page(p.mode).b2;
+    let id = SharedString::from(format!("call-shared-{user}"));
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .role(Role::ListItem)
+        .aria_label(label)
+        .tab_index(0)
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(if small { 10. } else { 14. }))
+        .bg(rgb(STAGE))
+        .text_color(white())
+        .border_2()
+        .border_color(edge)
+        .overflow_hidden()
+        .when(shown.seen < 1., |tile| tile.opacity(shown.seen))
+        .flex()
+        .items_center()
+        .justify_center()
+        .focus_visible(|tile| tile.border_color(FOCUS_RING))
+        .child(inside)
+        .child(foot)
+        .children(tools)
+        .when(!shown.left, |tile| {
+            tile.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
+        })
+}
+
+/// What stands in for a screen without a picture: the own one, which would show itself without
+/// end, one that was put away, and one that is on its way.
+fn blank(seat: &Seat, film: Film, hidden: bool, small: bool, cx: &mut Context<Workspace>) -> Div {
+    let line = |text: String| {
+        div()
+            .max_w_full()
+            .truncate()
+            .text_size(px(13.5))
+            .child(text)
+    };
+    let column = div()
+        .max_w_full()
+        .px(px(12.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(10.))
+        .child(ui::icon(Icon::ScreenShare, 24., white().into()));
+    if small {
+        return column.mb(px(14.));
+    }
+    if seat.me {
+        let stop = |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<Workspace>| {
+            this.stop_sharing(cx);
+        };
+        let stop = on_stage("call-tile-stop", "Stop sharing your screen", stop, cx);
+        return column
+            .child(line("Everyone in the call sees your screen".to_owned()))
+            .child(stop.bg(tokens::DANGER_FILL).child("Stop sharing"));
+    }
+    if hidden {
+        let watch = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
+            this.hide_film(film, cx);
+        };
+        let watch = on_stage("call-tile-watch", "Watch this screen", watch, cx);
+        return column.child(watch.child("Watch"));
+    }
+    column.child(line("The picture is on its way\u{2026}".to_owned()))
+}
+
+/// A button on a dark ground, whatever the theme.
+fn on_stage(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    press: impl Press,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    kit::pressable(id.into(), label.into(), press, cx)
+        .h(px(32.))
+        .px(px(12.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(transparent_black())
+        .bg(SCRIM)
+        .text_color(white())
+        .hover(|button| button.opacity(0.85))
+}
+
+/// The corner of a screen: a window of its own for it, and putting it away.
+fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
+    let open = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.open_theater(film, cx);
+    };
+    let label = format!("Open {title} in its own window");
+    let open = on_stage("call-tile-window", label, open, cx)
+        .child(ui::icon(Icon::Outward, 14., white().into()))
+        .child("Own window");
+    let hide = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.hide_film(film, cx);
+    };
+    let hide = on_stage("call-tile-hide", format!("Hide {title}"), hide, cx).child("Hide");
+    div()
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .flex()
+        .gap(px(6.))
+        .child(open)
+        .child(hide)
+}
+
 /// Someone who is rung into the call, or did not come: the place they would take, and what can be
 /// done about it. A small one has only the way to end it.
 pub(super) fn rung_tile(
-    shown: &Shown<Seat>,
+    shown: &Shown<(Spot, Seat)>,
     rung: &Rung,
     direct: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let seat = &shown.what;
+    let seat = &shown.what.1;
     let user = seat.user;
     let [left, top, width, height] = shown.place;
     let small = height < 220. || width < 240.;
@@ -353,6 +568,10 @@ fn signs(seat: &Seat, small: bool, page: &PageColors) -> Vec<Div> {
         }
     };
     let mut signs = Vec::new();
+    // Nobody forgets that others see them.
+    if seat.me && seat.shows.has(Show::Camera) {
+        signs.push(sign(Icon::Camera, page.bad_fg));
+    }
     if seat.weak {
         signs.push(round().child(bars(1, page.bad_fg, page.b4)));
     }

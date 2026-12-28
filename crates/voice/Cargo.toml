@@ -12,11 +12,20 @@ test-support = []
 
 [dependencies]
 domain.workspace = true
+futures-util.workspace = true
+image = { workspace = true, features = ["jpeg"] }
 livekit.workspace = true
+nokhwa.workspace = true
 protocol.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nokhwa = { workspace = true, features = ["input-msmf"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nokhwa = { workspace = true, features = ["input-avfoundation"] }
 
 [dev-dependencies]
 base64.workspace = true

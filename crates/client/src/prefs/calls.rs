@@ -28,6 +28,9 @@ pub struct CallPrefs {
     pub sounds: u8,
     /// Sounds turned off one by one, by their names.
     pub silent: BTreeSet<String>,
+    /// The camera taken last, by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
     people: BTreeMap<UserId, Person>,
 }
 
@@ -56,6 +59,7 @@ impl Default for CallPrefs {
             release_ms: 200,
             sounds: 60,
             silent: BTreeSet::new(),
+            camera: None,
             people: BTreeMap::new(),
         }
     }

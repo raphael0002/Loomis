@@ -20,6 +20,7 @@ mod spots;
 mod theme;
 mod tray;
 mod ui;
+mod unseen;
 mod updates;
 mod views;
 
