@@ -273,6 +273,8 @@ pub(crate) fn sync(window: &mut Window, cx: &mut App) {
     theme.selection = p.accent.opacity(0.28).into();
     theme.muted = p.raised.into();
     theme.muted_foreground = p.text_muted.into();
+    // Tables in Markdown.
+    theme.table_head_foreground = p.text_muted.into();
     theme.popover = p.popover.into();
     theme.popover_foreground = p.text.into();
     theme.primary = p.primary.into();
