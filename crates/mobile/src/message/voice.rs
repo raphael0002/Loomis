@@ -1,5 +1,5 @@
 //! The call of one channel, and what can be done with a person, there and elsewhere.
-use domain::{ChannelId, UserId};
+use domain::{ChannelId, Shows, UserId};
 use protocol::VoicePass;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,8 @@ pub struct VoiceData {
     pub seats: Vec<Seat>,
     /// This person may speak, not only listen.
     pub may_speak: bool,
+    /// This person may show a screen or a camera in it.
+    pub may_show: bool,
     /// Who can be rung into it, those of the channel first; nobody into a direct one.
     pub invite: Vec<Invitee>,
     /// Someone moved this person from here to another call: join that one.
@@ -58,6 +60,8 @@ pub struct Seat {
     pub muted_by: Option<String>,
     /// First name of who turned their sound off.
     pub sound_off_by: Option<String>,
+    /// The screen and the camera the others can watch.
+    pub shows: Shows,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

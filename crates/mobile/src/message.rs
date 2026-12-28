@@ -4,7 +4,7 @@
 use domain::{
     AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, Day, Health, IssueId,
     LabelId, MessageId, MilestoneId, NotificationId, Notify, PictureId, Presence, Priority,
-    ProjectId, Reach, Reaction, RingsFrom, Shout, Shown, StatusCategory, TimeEntryId, UserId,
+    ProjectId, Reach, Reaction, RingsFrom, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
     WorkflowStateId, WorkspaceId, usual_look,
 };
 use protocol::{CallAction, EmailChoices, Provider};
@@ -398,6 +398,13 @@ pub enum Call {
     /// one minute.
     JoinCall {
         channel: ChannelId,
+    },
+    /// Before this phone sends its screen or camera to the call it is in, and once it no longer does.
+    /// The error says why the server gives no place.
+    Show {
+        channel: ChannelId,
+        show: Show,
+        on: bool,
     },
     /// Which call this phone is in and how, whenever that changes; no channel once it left.
     InCall {

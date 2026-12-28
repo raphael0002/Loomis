@@ -16,12 +16,12 @@ use client::{
 };
 use domain::{
     AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, PictureId, QUICK_STATUS,
-    STATUS_TEXT_MAX, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
+    STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
     can_run_workspace, is_program, workspace_look,
 };
 use protocol::{
     AttachTo, CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op,
-    Provider, RejectCode, Tokens, WhyNotRung,
+    Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -166,6 +166,24 @@ const DONE: Done = Done {
 fn done(value: impl serde::Serialize) -> Answer {
     let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
     Ok(Done { value, undo: false })
+}
+
+/// Why the server gives no place for a screen or a camera.
+const fn not_shown(show: Show, error: &AuthError) -> &'static str {
+    match (error, show) {
+        (AuthError::Server(409), Show::Screen) => {
+            "Two people share their screen already. One of them has to stop first."
+        }
+        (AuthError::Server(409), Show::Camera) => {
+            "Nine cameras are on already. One of them has to go off first."
+        }
+        (AuthError::Server(403), Show::Screen) => {
+            "You can\u{2019}t share your screen in this call."
+        }
+        (AuthError::Server(403), Show::Camera) => "You can\u{2019}t turn on a camera in this call.",
+        (AuthError::Server(_), _) => "The call did not take it. Try again in a moment.",
+        _ => "You\u{2019}re offline. Try again when you are connected.",
+    }
 }
 
 enum Mail {
@@ -972,6 +990,7 @@ impl Desk {
             | Call::AnswerRing { .. }
             | Call::DeclineElsewhere { .. }) => self.ring(id, call).err().map(Err),
             Call::JoinCall { channel } => self.join_call(id, channel).err().map(Err),
+            Call::Show { channel, show, on } => self.show(id, channel, show, on).err().map(Err),
             Call::ModerateCall {
                 channel,
                 user,
@@ -1126,6 +1145,24 @@ impl Desk {
                 Err(AuthError::Server(_)) => Door::Off,
                 Err(_) => Door::Offline,
             })
+        });
+        Ok(())
+    }
+
+    fn show(&self, id: i64, channel: ChannelId, show: Show, on: bool) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| {
+            let ask = ShowInCall {
+                workspace,
+                channel,
+                show,
+                on,
+            };
+            auth.show_in_call(&token, ask).await
+        });
+        self.await_answer(id, asked, move |got| match got {
+            Ok(()) => Ok(DONE),
+            Err(error) => Err(not_shown(show, &error).into()),
         });
         Ok(())
     }

@@ -3,8 +3,9 @@ use std::cmp::Reverse;
 
 use domain::{
     ALONE_ASKS_MS, ALONE_MAX_MS, Actor, ChannelId, ChannelKind, MembershipStatus, REASON_MAX,
-    TIME_OUTS_MS, UserId, WAITS_ASKS_MS, WAITS_MAX_MS, WIPE_DAYS, call_places, can_add_to_channel,
-    can_name_manager, can_open_direct, can_post, direct_channel,
+    Shows, TIME_OUTS_MS, UserId, WAITS_ASKS_MS, WAITS_MAX_MS, WIPE_DAYS, call_places,
+    can_add_to_channel, can_name_manager, can_open_direct, can_post, can_share_screen,
+    direct_channel,
 };
 use protocol::ChannelRow;
 
@@ -36,6 +37,7 @@ impl View<'_> {
             places: call_places(row.call_places),
             seats: self.seats(channel),
             may_speak: !row.archived && can_post(&me, room),
+            may_show: !row.archived && can_share_screen(&me, room),
             invite: if direct || row.archived {
                 Vec::new()
             } else {
@@ -71,6 +73,7 @@ impl View<'_> {
                 sound_off_by: call
                     .and_then(|call| call.sound_off_by)
                     .map(|by| self.first(by)),
+                shows: call.map_or_else(Shows::default, |call| call.shows),
             })
         };
         users.into_iter().filter_map(seat).collect()
