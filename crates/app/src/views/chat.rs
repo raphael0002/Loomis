@@ -690,6 +690,8 @@ impl Workspace {
         chat.decisions = None;
         chat.open = Some(channel);
         chat.topic = None;
+        // The settings are those of the channel under them.
+        chat.dialog.take_if(|dialog| dialog.editing.is_some());
         chat.details_kept.start_over();
         chat.thread = None;
         chat.hovered = None;

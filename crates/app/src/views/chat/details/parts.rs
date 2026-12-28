@@ -44,6 +44,20 @@ const PEOPLE: usize = 60;
 const PEOPLE_HEIGHT: f32 = 268.;
 const FILES_HEIGHT: f32 = 214.;
 
+/// Where rows stand: the start of their names, and what is behind them.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub(super) prefix: &'static str,
+    pub(super) ground: Rgba,
+}
+
+fn beside(p: &Palette) -> Place {
+    Place {
+        prefix: "chat",
+        ground: tokens::page(p.mode).soft,
+    }
+}
+
 pub(super) fn all(
     this: &mut Workspace,
     channel: ChannelId,
@@ -82,7 +96,7 @@ fn column(rows: impl IntoIterator<Item = AnyElement>) -> AnyElement {
 }
 
 /// A line of text among the rows.
-fn line(text: impl Into<SharedString>, ink: Rgba) -> AnyElement {
+pub(super) fn line(text: impl Into<SharedString>, ink: Rgba) -> AnyElement {
     let text = text.into();
     div()
         .id(text.clone())
@@ -122,6 +136,16 @@ fn listed<T>(
     drawn
 }
 
+pub(super) const fn readers(kind: ChannelKind) -> &'static str {
+    match kind {
+        ChannelKind::Public => "Everyone but guests can read this channel.",
+        ChannelKind::Private => "Only its people can find and read this channel.",
+        ChannelKind::Client | ChannelKind::Direct => {
+            "A client reads this channel. Keep internal talk out of it."
+        }
+    }
+}
+
 /// What the channel is for, which those who may change it change in place, and who reads it.
 fn about(
     this: &mut Workspace,
@@ -130,13 +154,7 @@ fn about(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let reads = match details.kind {
-        ChannelKind::Public => "Everyone but guests can read this channel.",
-        ChannelKind::Private => "Only its people can find and read this channel.",
-        ChannelKind::Client | ChannelKind::Direct => {
-            "A client reads this channel. Keep internal talk out of it."
-        }
-    };
+    let reads = readers(details.kind);
     let list = |this: &mut Workspace, cx: &mut Context<Workspace>| {
         let page = tokens::page(p.mode);
         let client = details.kind == ChannelKind::Client;
@@ -265,8 +283,6 @@ fn contact(
     Some(part(this, fold, (None, None), p, cx, list))
 }
 
-/// What is heard of the channel, as a choice of three, how long it is muted for, and whether calls
-/// ring.
 fn heard(
     this: &mut Workspace,
     channel: ChannelId,
@@ -275,45 +291,59 @@ fn heard(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let list = |this: &mut Workspace, cx: &mut Context<Workspace>| {
-        let page = tokens::page(p.mode);
-        let choices = menus::NOTIFY.map(|(notify, name)| {
-            let id = SharedString::from(format!("chat-hear-{name}"));
-            let (on, focus) = (notify == now.notify, this.sidebar.keyed(&id, cx));
-            let mark = div()
-                .flex_none()
-                .size(px(16.))
-                .rounded_full()
-                .border(px(if on { 5. } else { 1.5 }))
-                .border_color(if on { page.acc_fill } else { page.b4 })
-                .bg(page.card);
-            pressable(id, Role::RadioButton, name, &focus, page.seg)
-                .aria_toggled(Toggled::from(on))
-                .h(px(30.))
-                .px(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .text_size(px(13.))
-                .text_color(if on { page.tx } else { page.tx2 })
-                .child(mark)
-                .child(name)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_channel_notify(channel, notify, cx);
-                }))
-        });
-        let choices = div()
-            .id("chat-hear")
-            .role(Role::RadioGroup)
-            .aria_label("Notify me about")
-            .flex()
-            .flex_col()
-            .children(choices);
-        let quiet = quiet_for(this, channel, now.muted, p, cx);
-        let rings = now.rings.map(|on| rings(channel, on, &page, cx));
-        column([choices.into_any_element(), quiet].into_iter().chain(rings))
+        heard_rows(this, channel, now, beside(p), p, cx)
     };
     let fold = (Panel::Chat, "Notifications");
     part(this, fold, (None, None), p, cx, list)
+}
+
+/// What is heard of the channel, as a choice of three, how long it is muted for, and whether calls
+/// ring.
+pub(super) fn heard_rows(
+    this: &mut Workspace,
+    channel: ChannelId,
+    now: &Heard,
+    place: Place,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let prefix = place.prefix;
+    let choices = menus::NOTIFY.map(|(notify, name)| {
+        let id = SharedString::from(format!("{prefix}-hear-{name}"));
+        let (on, focus) = (notify == now.notify, this.sidebar.keyed(&id, cx));
+        let mark = div()
+            .flex_none()
+            .size(px(16.))
+            .rounded_full()
+            .border(px(if on { 5. } else { 1.5 }))
+            .border_color(if on { page.acc_fill } else { page.b4 })
+            .bg(page.card);
+        pressable(id, Role::RadioButton, name, &focus, page.seg)
+            .aria_toggled(Toggled::from(on))
+            .h(px(30.))
+            .px(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .text_size(px(13.))
+            .text_color(if on { page.tx } else { page.tx2 })
+            .child(mark)
+            .child(name)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_channel_notify(channel, notify, cx);
+            }))
+    });
+    let choices = div()
+        .id(SharedString::from(format!("{prefix}-hear")))
+        .role(Role::RadioGroup)
+        .aria_label("Notify me about")
+        .flex()
+        .flex_col()
+        .children(choices);
+    let quiet = quiet_for(this, channel, now.muted, place, p, cx);
+    let rings = now.rings.map(|on| rings(channel, on, place, &page, cx));
+    column([choices.into_any_element(), quiet].into_iter().chain(rings))
 }
 
 /// Mute for a while; or until when it is muted, and the way out of that.
@@ -321,6 +351,7 @@ fn quiet_for(
     this: &mut Workspace,
     channel: ChannelId,
     muted: Option<i64>,
+    place: Place,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -333,7 +364,7 @@ fn quiet_for(
         ("Mute".to_owned(), choices.to_vec())
     };
     let chips = choices.into_iter().map(|(name, until)| {
-        let id = SharedString::from(format!("chat-quiet-{name}"));
+        let id = SharedString::from(format!("{}-quiet-{name}", place.prefix));
         let focus = this.sidebar.keyed(&id, cx);
         pressable(id, Role::Button, name, &focus, page.seg)
             .h(px(26.))
@@ -366,13 +397,15 @@ fn quiet_for(
 fn rings(
     channel: ChannelId,
     on: bool,
+    place: Place,
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let press = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
         this.edit(vec![Op::SetChannelRings { channel, on: !on }], cx);
     };
-    let switch = kit::switch("chat-rings", "Calls ring", on, page, press, cx);
+    let id = format!("{}-rings", place.prefix);
+    let switch = kit::switch(id, "Calls ring", on, page, press, cx);
     div()
         .min_h(px(32.))
         .px(px(8.))
@@ -627,7 +660,7 @@ fn people(
     });
     let list = |this: &mut Workspace, cx: &mut Context<Workspace>| {
         let row = |this: &mut Workspace, person: &Person, cx: &mut Context<Workspace>| {
-            member(this, channel, person, p, cx)
+            member(this, channel, person, beside(p), p, cx)
         };
         let rows = listed(this, (fold, PEOPLE), people, p, cx, row);
         let ground = tokens::page(p.mode).soft;
@@ -641,17 +674,19 @@ fn people(
 }
 
 /// A press writes to them; what else can be done about them is in the menu.
-fn member(
+pub(super) fn member(
     this: &mut Workspace,
     channel: ChannelId,
     person: &Person,
+    place: Place,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let page = tokens::page(p.mode);
     let user = person.user;
     let (name, about) = (person.who.name.clone(), person.line.clone());
-    let id = SharedString::from(format!("chat-person-{user}"));
+    let prefix = place.prefix;
+    let id = SharedString::from(format!("{prefix}-person-{user}"));
     let row = if person.writes {
         let focus = this.sidebar.keyed(&id, cx);
         let label = format!("Message {name}, {about}");
@@ -670,11 +705,11 @@ fn member(
         this.open_talker_menu(user, channel, window, cx);
     };
     let more = format!("What to do about {name}");
-    let face = person.who.face_on(28., page.soft, p);
+    let face = person.who.face_on(28., place.ground, p);
     faced(row, face, (name, about), &page)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .when(person.menu, |row| {
-            let id = SharedString::from(format!("chat-more-{user}"));
+            let id = SharedString::from(format!("{prefix}-more-{user}"));
             row.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
@@ -687,7 +722,6 @@ fn member(
         .into_any_element()
 }
 
-/// Who is kept out, and the way to let them back in.
 fn banned(
     this: &mut Workspace,
     channel: ChannelId,
@@ -699,24 +733,36 @@ fn banned(
         return None;
     }
     let list = |_: &mut Workspace, cx: &mut Context<Workspace>| {
-        let page = tokens::page(p.mode);
-        let rows = banned.iter().map(|ban| {
-            let user = ban.user;
-            let name = ban.who.name.clone();
-            let lift = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-                this.lift(Step::BanFromChannel(channel), user, cx);
-            };
-            let id = SharedString::from(format!("chat-lift-{user}"));
-            let lift = kit::button(id, format!("Lift the ban of {name}"), &page, lift, cx);
-            let row = div().id(SharedString::from(format!("chat-ban-{user}")));
-            let face = ban.who.face_on(28., page.soft, p);
-            faced(row, face, (name, ban.line.clone()), &page)
-                .child(lift.child("Lift"))
-                .into_any_element()
-        });
-        column(rows.collect::<Vec<_>>())
+        column(banned_rows(channel, banned, beside(p), p, cx))
     };
     let figure = Some(banned.len().to_string());
     let fold = (Panel::Chat, "Banned");
     Some(part(this, fold, (figure, None), p, cx, list))
+}
+
+/// Who is kept out, and the way to let them back in.
+pub(super) fn banned_rows(
+    channel: ChannelId,
+    banned: &[Banned],
+    place: Place,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let page = tokens::page(p.mode);
+    let prefix = place.prefix;
+    let rows = banned.iter().map(|ban| {
+        let user = ban.user;
+        let name = ban.who.name.clone();
+        let lift = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.lift(Step::BanFromChannel(channel), user, cx);
+        };
+        let id = SharedString::from(format!("{prefix}-lift-{user}"));
+        let lift = kit::button(id, format!("Lift the ban of {name}"), &page, lift, cx);
+        let row = div().id(SharedString::from(format!("{prefix}-ban-{user}")));
+        let face = ban.who.face_on(28., place.ground, p);
+        faced(row, face, (name, ban.line.clone()), &page)
+            .child(lift.child("Lift"))
+            .into_any_element()
+    });
+    rows.collect()
 }

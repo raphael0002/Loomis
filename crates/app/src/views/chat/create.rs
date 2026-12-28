@@ -20,7 +20,11 @@ use gpui_kit::{
 use protocol::{MemberRow, Op, RingState};
 use uuid::Uuid;
 
-use super::{Place, Workspace, avatar_slots, conversation, who};
+use super::{
+    Place, Workspace, avatar_slots, conversation,
+    details::settings::{self, Page},
+    who,
+};
 use crate::{
     components::{
         scroller::Scroller,
@@ -60,18 +64,21 @@ pub(in crate::views) enum Pick {
 /// Somebody new in a channel is rung once the server has them there, which may take this long.
 const ADDED: Duration = Duration::from_secs(10);
 
-/// New channel, or a channel's name and topic.
+/// New channel, or a channel's settings.
 pub(super) struct Dialog {
-    ends: kit::Ends,
+    pub(super) ends: kit::Ends,
     /// The channel being changed; a new one is made without it.
-    editing: Option<ChannelId>,
-    name: Entity<InputState>,
-    topic: Entity<InputState>,
+    pub(super) editing: Option<ChannelId>,
+    /// The open page of its settings, and what names the pages.
+    pub(super) page: Page,
+    pub(super) pages: [FocusHandle; 5],
+    pub(super) name: Entity<InputState>,
+    pub(super) topic: Entity<InputState>,
     /// Most people in its call; empty for as many as there can be.
-    places: Entity<InputState>,
-    filter: Entity<InputState>,
+    pub(super) places: Entity<InputState>,
+    pub(super) filter: Entity<InputState>,
     kind: ChannelKind,
-    writers: Writers,
+    pub(super) writers: Writers,
     /// People talk in it.
     voice: bool,
     /// Whoever is chosen is called into it at once.
@@ -80,7 +87,9 @@ pub(super) struct Dialog {
     /// Who is in a new channel from the start, or the chosen writers of one being changed.
     people: HashSet<UserId>,
     /// What was written when it was refused, and why.
-    wrong: Option<([SharedString; 3], String)>,
+    pub(super) wrong: Option<([SharedString; 3], String)>,
+    /// What had the keyboard. A menu opened from the settings keeps its own.
+    pub(super) back: Option<FocusHandle>,
     _events: [Subscription; 4],
 }
 
@@ -193,11 +202,16 @@ impl Workspace {
         if choices.is_empty() {
             return self.show_toast("Everyone who can be here already is.", cx);
         }
+        // The channel's settings stay open under the picker that was opened from them.
+        let settings = self.chat.as_mut().and_then(|chat| chat.dialog.take());
         self.show_picker(Aim::Chat(Pick::AddTo(channel)), window, cx, |window, cx| {
             Picker::new("Add people", choices, None, window, cx)
                 .faces(slots)
                 .multi(Vec::new())
         });
+        if let Some(chat) = &mut self.chat {
+            chat.dialog = settings;
+        }
     }
 
     /// Who is rung into the call of `channel`: those who read it, and those who can be added to
@@ -365,13 +379,16 @@ impl Workspace {
         self.show_channel_dialog(None, voice, window, cx);
     }
 
-    /// The name and topic of `channel`.
+    /// The settings of `channel`, which opens under them.
     pub(in crate::views) fn edit_channel(
         &mut self,
         channel: ChannelId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.chat.as_ref().and_then(|chat| chat.open) != Some(channel) {
+            self.open_voice_chat(channel, window, cx);
+        }
         self.show_channel_dialog(Some(channel), false, window, cx);
     }
 
@@ -382,21 +399,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (places_now, voice) = {
+        let (places_now, voice, (name_now, topic_now, kind, writers, people)) = {
             let model = self.engine.model();
             let row = editing.and_then(|id| model.channel(id));
             let most = row.and_then(|row| row.call_places);
-            (
-                most.map_or_else(String::new, |most| most.to_string()),
-                row.map_or(voice, |row| row.voice),
-            )
-        };
-        let (name_now, topic_now, kind, writers, people) = {
-            let model = self.engine.model();
-            let row = editing.and_then(|id| model.channel(id));
+            let most = most.map_or_else(String::new, |most| most.to_string());
+            let voice = row.map_or(voice, |row| row.voice);
             let chosen = editing.map_or_else(Vec::new, |id| model.chosen_writers(id));
             let people: HashSet<UserId> = chosen.into_iter().collect();
-            match row {
+            let now = match row {
                 None => (
                     String::new(),
                     String::new(),
@@ -411,7 +422,8 @@ impl Workspace {
                     row.writers,
                     people,
                 ),
-            }
+            };
+            (most, voice, now)
         };
         let mut field = |hint: &'static str, value: String| {
             cx.new(|cx| {
@@ -450,18 +462,24 @@ impl Workspace {
                 }
             }),
         ];
-        let ends = kit::Ends {
-            first: name.focus_handle(cx),
-            ..kit::Ends::new(cx)
-        };
+        let mut ends = kit::Ends::new(cx);
+        if editing.is_none() {
+            ends.first = name.focus_handle(cx);
+        }
+        let pages = [(); 5].map(|()| cx.focus_handle().tab_stop(true));
         let back = window.focused(cx);
-        name.update(cx, |name, cx| name.focus(window, cx));
+        if editing.is_none_or(|channel| self.manages(channel)) {
+            name.update(cx, |name, cx| name.focus(window, cx));
+        } else {
+            pages[0].focus(window, cx);
+        }
         if let Some(chat) = &mut self.chat {
             chat.menu.close();
-            chat.back = back;
             chat.dialog = Some(Dialog {
                 ends,
                 editing,
+                page: Page::Overview,
+                pages,
                 name,
                 topic,
                 places,
@@ -473,10 +491,20 @@ impl Workspace {
                 types: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
                 people,
                 wrong: None,
+                back,
                 _events: events,
             });
         }
         cx.notify();
+    }
+
+    fn manages(&self, channel: ChannelId) -> bool {
+        let model = self.engine.model();
+        let room = model.room(channel).zip(model.channel(channel));
+        room.zip(model.actor(None))
+            .is_some_and(|((room, row), actor)| {
+                domain::can_manage_channel(&actor, room, row.creator)
+            })
     }
 
     /// The channel's kind turns to `kind`, or back to public; who cannot be in it any more leaves
@@ -497,7 +525,7 @@ impl Workspace {
     }
 
     /// Everyone writes in the channel, or the chosen people alone.
-    fn turn_writers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn turn_writers(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
             dialog.writers = match dialog.writers {
                 Writers::Everyone => Writers::Chosen,
@@ -507,12 +535,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What is wrong with the dialog, at its name.
+    /// What is wrong with the name or the topic, at the name.
     fn refuse_channel(&mut self, wrong: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.refuse_on(Page::Overview, wrong, window, cx);
+    }
+
+    /// What is wrong with what is typed on `page`, where that is.
+    fn refuse_on(
+        &mut self,
+        page: Page,
+        wrong: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(dialog) = self.chat.as_mut().and_then(|chat| chat.dialog.as_mut()) {
+            dialog.page = page;
             dialog.wrong = Some((dialog.written(cx), wrong));
-            let name = dialog.name.clone();
-            name.update(cx, |name, cx| name.focus(window, cx));
+            let field = if page == Page::Voice {
+                &dialog.places
+            } else {
+                &dialog.name
+            };
+            let field = field.clone();
+            field.update(cx, |field, cx| field.focus(window, cx));
         }
         cx.notify();
     }
@@ -539,6 +584,35 @@ impl Workspace {
         }
     }
 
+    /// The name and topic as they are kept, or what is wrong with them. No other channel than
+    /// `editing` has the name.
+    fn checked_channel(
+        &self,
+        editing: Option<ChannelId>,
+        raw: &str,
+        topic: &str,
+    ) -> Result<(String, String), String> {
+        let name = domain::channel_name(raw).map_err(|error| match error {
+            DomainError::EmptyName => "Give the channel a name".to_owned(),
+            _ => format!(
+                "A name can have at most {} letters",
+                domain::CHANNEL_NAME_MAX
+            ),
+        })?;
+        let model = self.engine.model();
+        let mut others = (model.channels().into_iter()).filter(|row| Some(row.id) != editing);
+        if others.any(|row| row.name == name) {
+            return Err(format!("There is already a channel called {name}"));
+        }
+        let topic = domain::channel_topic(topic).map_err(|_| {
+            format!(
+                "A topic can have at most {} letters",
+                domain::CHANNEL_TOPIC_MAX
+            )
+        })?;
+        Ok((name, topic.to_owned()))
+    }
+
     fn save_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.chat.as_ref().and_then(|chat| chat.dialog.as_ref()) else {
             return;
@@ -553,35 +627,19 @@ impl Workspace {
         let raw = dialog.name.read(cx).value();
         let topic = dialog.topic.read(cx).value();
         let places = dialog.places.read(cx).value();
-        let checked = domain::channel_name(&raw)
-            .map_err(|error| match error {
-                DomainError::EmptyName => "Give the channel a name".to_owned(),
-                _ => format!(
-                    "A name can have at most {} letters",
-                    domain::CHANNEL_NAME_MAX
-                ),
-            })
-            .and_then(|name| {
-                let model = self.engine.model();
-                let taken = model
-                    .channels()
-                    .into_iter()
-                    .any(|row| row.name == name && Some(row.id) != editing);
-                if taken {
-                    return Err(format!("There is already a channel called {name}"));
-                }
-                let topic = domain::channel_topic(&topic).map_err(|_| {
-                    format!(
-                        "A topic can have at most {} letters",
-                        domain::CHANNEL_TOPIC_MAX
-                    )
-                })?;
-                let places = if voice { typed_places(&places)? } else { None };
-                Ok((name, topic.to_owned(), places))
-            });
-        let (name, topic, places) = match checked {
+        let checked = self.checked_channel(editing, &raw, &topic);
+        let (name, topic) = match checked {
             Ok(checked) => checked,
             Err(wrong) => return self.refuse_channel(wrong, window, cx),
+        };
+        let places = if voice {
+            typed_places(&places)
+        } else {
+            Ok(None)
+        };
+        let places = match places {
+            Ok(places) => places,
+            Err(wrong) => return self.refuse_on(Page::Voice, wrong, window, cx),
         };
         if let Some(id) = editing {
             let mut ops = vec![Op::UpdateChannel {
@@ -625,15 +683,19 @@ impl Workspace {
             return;
         }
         let id = ChannelId::from_uuid(Uuid::now_v7());
-        let op = Op::CreateChannel {
+        let mut ops = vec![Op::CreateChannel {
             id,
             kind,
             name,
             topic,
             members,
             voice,
-        };
-        if self.send(vec![op], cx) {
+        }];
+        ops.extend(places.map(|most| Op::SetCallPlaces {
+            channel: id,
+            most: Some(most),
+        }));
+        if self.send(ops, cx) {
             self.close_chat_popup(window, cx);
             self.open_channel(id, window, cx);
         }
@@ -716,14 +778,16 @@ pub(super) fn layer(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let dialog = this.chat.as_ref()?.dialog.as_ref()?;
+    if let Some(channel) = dialog.editing {
+        return settings::layer(this, channel, window, cx);
+    }
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
     let calls = dialog.calls;
-    let new = dialog.editing.is_none() && !calls;
-    let (title, verb) = match (calls, new) {
-        (true, _) => ("Call people", "Call"),
-        (false, true) => ("New channel", "Create channel"),
-        (false, false) => ("Channel details", "Save"),
+    let (title, verb) = if calls {
+        ("Call people", "Call")
+    } else {
+        ("New channel", "Create channel")
     };
     let foot = foot(dialog, verb, &page, cx);
     let head = div()
@@ -744,7 +808,7 @@ pub(super) fn layer(
         .flex()
         .flex_col()
         .gap(px(16.))
-        .when(new && this.engine.model().voice_offered(), |body| {
+        .when(!calls && this.engine.model().voice_offered(), |body| {
             body.child(types(dialog, &p, cx))
         })
         .when(calls, |body| {
@@ -786,15 +850,9 @@ pub(super) fn layer(
             );
             body.child(labelled("Most people in the call", places))
         })
-        .when(new, |body| {
+        .when(!calls, |body| {
             body.children(kinds(dialog.kind, &page, cx))
                 .child(people(this, dialog, &p, window, cx))
-        })
-        .when(!new && !calls, |body| {
-            body.child(writers(dialog.writers, &page, cx))
-                .when(dialog.writers == Writers::Chosen, |body| {
-                    body.child(people(this, dialog, &p, window, cx))
-                })
         });
     let body = div()
         .min_h_0()
@@ -807,13 +865,13 @@ pub(super) fn layer(
         id: "channel-dialog",
         label: title.into(),
         width: 440.,
-        top: if new { 0.12 } else { 0.22 },
+        top: if calls { 0.22 } else { 0.12 },
         stays: true,
     };
     Some(shown.show(&dialog.ends, body, &page, window, cx))
 }
 
-fn foot(
+pub(super) fn foot(
     dialog: &Dialog,
     verb: &'static str,
     page: &PageColors,
@@ -858,19 +916,6 @@ fn kinds(now: ChannelKind, page: &PageColors, cx: &mut Context<Workspace>) -> [D
     ]
 }
 
-/// Whether everyone in a channel writes in it, or some alone.
-fn writers(now: Writers, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
-    let texts = (
-        "Only chosen people can write",
-        "Everyone else here reads. Whoever made the channel, owners and admins always write.",
-    );
-    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-        this.turn_writers(cx);
-    };
-    let on = now == Writers::Chosen;
-    setting(("channel-writers", on), texts, page, press, cx)
-}
-
 /// Text or Voice, and what that means.
 fn types(dialog: &Dialog, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
     let line = if dialog.voice {
@@ -900,7 +945,7 @@ fn types(dialog: &Dialog, p: &theme::Palette, cx: &mut Context<Workspace>) -> Di
     .child(div().text_size(px(12.5)).text_color(page.mu).child(line))
 }
 
-fn labelled(name: &'static str, field: impl IntoElement) -> Div {
+pub(super) fn labelled(name: &'static str, field: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -914,7 +959,7 @@ fn labelled(name: &'static str, field: impl IntoElement) -> Div {
         .child(field)
 }
 
-fn field(
+pub(super) fn field(
     state: &Entity<InputState>,
     label: &'static str,
     wrong: bool,
@@ -956,7 +1001,7 @@ fn turn(
 }
 
 /// A switch with its name and what it does.
-fn setting(
+pub(super) fn setting(
     (id, on): (&'static str, bool),
     (name, line): (&'static str, &'static str),
     page: &PageColors,
@@ -992,8 +1037,8 @@ fn setting(
         ))
 }
 
-/// Who is in the channel from the start.
-fn people(
+/// Who is in a new channel from the start, or who writes in one being changed.
+pub(super) fn people(
     this: &Workspace,
     dialog: &Dialog,
     p: &theme::Palette,
