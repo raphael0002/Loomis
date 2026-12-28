@@ -120,7 +120,7 @@ fn devices(
     let loud = loud.children(levels.map(|it| it.calls.draw("call-loudness", name, "%", page, cx)));
     let (name, line) = (
         "Turn my camera on without asking",
-        "Others see you as soon as you press the camera button. You don\u{2019}t see the picture first.",
+        "Otherwise you see yourself first",
     );
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
         this.change_calls(|calls| calls.camera_at_once = !calls.camera_at_once, cx);
