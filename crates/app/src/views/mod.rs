@@ -441,6 +441,11 @@ impl Workspace {
         // Messages count as read only in front.
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        // A call goes on in its small window while this one is minimised.
+        cx.observe_window_visibility(window, |this, seen, window, cx| {
+            this.minimised(!seen.is_visible(), window, cx);
+        })
+        .detach();
         if let Some(here) = crate::idle::watch() {
             Self::follow_here(here, cx);
         }
