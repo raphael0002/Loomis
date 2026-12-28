@@ -1,6 +1,6 @@
 //! The refresh token lives in the OS credential store (Credential Manager, Keychain), never in a
 //! file. The access token stays in memory only.
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use keyring_core::{CredentialStore, Entry, Error};
 
@@ -41,3 +41,21 @@ impl TokenStore {
         }
     }
 }
+
+/// Deletes every sign-in Loomis keeps on this computer, of every profile and server.
+pub fn forget_sign_ins(store: &Arc<CredentialStore>) -> Result<(), StoreError> {
+    forget(store, SERVICE)
+}
+
+fn forget(store: &Arc<CredentialStore>, service: &str) -> Result<(), StoreError> {
+    for entry in Entry::search_in_store(store, &HashMap::new())? {
+        let ours = entry.get_specifiers();
+        if ours.is_some_and(|(of, _)| of == service) {
+            entry.delete_credential()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

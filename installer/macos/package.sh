@@ -13,6 +13,7 @@ out=$here/../../target/installer
 image=$out/image
 app=$image/Loomis.app
 icons=$out/Loomis.iconset
+tools=$out/dmgbuild
 
 rm -rf "$image" "$icons"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
@@ -51,5 +52,9 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-ln -s /Applications "$image/Applications"
-hdiutil create -volname Loomis -srcfolder "$image" -format ULMO -ov "$out/Loomis-$version.dmg"
+python3 -m venv --clear "$tools"
+"$tools/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: \
+  --require-hashes --requirement "$here/requirements.txt"
+rm -f "$out/Loomis-$version.dmg"
+"$tools/bin/dmgbuild" --settings "$here/disk.py" -D "here=$here" -D "app=$app" \
+  Loomis "$out/Loomis-$version.dmg"

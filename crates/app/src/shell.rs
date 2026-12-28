@@ -293,7 +293,9 @@ impl Shell {
         });
         let profile = self.profile.clone();
         workspace.update(cx, |workspace, cx| {
+            let server = profile.server.clone();
             workspace.attach_github(profile, window, cx);
+            workspace.follow_updates(server, window, cx);
         });
         let events = cx.subscribe_in(
             &workspace,
@@ -708,7 +710,7 @@ fn device_name() -> String {
 }
 
 /// Opens `url` in the default browser.
-fn open_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     if !browsable(url) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

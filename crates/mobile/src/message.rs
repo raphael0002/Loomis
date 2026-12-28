@@ -429,6 +429,11 @@ pub enum Event {
     Notice {
         text: String,
     },
+    /// A newer Loomis is out, on the page `page`.
+    Update {
+        version: String,
+        page: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -144,6 +144,7 @@ pub async fn serve(
     let looking = voice::work(state.pool.clone(), Arc::clone(&state.hub));
     let app = Router::new()
         .route("/healthz", get(healthz))
+        .route("/version", get(version))
         .route("/metrics", get(metrics))
         .merge(auth)
         .merge(sockets)
@@ -307,6 +308,11 @@ async fn housekeeping(pool: PgPool, limiters: [Arc<Limiter>; 6]) -> std::convert
             }
         }
     }
+}
+
+/// What this server is, for apps that ask before they update (ADR 0014).
+async fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 async fn healthz(State(state): State<AppState>) -> (StatusCode, &'static str) {

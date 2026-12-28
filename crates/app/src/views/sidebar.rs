@@ -621,6 +621,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex_none()
         .flex()
         .flex_col()
+        .children(super::updates::card(this, &p, cx))
         .children(super::call::bar(this, &p, cx))
         .child(
             div()
