@@ -79,13 +79,21 @@ WizardSmallImageFile=
 SetupWindowTitle=%1
 UninstallAppFullTitle=%1
 
+; What an installer that was ended halfway left: nothing else ever removes it.
+[InstallDelete]
+Type: files; Name: "{app}\is-*.tmp"
+
+[UninstallDelete]
+Type: files; Name: "{app}\is-*.tmp"
+
 [Files]
-Source: "{#Exe}"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
 Source: "..\crates\app\assets\app.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}"; DestDir: "{app}"; DestName: "Third-party notices.md"; Flags: ignoreversion
 ; The uninstaller has no pictures of its own.
 Source: "art\start-light-200.png"; DestDir: "{app}\art"; DestName: "light.png"; Flags: ignoreversion
 Source: "art\start-dark-200.png"; DestDir: "{app}\art"; DestName: "dark.png"; Flags: ignoreversion
+; The last: when another file cannot be replaced, the old Loomis is still whole.
+Source: "{#Exe}"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"
