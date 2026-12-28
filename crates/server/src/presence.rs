@@ -306,12 +306,13 @@ impl Board {
         state.hidden = hidden;
     }
 
-    /// The status of everyone who is not just offline, as others see it, and whether whoever is
-    /// missing is offline: after a start they may only not be back yet.
-    pub(crate) fn statuses(&self, now_ms: i64) -> (HashMap<UserId, Shown>, bool) {
+    /// The status of everyone who is not just offline, as everyone was told it last, which is what
+    /// the next news changes, and whether whoever is missing is offline: after a start they may
+    /// only not be back yet.
+    pub(crate) fn statuses(&self) -> (HashMap<UserId, Shown>, bool) {
         let state = self.state();
         let settled = state.settles_ms.is_none();
-        let mut everyone = state.everyone(now_ms);
+        let mut everyone = state.told.clone();
         if !settled {
             everyone.retain(|_, shown| shown.presence != Presence::Offline);
         }

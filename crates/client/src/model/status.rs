@@ -36,19 +36,14 @@ impl Model {
     fn known<T>(&self, user: UserId, of: impl Fn(&Shown) -> T) -> T {
         let statuses = &self.statuses;
         if user == self.me && statuses.lost_ms.is_none() {
-            // At once, before the server says the same.
-            if let Some(asked) = &statuses.asked {
-                let here = Whereabouts {
-                    at: Online::Active,
-                    in_call: self.chat.is_in_voice(user),
-                    last_seen_ms: None,
-                };
-                return of(&asked.shown(here, crate::now_ms()));
-            }
-            let hidden = statuses.mine.hidden(crate::now_ms());
-            if !hidden && !statuses.told.contains_key(&user) {
-                return of(&Presence::Online.into());
-            }
+            // At once, before the server says the same to everyone.
+            let chosen = statuses.asked.as_ref().unwrap_or(&statuses.mine);
+            let here = Whereabouts {
+                at: Online::Active,
+                in_call: self.chat.is_in_voice(user),
+                last_seen_ms: None,
+            };
+            return of(&chosen.shown(here, crate::now_ms()));
         }
         match statuses.told.get(&user) {
             Some(shown) => of(shown),

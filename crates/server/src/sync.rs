@@ -956,7 +956,7 @@ impl Connection {
         socket: &mut WebSocket,
         channel: &Channel,
     ) -> Result<(), SyncError> {
-        let (mut now, settled) = channel.presence.statuses(mail::now_ms());
+        let (mut now, settled) = channel.presence.statuses();
         if settled {
             for user in self.statuses.keys() {
                 now.entry(*user).or_default();
