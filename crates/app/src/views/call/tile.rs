@@ -87,18 +87,19 @@ pub(super) fn tile(
     let picture = films.shots.get(&spot.film());
     let small = height < LOW;
     let round = if small { 10. } else { 14. };
-    let face = match picture {
-        Some(of) => img(of.image.clone())
+    // The face stays until the picture is there, which fades in over it.
+    let face = initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill);
+    let filmed = picture.map(|of| {
+        let picture = img(of.image.clone())
             .absolute()
             .inset_0()
             .size_full()
             // Inside the edge of the tile.
             .rounded(px(round - 2.))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill)
-            .into_any_element(),
-    };
+            .object_fit(ObjectFit::Cover);
+        motion::enter("call-camera-picture", picture, Styled::opacity)
+    });
+    let starts = seat.me && seat.shows.has(Show::Camera) && picture.is_none() && !small;
     let foot = foot(seat, name(seat), small, ink, picture.is_some(), &page);
     let label = match (alone, large == Some(spot)) {
         (true, _) => seat.label(),
@@ -135,7 +136,9 @@ pub(super) fn tile(
         .focus_visible(|tile| tile.border_color(FOCUS_RING))
         .child(spots::name(place))
         .child(face)
+        .children(filmed)
         .child(foot)
+        .children(starts.then(|| starting(&page)))
         .when(!alone && !shown.left, |tile| {
             tile.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
@@ -151,6 +154,29 @@ pub(super) fn tile(
                 this.open_seat_menu(user, window, cx);
             }
         }))
+}
+
+/// The camera is on, and its first picture on the way.
+fn starting(page: &PageColors) -> Stateful<Div> {
+    let text = "Your camera is starting\u{2026}";
+    div()
+        .id("call-camera-starts")
+        .role(Role::Status)
+        .aria_label(text)
+        .absolute()
+        .top(px(12.))
+        .left(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(page.card)
+        .text_size(px(12.5))
+        .text_color(page.tx2)
+        .child(motion::pulse(7., page.acc_fill, page.b2))
+        .child(text)
 }
 
 /// A short name on a tile.

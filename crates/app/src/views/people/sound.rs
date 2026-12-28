@@ -119,6 +119,16 @@ fn devices(
     let levels = this.people.as_ref().map(|people| &people.levels);
     let loud = loud.children(levels.map(|it| it.calls.draw("call-loudness", name, "%", page, cx)));
     let (name, line) = (
+        "Turn my camera on without asking",
+        "Others see you as soon as you press the camera button. You don\u{2019}t see the picture first.",
+    );
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
+        this.change_calls(|calls| calls.camera_at_once = !calls.camera_at_once, cx);
+    };
+    let on = this.prefs.calls().camera_at_once;
+    let camera = kit::setting(name, line, false, page);
+    let camera = camera.child(kit::switch("camera-at-once", name, on, page, press, cx));
+    let (name, line) = (
         "Small window while Loomis is minimised",
         "Shows who speaks in your call, with mute and leave, over other programs",
     );
@@ -133,6 +143,7 @@ fn devices(
         .child(test(this, page, cx))
         .child(speaker)
         .child(loud)
+        .child(camera)
         .child(rings(this, page, window, cx))
         .child(small);
     kit::part("Calls", card)

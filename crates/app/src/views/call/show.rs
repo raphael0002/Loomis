@@ -93,10 +93,11 @@ impl Workspace {
     }
 
     /// What this person shows, as this computer knows it: before the server says it.
-    pub(super) const fn own_shows(&self) -> Shows {
+    pub(super) fn own_shows(&self) -> Shows {
         Shows {
             screen: self.calls.share.is_some(),
-            camera: self.calls.camera.is_some(),
+            camera: self.calls.camera.is_some()
+                || self.calls.shown.asks.contains_key(&Show::Camera),
         }
     }
 
@@ -127,11 +128,24 @@ impl Workspace {
         }
     }
 
-    /// The button for the camera: turns it off, or shows this person first what it sees.
+    /// The button for the camera: turns it off, or on. Unless they said not to, this person first
+    /// sees what it shows.
     pub(super) fn press_camera(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.calls.camera.is_some() {
+        if self.is_wanted(Show::Camera) {
             self.stop_camera(cx);
         } else if self.may_press(Show::Camera, cx) {
+            if self.prefs.calls().camera_at_once {
+                self.start_camera(cx);
+            } else {
+                self.try_camera(window, cx);
+            }
+        }
+    }
+
+    /// Which camera: with a look at what it shows, for which one that is on goes off.
+    pub(super) fn choose_camera(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_press(Show::Camera, cx) {
+            self.stop_camera(cx);
             self.try_camera(window, cx);
         }
     }
@@ -247,10 +261,17 @@ impl Workspace {
     }
 
     pub(super) fn stop_camera(&mut self, cx: &mut Context<Self>) {
-        self.calls.shown.asks.remove(&Show::Camera);
-        if self.calls.camera.take().is_some() {
+        self.calls.warm = None;
+        let asked = self.calls.shown.asks.remove(&Show::Camera).is_some();
+        let on = self.calls.camera.take().is_some();
+        if on {
             self.pass_setup(cx);
+        }
+        if on || asked {
             self.follow_films(cx);
+            cx.notify();
+        }
+        if on {
             self.give_back(Show::Camera);
         }
     }

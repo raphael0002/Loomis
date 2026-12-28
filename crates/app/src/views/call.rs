@@ -287,6 +287,8 @@ pub(super) struct Calls {
     /// What this person shows, once the server gave a place for it.
     share: Option<Share>,
     camera: Option<Camera>,
+    /// The camera, running already on its way into the call.
+    warm: Option<(Preview, Task<()>)>,
     /// How a screen was shared last.
     style: Style,
     shown: Shown,
@@ -317,6 +319,7 @@ impl Calls {
             passed: BTreeMap::new(),
             share: None,
             camera: None,
+            warm: None,
             style: Style::default(),
             shown: Shown::default(),
             choosing: None,

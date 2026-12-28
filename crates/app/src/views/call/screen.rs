@@ -888,7 +888,7 @@ fn shows(
     channel: ChannelId,
     page: &PageColors,
     cx: &mut Context<Workspace>,
-) -> Vec<Stateful<Div>> {
+) -> Vec<Div> {
     let shown = this.own_shows();
     if !this.may_show(channel) && shown.is_empty() {
         return Vec::new();
@@ -908,7 +908,24 @@ fn shows(
     };
     let share = bar::share(shown.has(Show::Screen), "call-dock-share");
     let share = round(&share, page, press, cx);
-    vec![on(camera, Show::Camera), on(share, Show::Screen)]
+    let camera = on(camera, Show::Camera);
+    // The question where the camera is chosen is not asked any more.
+    let camera = if this.prefs.calls().camera_at_once {
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.choose_camera(window, cx);
+        };
+        with_arrow(
+            camera,
+            "call-dock-cameras",
+            "Choose the camera",
+            press,
+            page,
+            cx,
+        )
+    } else {
+        div().child(camera)
+    };
+    vec![camera, div().child(on(share, Show::Screen))]
 }
 
 /// `button` with the arrow to the devices of `line` beside it.
@@ -918,11 +935,26 @@ fn with_devices(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let id = line.button();
     let label = match line {
         Line::Microphone => "Choose the microphone",
         Line::Speaker => "Choose the loudspeaker, and how loud",
     };
+    let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.open_device_menu(line, window, cx);
+    };
+    with_arrow(button, line.button(), label, press, page, cx)
+}
+
+/// `button` with an arrow beside it to what it can be set to. Both together are named `id` for
+/// the menu that opens over them.
+fn with_arrow(
+    button: Stateful<Div>,
+    id: &'static str,
+    label: &'static str,
+    press: impl Press,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let hov = page.hov;
     let arrow = div()
         .id(id)
@@ -943,7 +975,7 @@ fn with_devices(
         .hover(move |arrow| arrow.bg(hov))
         .active(|arrow| arrow.opacity(tokens::PRESSED))
         .focus_visible(|arrow| arrow.border_color(FOCUS_RING))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_device_menu(line, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         // The menu opens over it.
         .child(ui::icon(Icon::ChevronUp, 12., page.mu));
     div()

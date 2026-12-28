@@ -70,7 +70,7 @@ fn covering((wide, high): (u32, u32)) -> (u32, u32) {
 }
 
 /// A frame as it is shown; without a room as large as it came.
-fn shot(film: Film, frame: &voice::Frame, room: Option<(u32, u32)>) -> Option<Shot> {
+pub(super) fn shot(film: Film, frame: &voice::Frame, room: Option<(u32, u32)>) -> Option<Shot> {
     match (film.show, room) {
         (Show::Camera, Some(room)) => Shot::middle(frame.picture(Some(covering(room))), room),
         (_, room) => Shot::new(frame.picture(room)),
@@ -90,6 +90,11 @@ pub(super) struct Films {
 }
 
 impl Films {
+    /// The room `film` has on the page, in pixels.
+    pub(super) fn room(&self, film: Film) -> Option<(u32, u32)> {
+        self.rooms.get(&film).copied()
+    }
+
     /// What is in sight, and how large.
     fn seen(&self, now: Instant) -> impl Iterator<Item = (Film, Size)> {
         let fresh = |at: &Instant| now.saturating_duration_since(*at) < SEEN;
@@ -203,7 +208,7 @@ impl Workspace {
         }));
     }
 
-    fn films_came(&mut self, made: Vec<(Film, Shot)>, cx: &mut Context<Self>) {
+    pub(super) fn films_came(&mut self, made: Vec<(Film, Shot)>, cx: &mut Context<Self>) {
         let mut seen = false;
         for (film, shot) in made {
             if let Some(theater) = &self.calls.theater

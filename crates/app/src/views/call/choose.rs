@@ -4,13 +4,13 @@ use std::sync::Arc;
 use domain::Show;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, ObjectFit, Role, SharedString,
-    Stateful, Subscription, Task, Window, div, img, prelude::*, transparent_black,
+    Stateful, Subscription, Task, Toggled, Window, div, img, prelude::*, transparent_black,
 };
 use voice::{Camera, Device, Film, Kind, NotShown, Offer, Pictures, Preview, Share, Source, Style};
 
 use super::{
-    super::{Workspace, people::kit},
-    films::Shot,
+    super::{Workspace, list, people::kit},
+    films::{self, Shot},
     show,
 };
 use crate::{
@@ -60,6 +60,8 @@ struct Trying {
     failed: Option<NotShown>,
     /// It is on its way into the call.
     goes: bool,
+    /// Whether from now on it goes on without this question.
+    always: bool,
     _finds: Task<()>,
     /// Takes in what the preview sees.
     follow: Task<()>,
@@ -233,7 +235,7 @@ impl Workspace {
                 }
             });
         });
-        let (preview, follow) = self.film_preview(device.clone(), cx);
+        let (preview, follow) = self.film_preview(NOBODY, device.clone(), cx);
         let trying = Trying {
             preview,
             shot: None,
@@ -241,15 +243,32 @@ impl Workspace {
             device,
             failed: None,
             goes: false,
+            always: false,
             _finds: finds,
             follow,
         };
         self.choose(What::Camera(trying), window, cx);
     }
 
-    fn film_preview(&self, device: Option<String>, cx: &Context<Self>) -> (Preview, Task<()>) {
+    /// Turns the camera on without a question. It runs while the server is still asked for the
+    /// place, so that this person sees themselves at once.
+    pub(super) fn start_camera(&mut self, cx: &mut Context<Self>) {
+        let device = self.prefs.calls().camera.clone();
+        let me = self.engine.model().me();
+        self.calls.warm = Some(self.film_preview(me, device.clone(), cx));
+        self.turn_camera_on(Camera { device }, cx);
+        cx.notify();
+    }
+
+    /// Runs a camera that only this person sees: in the dialog, or on the tile of `who`.
+    fn film_preview(
+        &self,
+        who: domain::UserId,
+        device: Option<String>,
+        cx: &Context<Self>,
+    ) -> (Preview, Task<()>) {
         let film = Film {
-            who: NOBODY,
+            who,
             show: Show::Camera,
         };
         let preview = (self.calls.sound.preview)(film, device);
@@ -268,7 +287,10 @@ impl Workspace {
             // Without a reason it was replaced or went into the call.
             let Some(why) = why else { return };
             let _ = this.update(cx, |this, cx| {
-                if let Some(What::Camera(trying)) = this.choice() {
+                if who != NOBODY {
+                    this.stop_camera(cx);
+                    this.show_toast(show::ended(Show::Camera, None, why), cx);
+                } else if let Some(What::Camera(trying)) = this.choice() {
                     trying.failed = Some(why);
                     cx.notify();
                 }
@@ -277,7 +299,10 @@ impl Workspace {
         (preview, follow)
     }
 
-    fn seen(&mut self, shot: Shot, cx: &mut Context<Self>) {
+    fn seen(&mut self, film: Film, shot: Shot, cx: &mut Context<Self>) {
+        if film.who != NOBODY {
+            return self.films_came(vec![(film, shot)], cx);
+        }
         let Some(What::Camera(trying)) = self.choice() else {
             return;
         };
@@ -288,7 +313,7 @@ impl Workspace {
     }
 
     fn take_camera(&mut self, device: Option<String>, cx: &mut Context<Self>) {
-        let (preview, follow) = self.film_preview(device.clone(), cx);
+        let (preview, follow) = self.film_preview(NOBODY, device.clone(), cx);
         if let Some(What::Camera(trying)) = self.choice() {
             trying.preview = preview;
             trying.follow = follow;
@@ -306,13 +331,19 @@ impl Workspace {
             return;
         }
         trying.goes = true;
-        let device = trying.device.clone();
+        let (device, always) = (trying.device.clone(), trying.always);
+        if always {
+            self.change_calls(|calls| calls.camera_at_once = true, cx);
+        }
         self.turn_camera_on(Camera { device }, cx);
         cx.notify();
     }
 
     /// The camera is in the call now, or could not get there.
     pub(super) fn camera_arrived(&mut self, there: bool, cx: &mut Context<Self>) {
+        if self.calls.warm.take().is_some() && !there {
+            self.follow_films(cx);
+        }
         let Some(What::Camera(trying)) = self.choice() else {
             return;
         };
@@ -337,13 +368,15 @@ async fn show_preview(
         let Some(frame) = came.remove(&film) else {
             continue;
         };
+        let room = this.read_with(&cx, |this, _| this.calls.films.room(film));
+        let Ok(room) = room else { return };
         let made = cx.background_executor();
-        let made = made.spawn(async move { Shot::new(frame.picture(None)) });
+        let made = made.spawn(async move { films::shot(film, &frame, room) });
         let Some(shot) = made.await else {
             continue;
         };
         if this
-            .update(&mut cx, |this, cx| this.seen(shot, cx))
+            .update(&mut cx, |this, cx| this.seen(film, shot, cx))
             .is_err()
         {
             return;
@@ -641,6 +674,7 @@ fn camera(
         ))
         .child(mirror(trying, page))
         .children(cameras(trying, page, cx))
+        .child(always(trying, page, cx))
         .child(foot(page).mt(px(16.)).justify_end().child(cancel).child(go))
 }
 
@@ -678,6 +712,34 @@ fn mirror(trying: &Trying, page: &PageColors) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .child(inside)
+}
+
+/// That this question is not asked again.
+fn always(trying: &Trying, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let on = trying.always;
+    let label = "Always turn on my camera without asking";
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        if let Some(What::Camera(trying)) = this.choice() {
+            trying.always = !trying.always;
+            cx.notify();
+        }
+    };
+    let hov = page.hov;
+    let tick = kit::pressable("choose-always".into(), label.into(), press, cx)
+        .role(Role::CheckBox)
+        .aria_toggled(Toggled::from(on))
+        .h(px(32.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .font_weight(FontWeight::NORMAL)
+        .text_color(page.tx2)
+        .hover(move |row| row.bg(hov))
+        .child(list::tick_box(Toggled::from(on), page))
+        .child(label);
+    // Its box stands under the edge of the picture.
+    div().px(px(12.)).pt(px(10.)).flex().child(tick)
 }
 
 /// The cameras, when there is a choice.
