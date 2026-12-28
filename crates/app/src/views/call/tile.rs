@@ -83,7 +83,6 @@ pub(super) fn tile(
     let (fill, ink) = seat.who.colours(p);
     let picture = films.shots.get(&spot.film());
     let small = height < LOW;
-    let edge = if small { 8. } else { 12. };
     let round = if small { 10. } else { 14. };
     let face = match picture {
         Some(of) => img(of.image.clone())
@@ -97,22 +96,7 @@ pub(super) fn tile(
         None => initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill)
             .into_any_element(),
     };
-    let foot = div()
-        .absolute()
-        .left(px(edge))
-        .right(px(edge))
-        .bottom(px(if small { 6. } else { 10. }))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div().flex_1().min_w_0().flex().child(
-                caption(name(seat), small)
-                    .text_color(ink)
-                    .when(picture.is_some(), on_picture),
-            ),
-        )
-        .children(signs(seat, small, &page));
+    let foot = foot(seat, name(seat), small, ink, picture.is_some(), &page);
     let label = match (alone, large == Some(spot)) {
         (true, _) => seat.label(),
         (false, true) => format!("{}. Show everybody", seat.label()),
@@ -342,6 +326,77 @@ fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
         .child(hide)
 }
 
+/// The name of someone on their tile, and what is always seen of how they are; `filmed` is
+/// over what their camera sees.
+fn foot(
+    seat: &Seat,
+    name: String,
+    small: bool,
+    ink: gpui_kit::Rgba,
+    filmed: bool,
+    page: &PageColors,
+) -> Div {
+    let edge = if small { 8. } else { 12. };
+    div()
+        .absolute()
+        .left(px(edge))
+        .right(px(edge))
+        .bottom(px(if small { 6. } else { 10. }))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div().flex_1().min_w_0().flex().child(
+                caption(name, small)
+                    .text_color(ink)
+                    .when(filmed, on_picture),
+            ),
+        )
+        .children(signs(seat, small, page))
+}
+
+/// One person of the call alone, with `count` of how many there are. Nothing on it is pressed.
+pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (fill, ink) = seat.who.colours(p);
+    let name = match &seat.rung {
+        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
+        None => name(seat),
+    };
+    let count = div()
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(page.card)
+        .text_size(px(11.5))
+        .text_color(page.tx2)
+        .child(count);
+    div()
+        .id("call-portrait")
+        .role(Role::Image)
+        .aria_label(seat.label())
+        .relative()
+        .flex_none()
+        .h(px(height))
+        .rounded(px(12.))
+        .bg(fill)
+        .border_2()
+        .border_color(if seat.speaks > 0 {
+            page.acc_fill
+        } else {
+            transparent_black().into()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(initials(seat, height * 0.46, ink, fill))
+        .child(foot(seat, name, false, ink, false, &page))
+        .child(count)
+}
+
 /// Someone who is rung into the call, or did not come: the place they would take, and what can be
 /// done about it. A small one has only the way to end it.
 pub(super) fn rung_tile(
@@ -510,19 +565,6 @@ fn initials(seat: &Seat, size: f32, fill: gpui_kit::Rgba, ink: gpui_kit::Rgba) -
         .justify_center()
         .when(seat.state.is_some(), |face| face.opacity(0.5))
         .child(theme::initials(&seat.who.name))
-}
-
-/// The round face alone, with a ring while they speak.
-pub(super) fn face(seat: &Seat, size: f32, p: &Palette) -> Div {
-    let page = tokens::page(p.mode);
-    let (fill, ink) = seat.who.colours(p);
-    initials(seat, size, fill, ink)
-        .border_2()
-        .border_color(if seat.speaks > 0 {
-            page.acc_fill
-        } else {
-            transparent_black().into()
-        })
 }
 
 /// Around the ring of someone who speaks: louder is wider, the ring itself stands still.

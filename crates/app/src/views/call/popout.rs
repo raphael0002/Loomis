@@ -1,15 +1,16 @@
-//! The call in a small window that stays over other programs: who speaks, and the controls.
-use domain::UserId;
+//! The call in a small window that stays over other programs: who speaks, and the controls. It
+//! comes by itself while Loomis is minimised, unless that is turned off.
+use domain::{ChannelId, UserId};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, MouseButton, Render, Role, SharedString, Subscription,
-    WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, size,
+    AnyWindowHandle, App, Context, Div, Entity, Render, Role, SharedString, Subscription,
+    WeakEntity, Window, div, prelude::*, transparent_black,
 };
 
 use super::{
-    super::Workspace,
+    super::{Workspace, people::kit},
     bar::{self, Control},
-    beside::{Beside, tell},
-    screen::{hang_up, leave, round},
+    beside::{self, AROUND, Beside, Corner, TOP, little, tell},
+    screen::{hang_up, leave, round, running},
     seat::Seat,
     tile,
 };
@@ -17,23 +18,47 @@ use crate::{
     icons::Icon,
     scale::px,
     theme::{self, Palette},
-    ui::{self, tokens},
+    ui::{
+        self,
+        tokens::{self, PageColors},
+    },
     unseen,
 };
 
-const WIDTH: f32 = 320.;
-const HEIGHT: f32 = 200.;
+/// Design px of the window's card, of who speaks in it, and of its buttons.
+const WIDTH: f32 = 296.;
+const TILE: f32 = 124.;
+const BUTTONS: f32 = 44.;
+const EDGE: f32 = 10.;
+const GAP: f32 = 10.;
+const NEVER: &str = "Don\u{2019}t show when minimised";
+
+/// The small window as the workspace knows it.
+#[derive(Default)]
+pub(super) struct Small {
+    /// It may be closed by now.
+    window: Option<AnyWindowHandle>,
+    /// Loomis is minimised.
+    hidden: bool,
+    /// It came because Loomis was minimised, and goes when Loomis is back.
+    by_itself: bool,
+    /// Closed in the call of this channel: it does not come by itself again there.
+    away: Option<ChannelId>,
+}
 
 struct PopOut {
     workspace: WeakEntity<Workspace>,
     shown: Option<Shown>,
+    /// Asks whether the window shall never come by itself, in place of the controls.
+    asks: bool,
     _follows: [Subscription; 2],
 }
 
 /// What the window shows of the call.
 struct Shown {
     name: SharedString,
-    count: String,
+    time: Option<String>,
+    count: usize,
     seat: Seat,
     mute: Control,
     sound: Control,
@@ -60,9 +85,11 @@ impl PopOut {
             window.remove_window();
         });
         unseen::hide(window, workspace.read(cx).screen_is_seen());
+        beside::keep_place(window, |calls, at| calls.small_at = Some(at), cx);
         Self {
             workspace: workspace.downgrade(),
             shown: workspace.update(cx, |this, _| shown(this)),
+            asks: false,
             _follows: [changed, gone],
         }
     }
@@ -71,10 +98,11 @@ impl PopOut {
 impl Render for PopOut {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        let shown = self.shown.as_ref().map(|shown| small(shown, &p, cx));
+        let shown = self.shown.as_ref();
+        let shown = shown.map(|shown| small(shown, self.asks, &p, cx));
         div()
             .size_full()
-            .bg(p.canvas)
+            .p(px(AROUND))
             .text_color(p.text)
             .font_family(theme::FONT)
             .line_height(gpui_kit::relative(1.3))
@@ -83,24 +111,60 @@ impl Render for PopOut {
 }
 
 impl Workspace {
+    /// Loomis was minimised, or is back.
+    pub(in crate::views) fn minimised(
+        &mut self,
+        hidden: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.calls.small.hidden = hidden;
+        self.follow_small(window, cx);
+    }
+
+    /// The small window comes when Loomis is minimised during a call, and goes when it is back.
+    pub(super) fn follow_small(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let channel = self.calls.current.as_ref().map(|call| call.channel);
+        let small = &mut self.calls.small;
+        let hidden = small.hidden;
+        if channel.is_none() {
+            small.away = None;
+        }
+        if small.by_itself && !(hidden && channel.is_some()) {
+            small.by_itself = false;
+            close(small.window.take(), cx);
+        }
+        let wanted = hidden && !small.by_itself && channel.is_some_and(|it| small.away != Some(it));
+        if wanted && self.prefs.calls().small_window && !self.is_small(cx) {
+            self.calls.small.by_itself = true;
+            self.open_small(window, cx);
+        }
+    }
+
+    fn is_small(&self, cx: &App) -> bool {
+        (self.calls.small.window).is_some_and(|window| cx.windows().contains(&window))
+    }
+
     /// Opens the small window, or brings it to the front.
-    pub(super) fn pop_out(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = self.calls.out
+    pub(super) fn pop_out(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.calls.small.window
             && open
                 .update(cx, |_, window, _| window.activate_window())
                 .is_ok()
         {
             return;
         }
-        let room = size(gpui_kit::px(WIDTH), gpui_kit::px(HEIGHT));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, room, cx)),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            window_min_size: Some(room),
-            ..WindowOptions::default()
-        };
+        self.open_small(window, cx);
+    }
+
+    fn open_small(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let around = AROUND * 2. + EDGE * 2. + 2.;
+        let high = around + TOP + GAP + TILE + GAP + BUTTONS;
+        let room = gpui_kit::size(px(WIDTH + AROUND * 2.), px(high));
+        let kept = self.prefs.calls().small_at;
+        let none = gpui_kit::px(0.);
+        let options = beside::options((room, none), kept, Corner::Bottom, window, cx);
+        let by_itself = self.calls.small.by_itself;
         let workspace = cx.entity();
         let opens = gpui_kit::open_window(options, cx, move |window, cx| {
             theme::follow(window, cx);
@@ -110,13 +174,25 @@ impl Workspace {
             let opened = opens.await;
             // Loomis may be gone, and the window goes with it.
             let _ = this.update(cx, |this, cx| match opened {
-                Ok((window, _)) => this.calls.out = Some(window),
+                // Loomis came back while it opened.
+                Ok((window, _)) if by_itself && !this.calls.small.by_itself => {
+                    close(Some(window), cx);
+                }
+                Ok((window, _)) => this.calls.small.window = Some(window),
                 Err(error) => {
                     this.show_toast(format!("The window did not open: {error}"), cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn close_small(&mut self, cx: &mut Context<Self>) {
+        let channel = self.calls.current.as_ref().map(|call| call.channel);
+        let small = &mut self.calls.small;
+        small.away = channel;
+        small.by_itself = false;
+        close(small.window.take(), cx);
     }
 
     /// Whom the small window shows: the loudest of the others, then whoever that was last.
@@ -133,97 +209,129 @@ impl Workspace {
     }
 }
 
+/// Not in this very moment: the press that closes a window is still under way in it.
+fn close(window: Option<AnyWindowHandle>, cx: &mut Context<Workspace>) {
+    if let Some(window) = window {
+        cx.defer(move |cx| {
+            // It may be closed already.
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+}
+
 fn shown(this: &mut Workspace) -> Option<Shown> {
     let seats = this.seats();
     let speaker = this.speaker(&seats)?;
-    let count = match seats.iter().filter(|seat| seat.rung.is_none()).count() {
-        1 => "Only you".to_owned(),
-        count => format!("{count} people"),
-    };
     let call = this.calls.current.as_ref()?;
     Some(Shown {
         name: bar::name(this, call.channel),
-        count,
-        seat: seats.into_iter().find(|seat| seat.user == speaker)?,
+        time: call.since.map(|since| running(since.elapsed())),
+        count: seats.iter().filter(|seat| seat.rung.is_none()).count(),
         mute: bar::microphone(this, call, "pop-out-mute"),
         sound: bar::sound(this, "pop-out-sound"),
+        seat: seats.into_iter().find(|seat| seat.user == speaker)?,
     })
 }
 
-fn small(shown: &Shown, p: &Palette, cx: &mut Context<PopOut>) -> AnyElement {
-    let seat = &shown.seat;
+fn small(
+    shown: &Shown,
+    asks: bool,
+    p: &Palette,
+    cx: &mut Context<PopOut>,
+) -> impl IntoElement + use<> {
     let page = tokens::page(p.mode);
+    let count = match shown.count {
+        1 => "Only you".to_owned(),
+        count => format!("{count} people"),
+    };
+    let below = if asks {
+        never(&page, cx)
+    } else {
+        controls(shown, p, &page, cx)
+    };
+    beside::floating(p)
+        .id("pop-out")
+        .role(Role::Group)
+        .aria_label("The call")
+        .p(px(EDGE))
+        .gap(px(GAP))
+        .child(head(shown, &page, cx))
+        .child(tile::portrait(&shown.seat, count, TILE, p))
+        .child(below)
+}
+
+/// What the call is and how long it goes on; the way back to Loomis, and out of here.
+fn head(shown: &Shown, page: &PageColors, cx: &mut Context<PopOut>) -> Div {
+    let time = shown.time.clone().map(|time| {
+        div()
+            .flex_none()
+            .pr(px(4.))
+            .font_features(theme::tabular())
+            .child(time)
+            .into_any_element()
+    });
+    let press = |this: &mut PopOut, _: &mut Window, cx: &mut Context<PopOut>| {
+        this.asks = !this.asks;
+        cx.notify();
+    };
+    let more = little("pop-out-more", "More", Icon::More, page, press, cx);
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.show_call(cx);
+    };
+    let (id, label) = ("pop-out-back", "Open Loomis");
+    let back = little(id, label, Icon::Enlarge, page, tell(press), cx);
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.close_small(cx);
+    };
+    let close = little("pop-out-close", "Close", Icon::X, page, tell(press), cx);
+    let buttons = [more, back, close].map(IntoElement::into_any_element);
+    let sign = ui::icon(Icon::Voice, 14., page.ok_fg);
+    let end = time.into_iter().chain(buttons);
+    beside::top(sign, shown.name.clone(), page, end)
+        .gap(px(4.))
+        .text_color(page.tx2)
+}
+
+fn controls(shown: &Shown, p: &Palette, page: &PageColors, cx: &mut Context<PopOut>) -> Div {
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
         this.toggle_microphone(cx);
     };
-    let mute = round(&shown.mute, &page, tell(press), cx);
+    let mute = round(&shown.mute, page, tell(press), cx);
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
         this.toggle_sound(cx);
     };
-    let sound = round(&shown.sound, &page, tell(press), cx);
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .text_size(px(12.5))
-        .child(ui::icon(Icon::Voice, 14., page.mu))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(shown.name.clone()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_color(page.mu)
-                .child(shown.count.clone()),
-        );
-    let state = match (&seat.rung, seat.state, seat.speaks) {
-        (Some(rung), ..) => &rung.text,
-        (None, Some(state), _) => state,
-        (None, None, 0) => "In the call",
-        (None, None, _) => "Speaking",
-    };
-    let state = state.to_owned();
-    let name = div()
-        .truncate()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(seat.who.name.clone());
-    let state = div().text_size(px(12.5)).text_color(page.mu).child(state);
-    let words = div().flex_1().min_w_0().flex().flex_col();
-    let who = div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .child(tile::face(seat, 56., p))
-        .child(words.child(name).child(state));
-    let controls = div()
+    let sound = round(&shown.sound, page, tell(press), cx);
+    let leave = hang_up("pop-out-leave", p, tell(leave), cx);
+    row().child(mute).child(sound).child(leave)
+}
+
+fn row() -> Div {
+    div()
+        .h(px(BUTTONS))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(8.))
-        .child(mute)
-        .child(sound)
-        .child(hang_up("pop-out-leave", p, tell(leave), cx));
-    div()
-            .id("pop-out")
-            .role(Role::Group)
-            .aria_label("The call")
-            .size_full()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            // It has no title bar: it is moved by all of it that is not a button.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(head)
-            .child(who)
-            .child(controls)
-            .into_any_element()
+}
+
+/// Turns the window off for good; Settings turn it on again.
+fn never(page: &PageColors, cx: &mut Context<PopOut>) -> Div {
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.change_calls(|calls| calls.small_window = false, cx);
+        this.close_small(cx);
+        let text = "Settings \u{203a} Voice and sounds brings the small window back";
+        this.show_toast(text, cx);
+    };
+    let hov = page.hov;
+    let button = kit::pressable("pop-out-never".into(), NEVER.into(), tell(press), cx)
+        .occlude()
+        .w_full()
+        .h_full()
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .bg(page.seg)
+        .hover(move |button| button.bg(hov))
+        .child(NEVER);
+    row().child(button)
 }

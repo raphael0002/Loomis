@@ -253,7 +253,7 @@ impl Workspace {
 }
 
 /// "4:07", and "1:04:07" from an hour on.
-fn running(time: Duration) -> String {
+pub(super) fn running(time: Duration) -> String {
     let seconds = time.as_secs();
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours == 0 {
@@ -563,7 +563,7 @@ fn windows(full: bool, page: &PageColors, cx: &mut Context<Workspace>) -> [State
     };
     let whole = square("call-full", label, icon, page);
     [
-        small.on_click(cx.listener(|this, _, _, cx| this.pop_out(cx))),
+        small.on_click(cx.listener(|this, _, window, cx| this.pop_out(window, cx))),
         whole.on_click(cx.listener(|this, _, window, cx| this.toggle_full_call(window, cx))),
     ]
 }
@@ -857,7 +857,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .role(Role::Alert)
             .aria_label(text)
             .occlude()
-            .child(text)
+            .child(div().min_w_0().child(text))
             .child(kit::button("call-stay", "Stay in the call", &page, press, cx).child("Stay"))
     });
     Some(
@@ -866,6 +866,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
             .left_0()
             .right_0()
             .bottom(px(16.))
+            .px(px(EDGE))
             .flex()
             .flex_col()
             .items_center()
@@ -951,7 +952,7 @@ fn with_devices(
 /// A line over the controls.
 fn note(page: &PageColors) -> Div {
     div()
-        .mx(px(EDGE))
+        .max_w_full()
         .px(px(12.))
         .py(px(7.))
         .rounded(px(10.))
@@ -984,6 +985,7 @@ pub(super) fn hang_up<V: 'static>(
         .role(Role::Button)
         .aria_label(label)
         .tab_index(0)
+        .occlude()
         .flex_none()
         .h(px(44.))
         .px(px(18.))
@@ -1029,6 +1031,7 @@ pub(super) fn round<V: 'static>(
         .role(Role::Button)
         .aria_label(control.label)
         .tab_index(0)
+        .occlude()
         .flex_none()
         .size(px(44.))
         .rounded_full()

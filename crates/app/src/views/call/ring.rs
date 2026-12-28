@@ -4,9 +4,8 @@ use std::collections::HashSet;
 use client::AuthError;
 use domain::{ChannelId, Presence, SHORT_ANSWERS, UserId, direct_channel};
 use gpui_kit::{
-    Action, AnyElement, AnyWindowHandle, App, Bounds, Context, Div, Entity, FontWeight, Pixels,
-    Render, Role, Size, Stateful, Subscription, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, transparent_black,
+    Action, AnyElement, AnyWindowHandle, App, Context, Div, Entity, FontWeight, Pixels, Render,
+    Role, Size, Stateful, Subscription, WeakEntity, Window, div, prelude::*, transparent_black,
 };
 use protocol::{NotRung, RingComing, RingState, WhyNotRung};
 use tokio::sync::oneshot;
@@ -28,7 +27,7 @@ use super::{
         workspaces::SubmitWorkspace,
     },
     Why, bar,
-    beside::{Beside, tell},
+    beside::{self, AROUND, Beside, Corner, tell},
     online,
     seat::Rung,
 };
@@ -49,15 +48,12 @@ use crate::{
 
 /// More who call at once are a number.
 const CARDS: usize = 3;
-/// Design px of the cards' window, and what is free around each card for its shadow.
-const WIDTH: f32 = 356.;
-const AROUND: f32 = 10.;
-const CARD: f32 = 136.;
+/// Design px of the cards' window, and of one card.
+const WIDTH: f32 = 368.;
+const CARD: f32 = 172.;
 /// What the short answers add to a card.
 const ANSWER: f32 = 34.;
 const MORE: f32 = 30.;
-/// From the edges of the screen.
-const EDGE: f32 = 6.;
 
 /// One ring for this person: into which channel, by whom, until when.
 type Key = (ChannelId, UserId, i64);
@@ -252,7 +248,7 @@ impl Workspace {
     }
 
     /// The page of the call of `channel` is on the screen.
-    fn shows_call(&self, channel: ChannelId) -> bool {
+    pub(in crate::views) fn shows_call(&self, channel: ChannelId) -> bool {
         self.open_conversation() == Some(channel) && self.is_calling(channel)
     }
 
@@ -301,6 +297,23 @@ impl Workspace {
         });
         taken.detach();
         cx.notify();
+    }
+
+    /// Brings Loomis to the front with the page of the running call.
+    pub(super) fn show_call(&self, cx: &mut Context<Self>) {
+        let channel = self.calls.current.as_ref().map(|call| call.channel);
+        let Some((main, channel)) = self.calls.rings.main.zip(channel) else {
+            return;
+        };
+        let shows = cx.spawn(async move |this, cx| {
+            // Loomis may be closing.
+            let _ = main.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.open_channel(channel, window, cx));
+                cx.activate(true);
+                window.activate_window();
+            });
+        });
+        shows.detach();
     }
 
     fn decline_call(&mut self, channel: ChannelId, said: &str, cx: &mut Context<Self>) {
@@ -548,27 +561,10 @@ impl Workspace {
     }
 
     fn open_cards(&self, window: &Window, cx: &mut Context<Self>) {
-        let room = self.cards_size();
-        let display = window.display(cx).or_else(|| cx.primary_display());
-        let at = display.as_ref().map(|display| {
-            let free = display.visible_bounds();
-            let left = free.origin.x + free.size.width - room.width - px(EDGE);
-            Bounds::new(point(left, free.origin.y + px(EDGE)), room)
-        });
-        let options = WindowOptions {
-            window_bounds: Some(at.map_or_else(
-                || WindowBounds::centered(None, room, cx),
-                WindowBounds::Windowed,
-            )),
-            display_id: display.map(|display| display.id()),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            is_resizable: false,
-            is_movable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..WindowOptions::default()
-        };
+        #[expect(clippy::cast_precision_loss, reason = "a handful")]
+        let answers = px(SHORT_ANSWERS.len() as f32 * ANSWER);
+        let room = (self.cards_size(), answers);
+        let options = beside::options(room, self.prefs.calls().cards_at, Corner::Top, window, cx);
         let workspace = cx.entity();
         let opens = gpui_kit::open_window(options, cx, move |window, cx| {
             theme::follow(window, cx);
@@ -685,6 +681,7 @@ impl Cards {
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        beside::keep_place(window, |calls, at| calls.cards_at = Some(at), cx);
         let shown = workspace.read(cx);
         unseen::hide(window, shown.screen_is_seen());
         Self {
@@ -800,20 +797,18 @@ fn card(
         .child(words);
     let label = format!("{} {}. {}", shown.who.name, shown.does, shown.place);
     let selector = format!("ring-card-{}", shown.who.first().to_lowercase());
-    div()
+    let grip = ui::icon(Icon::Grip, 13., page.b4).into_any_element();
+    let top = beside::top(theme::logo(px(18.), p), "Incoming call", &page, [grip]);
+    beside::floating(p)
         .id(format!("ring-card-{channel}"))
         .debug_selector(move || selector)
         .role(Role::AlertDialog)
         .aria_label(label)
-        .p(px(16.))
-        .rounded(px(16.))
-        .bg(page.card)
-        .border_1()
-        .border_color(page.b2)
-        .shadow(ui::hovered(p))
-        .flex()
-        .flex_col()
+        .px(px(16.))
+        .pt(px(12.))
+        .pb(px(16.))
         .gap(px(14.))
+        .child(top)
         .child(who)
         .child(choices(channel, open, &page, cx))
         .when(open, |card| {
@@ -839,33 +834,32 @@ fn choices(channel: ChannelId, open: bool, page: &PageColors, cx: &mut Context<C
     } else {
         Icon::ChevronDown
     };
-    div()
+    let label = "Decline with a short answer";
+    // The two halves of one button.
+    let decline = div()
+        .flex_1()
         .flex()
-        .gap(px(8.))
+        .gap(px(2.))
         .child(
             wide("ring-decline", "Decline", page.bad_bg, tell(decline), cx)
+                .flex_1()
+                .rounded_r(px(5.))
                 .text_color(page.bad_fg)
                 .child(ui::icon(Icon::HangUp, 17., page.bad_fg))
                 .child("Decline"),
         )
         .child(tip(
-            kit::button(
-                "ring-answers",
-                "Decline with a short answer",
-                page,
-                tell(arrow),
-                cx,
-            )
-            .px(px(9.))
-            .child(ui::icon(arrow_icon, 13., page.mu)),
-            "Decline with a short answer",
-        ))
-        .child(
-            wide("ring-accept", "Accept", page.ok_fg, tell(accept), cx)
-                .text_color(page.card)
-                .child(ui::icon(Icon::Phone, 16., page.card))
-                .child("Accept"),
-        )
+            wide("ring-answers", label, page.bad_bg, tell(arrow), cx)
+                .rounded_l(px(5.))
+                .child(ui::icon(arrow_icon, 13., page.bad_fg)),
+            label,
+        ));
+    let accept = wide("ring-accept", "Accept", page.ok_fg, tell(accept), cx)
+        .flex_1()
+        .text_color(page.card)
+        .child(ui::icon(Icon::Phone, 16., page.card))
+        .child("Accept");
+    div().flex().gap(px(8.)).child(decline).child(accept)
 }
 
 fn wide(
@@ -876,12 +870,11 @@ fn wide(
     cx: &mut Context<Cards>,
 ) -> Stateful<Div> {
     kit::pressable(id.into(), label.into(), press, cx)
-        .h(px(36.))
+        .occlude()
+        .h(px(40.))
         .px(px(12.))
-        .rounded(px(10.))
+        .rounded_full()
         .border_1()
-        .flex_1()
-        .justify_center()
         .gap(px(8.))
         .font_weight(FontWeight::MEDIUM)
         .bg(fill)
@@ -903,6 +896,7 @@ fn answers(channel: ChannelId, page: &PageColors, cx: &mut Context<Cards>) -> Di
             .role(Role::Button)
             .aria_label(format!("Decline and say: {said}"))
             .tab_index(0)
+            .occlude()
             .h(px(ANSWER - 2.))
             .px(px(10.))
             .rounded(px(8.))
