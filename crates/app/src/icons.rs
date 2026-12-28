@@ -146,6 +146,7 @@ icons! {
     NavIntegrations => stroke "1.8", "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4";
     GithubCard => stroke "1.8", "M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM6 9v12M18 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 15V9a3 3 0 0 0-3-3h-4M13 3l-3 3l3 3";
     // The Inbox's conversations (`Inbox.dc.html`).
+    Tag => stroke "1.8", "M4 4h7.500l8.500 8.500l-7.500 7.500L4 11.500zM8.200 8.200h.01";
     Hash => stroke "1.8", "M5 9h15M4 15h15M10 4L8 20M16 4l-2 16";
     Edit => stroke "1.8", "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4";
     Emoji => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM8.5 14.5c1.8 2.2 5.2 2.2 7 0M9 9.5h.01M15 9.5h.01";
@@ -159,7 +160,6 @@ icons! {
     GroupLines => stroke "1.8", "M4 5h16M4 10h10M4 15h16M4 20h10";
     PlusThin => stroke "1.8", "M12 5v14M5 12h14";
     Cancel => stroke "1.8", "M6 6l12 12M18 6L6 18";
-    BulkStatus => stroke "1.8", "M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18z";
     // The list's pieces (`Main.dc.html:157-176`).
     Fold => stroke "2.2", "M6 9l6 6l6-6";
     Tick => stroke "3.4", "M5 12l5 5l9-10";

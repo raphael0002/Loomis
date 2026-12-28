@@ -138,6 +138,26 @@ impl Workspace {
     }
 }
 
+/// The keys inside `part`, which scrolls on its own beside the page: they move it, not the page.
+pub(super) fn keys(
+    part: Stateful<Div>,
+    scroll: &ScrollHandle,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let go = |to| {
+        let page = Page::Whole(scroll.clone());
+        move |cx: &mut Context<Workspace>| {
+            page.go(to);
+            cx.notify();
+        }
+    };
+    let [up, down, start, end] = [To::Up, To::Down, To::Start, To::End].map(go);
+    part.on_action(cx.listener(move |_, _: &PageUp, _, cx| up(cx)))
+        .on_action(cx.listener(move |_, _: &PageDown, _, cx| down(cx)))
+        .on_action(cx.listener(move |_, _: &PageStart, _, cx| start(cx)))
+        .on_action(cx.listener(move |_, _: &PageEnd, _, cx| end(cx)))
+}
+
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_page(To::Up, cx)))
         .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_page(To::Down, cx)))
