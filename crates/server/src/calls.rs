@@ -552,7 +552,11 @@ impl<'a> Desk<'a> {
         }
         let by = me.0;
         if let Some(call) = self.running(channel).await? {
-            let open = self.open_rings(call.id).await?;
+            let (open, over): (Vec<_>, Vec<_>) = (self.open_rings(call.id).await?.into_iter())
+                .partition(|ring| ring.until_ms > self.now_ms);
+            for ring in over {
+                self.end_ring(&call, &ring, Ended::Missed, "").await?;
+            }
             // They ring this person at the same moment: one call, and both are in it.
             if let Some(theirs) = open.iter().find(|ring| ring.by == user && ring.user == by) {
                 self.end_ring(&call, theirs, Ended::Accepted, "").await?;
@@ -704,12 +708,22 @@ impl<'a> Desk<'a> {
         })
     }
 
-    /// How many people `by` rings now.
-    async fn rings_now(&mut self, by: UserId) -> Result<usize, DbError> {
+    /// How many people `by` rings now, besides these in this channel: asked for twice they are
+    /// rung once.
+    async fn rings_besides(
+        &mut self,
+        by: UserId,
+        channel: ChannelId,
+        users: &[UserId],
+    ) -> Result<usize, DbError> {
+        let users: Vec<Uuid> = users.iter().map(|user| user.as_uuid()).collect();
         let many = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "many!" FROM rings
-               WHERE by_id = $1 AND ended_at IS NULL AND until > clock_timestamp()"#,
-            by.as_uuid()
+            r#"SELECT count(*) AS "many!" FROM rings r JOIN calls c ON c.id = r.call_id
+               WHERE r.by_id = $1 AND r.ended_at IS NULL AND r.until > clock_timestamp()
+                 AND NOT (c.channel_id = $2 AND r.user_id = ANY($3))"#,
+            by.as_uuid(),
+            channel.as_uuid(),
+            &users
         )
         .fetch_one(&mut *self.tx)
         .await?;
@@ -736,12 +750,12 @@ impl<'a> Desk<'a> {
     }
 
     /// Brings calls and rings in line with who is where and what time it is now. When to look
-    /// again, if nothing happens before. Someone is waited for in the calls of `awaited`; in all
-    /// of them while this server is `new`, as nobody had the time to come back.
+    /// again, if nothing happens before. Someone is waited for in the calls of `awaited`. While
+    /// this server is new that is every call from before it, until somebody is `back` there.
     async fn look(
         &mut self,
         awaited: &HashSet<ChannelId>,
-        new: bool,
+        mut back: Option<&mut HashSet<ChannelId>>,
     ) -> Result<Option<i64>, DbError> {
         self.find_begun().await?;
         let running = sqlx::query!(
@@ -768,8 +782,15 @@ impl<'a> Desk<'a> {
             let here = self.here(call.channel);
             self.count_in(&call, &here, (&found.people, found.met))
                 .await?;
-            let rings_until_ms = self.look_at_rings(&call, &here).await?;
-            let returns = awaited.contains(&call.channel) || (new && !found.people.is_empty());
+            let before = back.as_deref_mut().is_some_and(|back| {
+                if !here.is_empty() {
+                    back.insert(call.channel);
+                }
+                !found.people.is_empty() && !back.contains(&call.channel)
+            });
+            let returns = awaited.contains(&call.channel) || before;
+            let left = here.is_empty() && !returns && !found.people.is_empty();
+            let rings_until_ms = self.look_at_rings(&call, &here, left).await?;
             let going = Going {
                 alive: !here.is_empty() || returns,
                 was_alive: !found.people.is_empty(),
@@ -783,9 +804,9 @@ impl<'a> Desk<'a> {
                 self.end(&call, found.met).await?;
                 continue;
             }
-            let back = (here.is_empty() && returns)
+            let gone = (here.is_empty() && returns)
                 .then(|| self.now_ms + i64::try_from(AGAIN.as_millis()).unwrap_or(i64::MAX));
-            let times = [next, ends, rings_until_ms, back];
+            let times = [next, ends, rings_until_ms, gone];
             next = times.into_iter().flatten().min();
         }
         Ok(next)
@@ -848,11 +869,13 @@ impl<'a> Desk<'a> {
         Ok(())
     }
 
-    /// Ends the rings into a call that are over; when the last of the others ends.
+    /// Ends the rings into a call that are over; when the last of the others ends. Nobody is rung
+    /// into a call that everyone `left`.
     async fn look_at_rings(
         &mut self,
         call: &Running,
         here: &[UserId],
+        left: bool,
     ) -> Result<Option<i64>, DbError> {
         let mut last = None;
         for ring in self.open_rings(call.id).await? {
@@ -860,6 +883,8 @@ impl<'a> Desk<'a> {
                 Ended::Accepted
             } else if ring.until_ms <= self.now_ms {
                 Ended::Missed
+            } else if left {
+                Ended::Stopped
             } else if self.may_join(call.channel, ring.user).await?
                 && self.may_join(call.channel, ring.by).await?
             {
@@ -921,6 +946,14 @@ impl<'a> Desk<'a> {
     }
 }
 
+/// Strangers never queue on, or add a channel for, a workspace they are not in.
+async fn let_in(pool: &PgPool, workspace: WorkspaceId, me: Me) -> Result<(), ApiError> {
+    let mut tx = db::begin_read(pool, workspace).await?;
+    let member = db::acting(&mut tx, me.0, me.1).await?;
+    tx.commit().await.map_err(DbError::from)?;
+    member.map(drop).ok_or(ApiError::NotMember)
+}
+
 fn refused(error: MutationError) -> ApiError {
     match error {
         MutationError::Rejected(code) => ApiError::Rejected(code),
@@ -957,6 +990,7 @@ async fn ring_people(
     if users.is_empty() || users.len() > RINGS_AT_ONCE || users.contains(&me.0) {
         return Err(ApiError::Invalid("users"));
     }
+    let_in(pool, ask.workspace, me).await?;
     let mut desk = Desk::open(hub, pool, ask.workspace).await?;
     if let Some(op) = first_op(&mut desk, me.0, ask, &users).await? {
         desk = desk.run(me, op).await.map_err(refused)?;
@@ -972,7 +1006,8 @@ async fn ring_people(
     if !can_call_people(&actor, found.room) {
         return Err(ApiError::Forbidden);
     }
-    if desk.rings_now(me.0).await? + users.len() > RINGS_AT_ONCE {
+    let others = desk.rings_besides(me.0, ask.channel, &users).await?;
+    if others + users.len() > RINGS_AT_ONCE {
         return Err(ApiError::Invalid("users"));
     }
     let mut refused = Vec::new();
@@ -982,8 +1017,9 @@ async fn ring_people(
         }
     }
     let rings = rings_of(&mut desk.tx, me.0).await?;
-    desk.close().await?;
+    // Before it is known whether it was committed, as it may be even if that fails.
     hub.calls().look_at(ask.workspace);
+    desk.close().await?;
     Ok(Rung { rings, refused })
 }
 
@@ -1020,8 +1056,9 @@ pub(crate) async fn stop(
     session: Authenticated,
     Json(ask): Json<StopRing>,
 ) -> Result<Json<Rings>, ApiError> {
-    let mut desk = Desk::open(&state.hub, &state.pool, ask.workspace).await?;
     let me = session.user;
+    let_in(&state.pool, ask.workspace, (me, Some(session.id))).await?;
+    let mut desk = Desk::open(&state.hub, &state.pool, ask.workspace).await?;
     db::acting(&mut desk.tx, me, Some(session.id))
         .await?
         .ok_or(ApiError::NotMember)?;
@@ -1039,8 +1076,8 @@ pub(crate) async fn stop(
         }
     }
     let rings = rings_of(&mut desk.tx, me).await?;
-    desk.close().await?;
     state.hub.calls().look_at(ask.workspace);
+    desk.close().await?;
     Ok(Json(rings))
 }
 
@@ -1052,6 +1089,7 @@ pub(crate) async fn answer(
 ) -> Result<Json<Rings>, ApiError> {
     let said = short_answer(&ask.said).map_err(|_| ApiError::Invalid("said"))?;
     let me = (session.user, Some(session.id));
+    let_in(&state.pool, ask.workspace, me).await?;
     let mut desk = Desk::open(&state.hub, &state.pool, ask.workspace).await?;
     let (actor, _) = db::acting(&mut desk.tx, me.0, me.1)
         .await?
@@ -1095,8 +1133,8 @@ pub(crate) async fn answer(
         desk = desk.run(me, op).await.map_err(refused)?;
     }
     let rings = rings_of(&mut desk.tx, me.0).await?;
-    desk.close().await?;
     state.hub.calls().look_at(ask.workspace);
+    desk.close().await?;
     Ok(Json(rings))
 }
 
@@ -1108,6 +1146,7 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     }
     let started = Instant::now();
     let mut due: HashMap<WorkspaceId, Instant> = HashMap::new();
+    let mut back = HashSet::new();
     // What the server before this one left open.
     loop {
         match everywhere(&pool).await {
@@ -1135,7 +1174,10 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
             .collect();
         for workspace in ready {
             due.remove(&workspace);
-            let again = settle(&pool, &hub, workspace, started.elapsed() < AGAIN).await;
+            let again = {
+                let new = started.elapsed() < AGAIN;
+                settle(&pool, &hub, workspace, new.then_some(&mut back)).await
+            };
             let wait = again.unwrap_or_else(|error| {
                 tracing::warn!(%error, "calls were not looked at");
                 Some(RETRY)
@@ -1165,11 +1207,11 @@ async fn settle(
     pool: &PgPool,
     hub: &Hub,
     workspace: WorkspaceId,
-    new: bool,
+    back: Option<&mut HashSet<ChannelId>>,
 ) -> Result<Option<Duration>, DbError> {
     let mut desk = Desk::open(hub, pool, workspace).await?;
     let awaited = hub.awaited(workspace);
-    let next = desk.look(&awaited, new).await?;
+    let next = desk.look(&awaited, back).await?;
     let now_ms = desk.now_ms;
     desk.close().await?;
     // Not before it, whatever the clocks round to.
