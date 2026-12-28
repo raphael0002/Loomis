@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,9 +42,9 @@ import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.Reacted
 import com.loomis.mobile.ui.model.WhoWrites
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DAY_MS
 import com.loomis.mobile.ui.parts.EmojiRow
-import com.loomis.mobile.ui.parts.Here
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
@@ -114,6 +115,16 @@ internal fun MessageSheet(message: Message, data: ChatData, deeds: Deeds, onClos
     val often = oftenUsed()
     val who = if (message.mine) "You" else message.author?.first ?: "Former member"
     val title = message.event ?: "$who, ${moment(message.createdMs, LocalHere.current).inside}"
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (asking) {
+        return Confirm(
+            "Delete this message?",
+            "It goes away for everyone in this chat.",
+            "Delete",
+            { actions.send(Call.DeleteMessage(message.id), "Message deleted") },
+            onClosed,
+        )
+    }
     Sheet(title, onClosed) { close ->
         val after = { act: () -> Unit -> { close(); act() } }
         if (message.canAnswer) {
@@ -159,7 +170,7 @@ internal fun MessageSheet(message: Message, data: ChatData, deeds: Deeds, onClos
             if (message.canEdit) SheetRow("Edit", mark = { Sign(Icons.Pencil) }, onClick = after { deeds.edit(message) })
             if (message.canDelete) {
                 val bad = LoomisTheme.colors.bad.text
-                SheetRow("Delete", color = bad, mark = { Sign(Icons.Bin, bad) }, onClick = after { actions.send(Call.DeleteMessage(message.id), "Message deleted") })
+                SheetRow("Delete", color = bad, mark = { Sign(Icons.Bin, bad) }, onClick = { asking = true })
             }
         }
     }

@@ -156,6 +156,10 @@ class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val
     fun setDue(task: Task, day: Int?, today: Int) =
         send(Call.EditTask(task.id, TaskChange.Due(day)), if (day == null) "Due date removed" else "Due ${dueDay(day, today).inside}", task.id)
 
+    /** With no [minute] it is the whole day. */
+    fun setDueAt(task: Task, day: Int, minute: Int?, here: Here) =
+        send(Call.EditTask(task.id, TaskChange.DueAt(day, minute)), if (minute == null) "Due time removed" else "Due ${dueAt(day, minute, here).inside}", task.id)
+
     fun startTimer(task: String) {
         haptics.toggle(true)
         send(Call.StartTimer(task), "Timer started", task)

@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -60,6 +61,7 @@ import com.loomis.mobile.ui.model.Entry
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimeWeek
 import com.loomis.mobile.ui.model.WeekApproval
+import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Figure
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
@@ -287,6 +289,16 @@ private fun EntrySheet(entry: Entry, onClosed: () -> Unit) {
     val haptics = LocalHaptics.current
     var minutes by rememberSaveable { mutableIntStateOf(entry.minutes) }
     val note = rememberTextFieldState(entry.note)
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (asking) {
+        return Confirm(
+            "Remove this time?",
+            "${hm(entry.minutes)} on “${entry.title}” will no longer count.",
+            "Remove",
+            { actions.send(Call.DeleteEntry(entry.id), "Time removed") },
+            onClosed,
+        )
+    }
     Sheet(entry.title, onClosed) { close ->
         val words = note.text.trim().toString()
         Form({
@@ -299,7 +311,7 @@ private fun EntrySheet(entry: Entry, onClosed: () -> Unit) {
             SoftField(note, "Add a note", Modifier.fillMaxWidth())
             Column(Modifier.layoutOut(12.dp)) {
                 SheetRow("Open the task", entry.key) { close(); go.task(entry.task) }
-                SheetRow("Remove this time", color = LoomisTheme.colors.bad.text) { close(); actions.send(Call.DeleteEntry(entry.id), "Time removed") }
+                SheetRow("Remove this time", color = LoomisTheme.colors.bad.text) { asking = true }
             }
         }
     }

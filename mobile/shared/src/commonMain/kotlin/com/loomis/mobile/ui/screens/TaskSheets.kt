@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.onClick
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -13,6 +14,7 @@ import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Draft
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FieldPicker
@@ -22,6 +24,7 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.dueAt
 import com.loomis.mobile.ui.parts.dueDay
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.inside
@@ -34,9 +37,19 @@ import kotlinx.coroutines.delay
 internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, onClosed: () -> Unit) {
     val go = LocalGo.current
     val actions = LocalActions.current
-    val today = LocalHere.current.today
+    val here = LocalHere.current
     val home by actions.loomis.home.collectAsStateWithLifecycle()
     val timer = home?.timer?.takeIf { it.task == task.id }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (asking) {
+        return Confirm(
+            "Archive this task?",
+            "“${task.title}” leaves the lists and boards for everybody. It can be restored from its page.",
+            "Archive",
+            { actions.send(Call.EditTask(task.id, TaskChange.Archived(true)), "Task archived") { if (page) go.leaveTask(task.id) } },
+            onClosed,
+        )
+    }
     Sheet(task.title, onClosed) { close ->
         val after = { act: () -> Unit -> { close(); act() } }
         SheetRows {
@@ -44,7 +57,7 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, onClosed: ()
                 SheetRow("Open", end = task.key, onClick = after { go.task(task.id) })
                 if (task.canEdit) {
                     SheetRow("Status", end = task.state.name, onClick = after { go.open(Over.Edit(task, Field.Status)) })
-                    SheetRow("Due", end = task.due?.let { dueDay(it, today) } ?: "No date", onClick = after { go.open(Over.Edit(task, Field.Due)) })
+                    SheetRow("Due", end = task.due?.let { dueAt(it, task.dueMinute, here) } ?: "No date", onClick = after { go.open(Over.Edit(task, Field.Due)) })
                     SheetRow("Assignee", end = task.assignee?.first ?: "Nobody", onClick = after { go.open(Over.Edit(task, Field.Assignee)) })
                 }
                 if (task.canTrack) {
@@ -60,9 +73,7 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, onClosed: ()
             if (archived) {
                 SheetRow("Restore task", onClick = after { actions.send(Call.EditTask(task.id, TaskChange.Archived(false)), "Task restored") })
             } else {
-                SheetRow("Archive task", color = LoomisTheme.colors.bad.text, onClick = after {
-                    actions.send(Call.EditTask(task.id, TaskChange.Archived(true)), "Task archived") { if (page) go.leaveTask(task.id) }
-                })
+                SheetRow("Archive task", color = LoomisTheme.colors.bad.text) { asking = true }
             }
         }
     }
@@ -73,7 +84,8 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, onClosed: ()
 internal fun EditSheet(task: Task, field: Field, onClosed: () -> Unit) {
     Watch(Screen.Task(task.id))
     val actions = LocalActions.current
-    val today = LocalHere.current.today
+    val here = LocalHere.current
+    val today = here.today
     val open by actions.loomis.openTasks.collectAsStateWithLifecycle()
     val data = open[task.id]
     if (data == null) {
@@ -86,7 +98,7 @@ internal fun EditSheet(task: Task, field: Field, onClosed: () -> Unit) {
     val it = data.task
     // Labels are sent as a whole, so a quick second one builds on the first and not on what has arrived.
     var labels by remember { mutableStateOf<Set<String>?>(null) }
-    val now = Draft(it.state.id, it.priority, it.assignee?.id, labels ?: it.labels.mapTo(LinkedHashSet()) { label -> label.id }, it.due, data.start)
+    val now = Draft(it.state.id, it.priority, it.assignee?.id, labels ?: it.labels.mapTo(LinkedHashSet()) { label -> label.id }, it.due, it.dueMinute, data.start)
     FieldPicker(field, data.options, today, now, { next ->
         if (next == now) return@FieldPicker
         val change = { change: TaskChange, said: String -> actions.send(Call.EditTask(it.id, change), said, it.id) }
@@ -106,7 +118,14 @@ internal fun EditSheet(task: Task, field: Field, onClosed: () -> Unit) {
                 actions.send(Call.EditTask(it.id, TaskChange.Labels(next.labels.toList())), task = it.id, failed = { labels = null })
             }
             Field.Start -> change(TaskChange.Start(next.start), if (next.start == null) "Start date removed" else "Starts ${dueDay(next.start, today).inside}")
-            Field.Due -> actions.setDue(it, next.due, today)
+            Field.Due -> {
+                val day = next.due
+                if (day != null && next.dueMinute != now.dueMinute) {
+                    actions.setDueAt(it, day, next.dueMinute, here)
+                } else {
+                    actions.setDue(it, day, today)
+                }
+            }
         }
     }, onClosed)
 }

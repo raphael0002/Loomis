@@ -38,6 +38,7 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.among
+import com.loomis.mobile.ui.parts.clockTime
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.likelyDays
@@ -129,6 +130,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             assignee = who,
             labels = fields.labels.toList(),
             due = fields.due,
+            dueMinute = fields.dueMinute,
         )
         sending.send(call, "Task added") {
             haptics.confirm()
@@ -151,7 +153,9 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             days.forEach { (name, day) -> ChipButton(name, fields.due == day, { set(fields.copy(due = day)) }) }
             val other = fields.due?.takeIf { day -> days.none { it.second == day } }
             ChipButton(other?.let { shortDay(it, today) } ?: "Another date", other != null, { field = Field.Due })
-            ChipButton("No date", fields.due == null, { set(fields.copy(due = null)) })
+            ChipButton("No date", fields.due == null, { set(fields.copy(due = null, dueMinute = null)) })
+            val minute = fields.dueMinute
+            ChipButton(minute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Add a time", minute != null, { field = Field.Due })
         }
         Group("Who") {
             val me = session.me.id

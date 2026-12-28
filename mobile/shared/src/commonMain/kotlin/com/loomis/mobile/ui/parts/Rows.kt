@@ -129,7 +129,7 @@ internal fun Task.dueWord(today: Int, done: Boolean): Pair<String, Color> {
         done -> "Done" to colors.quiet
         day == null -> "No date" to colors.quiet
         dueGroup == DueGroup.Overdue -> "Overdue" to colors.bad.text
-        day == today -> "Today" to colors.warn.text
+        day == today -> (dueMinute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Today") to colors.warn.text
         else -> dueDay(day, today) to colors.quiet
     }
 }

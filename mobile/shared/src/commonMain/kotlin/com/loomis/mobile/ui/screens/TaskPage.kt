@@ -97,6 +97,7 @@ import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.parts.AboutBar
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Edit
 import com.loomis.mobile.ui.parts.EmojiPill
 import com.loomis.mobile.ui.parts.EmojiRow
@@ -124,6 +125,7 @@ import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WriteBar
 import com.loomis.mobile.ui.parts.clock
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.dueAt
 import com.loomis.mobile.ui.parts.dueDay
 import com.loomis.mobile.ui.parts.dueWord
 import com.loomis.mobile.ui.parts.elapsedSeconds
@@ -141,7 +143,6 @@ import com.loomis.mobile.ui.parts.rememberEdit
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.shakes
-import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.snug
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.tone
@@ -383,7 +384,7 @@ private fun Facts(data: TaskData) {
     val (due, tint) = task.dueWord(data.today, false)
     val facts = listOf(
         Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
-        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${shortDay(task.due ?: data.today, data.today)}" else due, if (tint == colors.quiet) colors.text else tint, edit(Field.Due)),
+        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, edit(Field.Due)),
         Fact("Time logged", hm(data.loggedMinutes), colors.text, if (task.canTrack) ({ go.logTime(task.id) }) else null),
         Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
         Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
@@ -480,12 +481,14 @@ private fun Description(value: String, hint: String, canEdit: Boolean, onSave: (
 /** A refused edit keeps its words, says so, and offers both ways out. */
 @Composable
 private fun NotSaved(edit: Edit, value: String, onSave: (String) -> Unit) {
+    var asking by rememberSaveable { mutableStateOf(false) }
     if (!edit.refused) return
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Not saved", Modifier.weight(1f), LoomisTheme.colors.bad.text, style = type(14f, Medium))
-        TextAction("Discard", { edit.discard(value) })
+        TextAction("Discard", { asking = true })
         TextAction("Try again", { onSave(edit.typed.trim()) })
     }
+    if (asking) Confirm("Discard what you wrote?", "It was not saved, and it cannot be brought back.", "Discard", { edit.discard(value) }, { asking = false })
 }
 
 /** Text that is edited where it stands; it saves when the person leaves it. */

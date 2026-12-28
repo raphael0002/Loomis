@@ -31,8 +31,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -247,6 +250,7 @@ data class Draft(
     val assignee: String? = null,
     val labels: Set<String> = emptySet(),
     val due: Int? = null,
+    val dueMinute: Int? = null,
     val start: Int? = null,
 )
 
@@ -278,7 +282,14 @@ fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChan
             several = true,
         )
         Field.Start -> DaySheet("When does it start?", draft.start, today, { onChange(draft.copy(start = it)) }, onClosed)
-        Field.Due -> DaySheet("When is it due?", draft.due, today, { onChange(draft.copy(due = it)) }, onClosed)
+        Field.Due -> DaySheet(
+            "When is it due?",
+            draft.due,
+            today,
+            { onChange(draft.copy(due = it, dueMinute = draft.dueMinute.takeIf { _ -> it != null })) },
+            onClosed,
+            time = DayTime(draft.dueMinute) { day, minute -> onChange(draft.copy(due = day, dueMinute = minute)) },
+        )
     }
 }
 
@@ -291,19 +302,26 @@ internal fun likelyDays(today: Int): List<Pair<String, Int>> {
         .distinctBy { it.second }.sortedBy { it.second }
 }
 
-/** The likely days first, then the calendar. */
+/** The time a day sheet asks for too, in minutes after midnight, and what takes it with its day. */
+internal class DayTime(val chosen: Int?, val onPick: (day: Int, minute: Int?) -> Unit)
+
+private enum class Asks { Likely, Date, Time }
+
+/** The likely days first, then the calendar, and the clock where a time counts. */
 @Composable
-internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false) {
+internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false, time: DayTime? = null) {
     val haptics = LocalHaptics.current
     // Time is logged on days that were, so there the calendar is all there is.
-    var calendar by remember { mutableStateOf(past) }
+    var asks by remember { mutableStateOf(if (past) Asks.Date else Asks.Likely) }
     Sheet(title, onClosed) { close ->
         val pick: (Int?) -> Unit = {
             haptics.tick()
             onPick(it)
             close()
         }
-        if (calendar) {
+        if (asks == Asks.Time && time != null) {
+            Clock(chosen, time, close)
+        } else if (asks == Asks.Date) {
             val state = rememberDatePickerState((chosen ?: today) * DAY_MS, selectableDates = if (past) Until(today) else DatePickerDefaults.AllDates)
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 DatePicker(
@@ -327,12 +345,48 @@ internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) ->
         } else {
             SheetRows {
                 likelyDays(today).forEach { (name, day) -> SheetRow(name, end = shortDay(day, today), chosen = day == chosen) { pick(day) } }
-                SheetRow("Another date", end = chosen?.takeIf { day -> likelyDays(today).none { it.second == day } }?.let { shortDay(it, today) }) { calendar = true }
+                SheetRow("Another date", end = chosen?.takeIf { day -> likelyDays(today).none { it.second == day } }?.let { shortDay(it, today) }) { asks = Asks.Date }
+                if (time != null) SheetRow("Time", end = time.chosen?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Any time") { asks = Asks.Time }
                 SheetRow("No date", chosen = chosen == null) { pick(null) }
             }
         }
     }
 }
+
+/** Sets the time on the [day] it has. Without one that is today, or tomorrow once the time has passed. */
+@Composable
+private fun Clock(day: Int?, time: DayTime, close: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val here = LocalHere.current
+    val colors = LoomisTheme.colors
+    val start = time.chosen ?: END_OF_WORK
+    val state = rememberTimePickerState(start / 60, start % 60, here.fullDay)
+    val pick = { minute: Int? ->
+        val now = (here.local(nowMs()).mod(DAY_MS) / 60_000).toInt()
+        haptics.tick()
+        time.onPick(day ?: if (minute != null && minute <= now) here.today + 1 else here.today, minute)
+        close()
+    }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+        Arrangement.spacedBy(10.dp),
+        Alignment.CenterHorizontally,
+    ) {
+        TimePicker(
+            state,
+            colors = TimePickerDefaults.colors(
+                clockDialColor = colors.track,
+                selectorColor = colors.accent,
+                periodSelectorBorderColor = colors.track,
+            ),
+        )
+        MainButton("Set time", { pick(state.hour * 60 + state.minute) })
+        if (time.chosen != null) WideButton("Any time that day", { pick(null) })
+    }
+}
+
+/** Where the clock starts: 5 in the afternoon. */
+private const val END_OF_WORK = 17 * 60
 
 private class Until(private val last: Int) : SelectableDates {
     override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis / DAY_MS <= last

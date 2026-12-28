@@ -113,6 +113,8 @@ data class Task(
     val assignee: Person? = null,
     val labels: List<Label>,
     val due: Int? = null,
+    /** The time it is due on that day, in minutes after midnight. */
+    val dueMinute: Int? = null,
     val dueGroup: DueGroup,
     val estimate: Int? = null,
     val subtasks: Progress,

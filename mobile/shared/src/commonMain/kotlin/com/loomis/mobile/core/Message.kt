@@ -116,6 +116,7 @@ sealed interface Call {
         val assignee: String? = null,
         val labels: List<String> = emptyList(),
         val due: Int? = null,
+        val dueMinute: Int? = null,
         val parent: String? = null,
     ) : Call
 
@@ -451,6 +452,11 @@ sealed interface TaskChange {
     @Serializable
     @SerialName("Due")
     data class Due(val value: Int?) : TaskChange
+
+    /** A day and the time on it, in minutes after midnight; no time is the whole day. */
+    @Serializable
+    @SerialName("DueAt")
+    data class DueAt(val day: Int, val minute: Int?) : TaskChange
 
     @Serializable
     @SerialName("Start")

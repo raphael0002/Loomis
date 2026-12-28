@@ -69,11 +69,20 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
     var looked by remember { mutableStateOf("Whether a newer Loomis is out") }
     if (asking) {
         return Confirm(
-            if (session.waiting == 1) "1 change is not sent yet" else "${session.waiting} changes are not sent yet",
-            "Signing out now loses what was not sent. To keep it, go online and wait a moment.",
-            "Sign out anyway",
+            when (session.waiting) {
+                0 -> "Sign out of Loomis?"
+                1 -> "1 change is not sent yet"
+                else -> "${session.waiting} changes are not sent yet"
+            },
+            if (session.waiting == 0) {
+                "This phone stops getting your notifications and calls until you sign in again."
+            } else {
+                "Signing out now loses what was not sent. To keep it, go online and wait a moment."
+            },
+            if (session.waiting == 0) "Sign out" else "Sign out anyway",
             { actions.send(Call.SignOut) },
             onClosed,
+            no = "Stay signed in",
         )
     }
     Sheet(session.me.name, onClosed) { close ->
@@ -140,7 +149,7 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 }
             }
             SheetRow("Server", session.server.substringAfter("://"), session.link.said, onClick = null)
-            SheetRow("Sign out", color = colors.bad.text) { if (session.waiting > 0) asking = true else actions.send(Call.SignOut) }
+            SheetRow("Sign out", color = colors.bad.text) { asking = true }
         }
     }
 }

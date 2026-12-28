@@ -53,6 +53,10 @@ internal fun dueDay(day: Int, today: Int): String = when (day - today) {
     else -> shortDay(day, today)
 }
 
+/** "Tomorrow, 5:00 pm", or the day alone when no time was given. */
+internal fun dueAt(day: Int, minute: Int?, here: Here): String =
+    listOfNotNull(dueDay(day, here.today), minute?.let { clockTime(it, here.fullDay) }).joinToString()
+
 /** The same words within a sentence: "today", but "Dec 11". */
 internal val String.inside: String
     get() = if (this == "Today" || this == "Tomorrow" || this == "Yesterday" || this == "Now") lowercase() else this
@@ -82,6 +86,9 @@ internal fun clock(seconds: Long): String {
     return "${seconds / 3600}:${two(seconds / 60 % 60)}:${two(seconds % 60)}"
 }
 
+/** "0:42", or "1:05:09" from an hour on. */
+internal fun callClock(seconds: Long): String = clock(seconds).let { if (seconds < 3600) it.substringAfter(':').removePrefix("0") else it }
+
 internal fun nowMs(): Long = Clock.System.now().toEpochMilliseconds()
 
 /** "Now", "9:42 am", "Yesterday", "Dec 9". */
@@ -95,14 +102,28 @@ internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
     return timeOf(ms, here)
 }
 
+internal fun dayOf(ms: Long, here: Here): Int = here.local(ms).floorDiv(DAY_MS).toInt()
+
+/** "Today", "Yesterday", else the date. */
+internal fun pastDay(day: Int, today: Int): String = when (day) {
+    today -> "Today"
+    today - 1 -> "Yesterday"
+    else -> shortDay(day, today)
+}
+
 /** "9:42 am", or "9:42" on a phone that counts to 24. */
 internal fun timeOf(ms: Long, here: Here): String {
     val local = here.local(ms)
-    val minutes = (local.mod(DAY_MS) / 60_000).toInt()
+    return clockTime((local.mod(DAY_MS) / 60_000).toInt(), here.fullDay)
+}
+
+/** The same for [minutes] after midnight. */
+internal fun clockTime(minutes: Int, fullDay: Boolean): String {
     val hour = minutes / 60
     val end = (minutes % 60).toString().padStart(2, '0')
-    if (here.fullDay) return "$hour:$end"
-    return "${(hour + 11) % 12 + 1}:$end ${if (hour < 12) "am" else "pm"}"
+    if (fullDay) return "$hour:$end"
+    // The two never stand on different lines.
+    return "${(hour + 11) % 12 + 1}:$end\u00A0${if (hour < 12) "am" else "pm"}"
 }
 
 internal val Presence.label: String
