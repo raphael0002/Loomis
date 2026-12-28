@@ -1,7 +1,7 @@
 //! The call of a voice channel: joining it, coming back when it is lost, its controls at the
 //! sidebar's foot on every page, and the microphone test of Settings.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -10,11 +10,18 @@ use domain::{ChannelId, UserId};
 use gpui_kit::{AsyncApp, Context, Div, Stateful, Task, WeakEntity, prelude::*};
 use protocol::{JoinVoice, VoicePass};
 use tokio::sync::{oneshot, watch};
-use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State};
+use voice::{Call, Check, Devices, End, Heard, Microphone, Setup, Stage, State, Talking};
+
+use hear::Talk;
 
 use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
+use crate::{
+    keys::talk::TalkKey,
+    sound::{Sound as Noise, Sounds, Way},
+};
 
 mod bar;
+mod hear;
 
 pub(super) use bar::{bar, rail};
 
@@ -152,11 +159,16 @@ pub(super) enum Line {
     Speaker,
 }
 
+/// Takes a talk key; `None` when another program has it.
+type Hold = Box<dyn Fn(&str) -> Option<TalkKey>>;
+
 /// The way to the computer's sound, which a test replaces.
 struct Sound {
     join: Box<dyn Fn(VoicePass, Setup) -> Call>,
     check: Box<dyn Fn(Setup) -> Check>,
     devices: Box<dyn Fn() -> oneshot::Receiver<Option<Devices>>>,
+    play: Box<dyn FnMut(Noise, Way)>,
+    hold: Hold,
 }
 
 struct Current {
@@ -169,6 +181,8 @@ struct Current {
     tries: Tries,
     /// Since when they are in without a break.
     since: Option<Instant>,
+    /// Who was in it at the last look, once this person was.
+    people: Option<BTreeSet<UserId>>,
     /// Follows the call; dropping it ends the following.
     follow: Task<()>,
 }
@@ -204,22 +218,31 @@ pub(super) struct Calls {
     ended: Option<(ChannelId, Why)>,
     muted: bool,
     deaf: bool,
+    talk: Talk,
     testing: Option<Testing>,
     sound: Sound,
 }
 
 impl Calls {
     pub(super) fn new() -> Self {
+        let mut sounds = Sounds::default();
         Self {
             current: None,
             ended: None,
             muted: false,
             deaf: false,
+            talk: Talk::default(),
             testing: None,
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
                 devices: Box::new(voice::devices),
+                play: Box::new(move |sound, way| {
+                    if !cfg!(test) {
+                        sounds.play(sound, way);
+                    }
+                }),
+                hold: Box::new(TalkKey::take),
             },
         }
     }
@@ -257,7 +280,7 @@ impl Workspace {
     }
 
     pub(super) fn join_call(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
-        self.leave_call(cx);
+        self.engine.set_voice(None);
         self.calls.stop_test();
         self.calls.ended = None;
         // Hearing nobody in a new call would look like a broken one.
@@ -269,14 +292,19 @@ impl Workspace {
             state: State::default(),
             tries: Tries::default(),
             since: None,
+            people: None,
             follow: Task::ready(()),
         });
         self.enter(Duration::ZERO, cx);
     }
 
     pub(super) fn leave_call(&mut self, cx: &mut Context<Self>) {
-        if self.calls.current.take().is_some() {
+        if let Some(current) = self.calls.current.take() {
             self.engine.set_voice(None);
+            self.follow_talk_key(cx);
+            if current.tries.began {
+                self.hear(Noise::Leave);
+            }
             cx.notify();
         }
     }
@@ -310,7 +338,9 @@ impl Workspace {
         } else {
             calls.muted = true;
         }
+        let muted = calls.muted;
         self.pass_setup(cx);
+        self.hear(if muted { Noise::Mute } else { Noise::Unmute });
     }
 
     fn toggle_sound(&mut self, cx: &mut Context<Self>) {
@@ -319,6 +349,11 @@ impl Workspace {
         }
         self.calls.deaf = !self.calls.deaf;
         self.pass_setup(cx);
+        self.hear(if self.calls.deaf {
+            Noise::DeafOn
+        } else {
+            Noise::DeafOff
+        });
     }
 
     /// Follows what came in: the right to speak goes with a new pass, and the microphone test does
@@ -333,6 +368,7 @@ impl Workspace {
         {
             self.enter(Duration::ZERO, cx);
         }
+        self.hear_people();
     }
 
     fn may_speak(&self, channel: ChannelId) -> bool {
@@ -350,7 +386,9 @@ impl Workspace {
             deaf: self.calls.deaf,
             microphone: id(self.prefs.microphone()),
             speaker: id(self.prefs.speaker()),
-            ..Setup::default()
+            talking: self.calls.talk.talking(),
+            volumes: self.prefs.calls().volumes(),
+            volume: Some(self.prefs.calls().volume),
         }
     }
 
@@ -375,6 +413,7 @@ impl Workspace {
         // The old one leaves before the new one joins.
         current.call = None;
         current.since = None;
+        current.people = None;
         current.state = State::default();
         let (channel, again) = (current.channel, current.tries.began);
         current.follow = cx.spawn(async move |this, cx| {
@@ -382,6 +421,7 @@ impl Workspace {
             // The window may be gone, and the call with it.
             let _ = this.update(cx, |this, cx| this.call_ended(why, cx));
         });
+        self.follow_talk_key(cx);
         cx.notify();
     }
 
@@ -391,6 +431,7 @@ impl Workspace {
             return;
         };
         let before = current.trouble();
+        let sound = hear::change(current, current.state.stage, state.stage);
         current.state = state;
         if current.state.stage == Stage::In && current.since.is_none() {
             current.since = Some(Instant::now());
@@ -403,6 +444,10 @@ impl Workspace {
         {
             self.show_toast(trouble, cx);
         }
+        if let Some(sound) = sound {
+            self.hear(sound);
+        }
+        self.hear_people();
         cx.notify();
     }
 
@@ -411,14 +456,22 @@ impl Workspace {
             return;
         };
         let held = current.since.take().map(|since| since.elapsed());
+        let lost = current.state.stage == Stage::In;
         let next = current.tries.after(why, held);
         // Nobody hears them now, so nobody should see them there.
         self.engine.set_voice(None);
         match next {
-            Next::Again(wait) => self.enter(wait, cx),
+            Next::Again(wait) => {
+                if lost {
+                    self.hear(Noise::Lost);
+                }
+                self.enter(wait, cx);
+            }
             Next::End(why) => {
                 self.calls.ended = Some((current.channel, why));
                 self.calls.current = None;
+                self.follow_talk_key(cx);
+                self.hear(hear::end(why));
                 if self.prefs.hidden() {
                     self.show_toast(why.text(), cx);
                 }
@@ -469,6 +522,7 @@ impl Workspace {
         let setup = Setup {
             muted: false,
             deaf: false,
+            talking: Talking::Always,
             ..self.call_setup(true)
         };
         let check = (self.calls.sound.check)(setup);

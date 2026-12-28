@@ -117,6 +117,9 @@ pub(super) struct People {
     /// What was plugged in when a list of devices last opened.
     sound: voice::Devices,
     looking: Option<gpui_kit::Task<()>>,
+    levels: sound::Levels,
+    /// Waits for the key that becomes the talk key.
+    recording: Option<Subscription>,
     _find: Subscription,
 }
 
@@ -124,6 +127,7 @@ pub(super) struct People {
 pub(super) enum Section {
     Profile,
     Preferences,
+    Voice,
     Shortcuts,
     General,
     Members,
@@ -135,9 +139,10 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Profile,
         Self::Preferences,
+        Self::Voice,
         Self::Shortcuts,
         Self::General,
         Self::Members,
@@ -150,7 +155,15 @@ impl Section {
 
     /// The list's groups, each with its sections.
     const GROUPS: [(&str, &[Self]); 3] = [
-        ("You", &[Self::Profile, Self::Preferences, Self::Shortcuts]),
+        (
+            "You",
+            &[
+                Self::Profile,
+                Self::Preferences,
+                Self::Voice,
+                Self::Shortcuts,
+            ],
+        ),
         (
             "Workspace",
             &[
@@ -169,6 +182,7 @@ impl Section {
         match self {
             Self::Profile => ("settings-profile", "Profile", Icon::User),
             Self::Preferences => ("settings-preferences", "Preferences", Icon::NavPreferences),
+            Self::Voice => ("settings-voice", "Voice and sounds", Icon::Headphones),
             Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
             Self::General => ("settings-general", "General", Icon::Settings),
             Self::Members => ("settings-members", "Members", Icon::NavMembers),
@@ -267,6 +281,8 @@ impl Workspace {
                 email: Asked::default(),
                 sound: voice::Devices::default(),
                 looking: None,
+                levels: sound::Levels::new(self.prefs.calls(), cx),
+                recording: None,
                 link: Asked::default(),
                 connecting: None,
                 _find: typed,
@@ -297,6 +313,7 @@ impl Workspace {
         match section {
             Section::Profile
             | Section::Preferences
+            | Section::Voice
             | Section::Shortcuts
             | Section::Integrations => true,
             Section::General => runs || roles || self.may_rates(),
@@ -398,6 +415,7 @@ impl Workspace {
         let mut listed = self.sections().into_iter();
         if let Some(people) = &mut self.people {
             people.section = section;
+            people.recording = None;
             // Asked again each time, as others change them.
             match section {
                 Section::Preferences => people.email = Asked::default(),
@@ -598,6 +616,7 @@ pub(super) fn render(
     let body = match section {
         Section::Profile => profile::render(this, &p, cx)?,
         Section::Preferences => general::preferences(this, &p, window, cx),
+        Section::Voice => sound::voice(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(this.may_create_project(), &p),
         Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
@@ -681,8 +700,14 @@ fn nav(
     let page = tokens::page(p.mode);
     let people = this.people.as_ref()?;
     let tabs = &people.tabs;
+    let calls = this.engine.model().voice_offered();
     let mut item = |at: Section| {
         let (id, name, icon) = at.look();
+        let name = if at == Section::Voice {
+            sound::title(calls)
+        } else {
+            name
+        };
         kit::paged(p, |page| {
             section_item(id, (name, icon), at == section, page)
         })

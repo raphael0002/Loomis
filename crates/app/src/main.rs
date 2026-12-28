@@ -13,6 +13,7 @@ mod motion;
 mod paths;
 mod scale;
 mod shell;
+mod sound;
 mod spots;
 mod theme;
 mod tray;

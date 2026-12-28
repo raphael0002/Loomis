@@ -8,6 +8,8 @@ use std::{
 
 use gpui_kit::{Action, KeyBinding};
 
+pub(crate) mod talk;
+
 pub(crate) const MAC: bool = cfg!(target_os = "macos");
 
 /// Binds `keys`, written the Windows way.

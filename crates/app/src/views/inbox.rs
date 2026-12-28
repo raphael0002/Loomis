@@ -41,7 +41,7 @@ use super::{
     project_header, scroll,
     thread::{NOT_IN_PROJECT, ago},
 };
-use crate::{icons::Icon, theme, ui, ui::tokens};
+use crate::{icons::Icon, sound::Sound, theme, ui, ui::tokens};
 
 /// The page's least width for the list, the conversation and the details side by side.
 const ROOMY: f32 = 980.;
@@ -841,12 +841,21 @@ impl Workspace {
     /// with a Windows toast. Old ones (back from a night offline) only wait in the Inbox.
     pub(super) fn announce_arrivals(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = now_ms();
+        // One for all that came together.
+        let mut sound = None;
         while let Ok(row) = self.engine.arrivals().try_recv() {
             let told = describe(&self.engine.model(), &row);
             if let Some((text, at)) = told
                 && toast_worthy(at, now)
             {
                 self.tell(text, window, cx);
+                let mention =
+                    matches!(row, Row::Notification(row) if row.kind == NotificationKind::Mention);
+                sound = sound.max(Some(if mention {
+                    Sound::Mention
+                } else {
+                    Sound::Message
+                }));
             }
         }
         while let Ok(row) = self.engine.rings().try_recv() {
@@ -854,14 +863,19 @@ impl Workspace {
             if !toast_worthy(row.created_ms, now) || self.sees(&row, window) {
                 continue;
             }
-            let text = {
+            let (text, mine) = {
                 let model = self.engine.model();
                 let author = model.member(row.author);
                 let author = author.map_or("Someone", |m| conversation::first_name(&m.name));
                 let place = chat::place_name(&model, row.channel);
-                format!("{author} {place}: {}", chat::summary(&model, &row))
+                let text = format!("{author} {place}: {}", chat::summary(&model, &row));
+                (text, row.mentions.contains(&model.me()))
             };
             self.tell(text, window, cx);
+            sound = sound.max(Some(if mine { Sound::Mention } else { Sound::Message }));
+        }
+        if let Some(sound) = sound {
+            self.hear(sound);
         }
     }
 

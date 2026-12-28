@@ -20,6 +20,8 @@ domain = { path = "crates/domain" }
 emojis = "=0.9.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 getrandom = "=0.4.4"
+# The talk key of calls, which works while another program is in front.
+global-hotkey = "=0.11.0"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-kit = "=0.13.0"
 # Only for its switch: the picture of the window that the theme change needs (theme/wave.rs).
@@ -37,6 +39,8 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 # LiveKit brings a second TLS library beside ours; this picks which one is used.
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-native-certs = "=0.8.5"
+# Only its playing part: the sounds of Loomis are plain files it reads itself (sound.rs).
+rodio = { version = "=0.23.0", default-features = false, features = ["playback"] }
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 rmp-serde = "=1.3.1"
 serde = { version = "=1.0.230", features = ["derive"] }

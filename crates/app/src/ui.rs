@@ -1,6 +1,7 @@
 //! Controls in the reference's style (docs/milestones/UX-01.md), shared by every screen so they
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
+pub(crate) mod level;
 pub(crate) mod tokens;
 
 use crate::scale::px;
