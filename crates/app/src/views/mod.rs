@@ -2281,7 +2281,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &LogOut, window, cx| this.ask_sign_out(window, cx)))
-            .capture_any_mouse_down(|event, _, _| spots::press(event.position))
+            .child(spots::presses())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);

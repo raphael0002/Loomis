@@ -37,10 +37,21 @@ pub(crate) fn redraw() {
     });
 }
 
-/// A press anywhere; the window sees it before the control under it does.
-pub(crate) fn press(at: Point<Pixels>) {
-    let here = Bounds::new(at, size(px(0.), px(0.)));
-    SPOTS.with_borrow_mut(|spots| spots.pressed = Some(here));
+/// The window's first child: hears every press before the control under it does, one in a sheet
+/// that covers the page too.
+pub(crate) fn presses() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, (), window, _| {
+            window.on_mouse_event(|event: &MouseDownEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture {
+                    let here = Bounds::new(event.position, size(px(0.), px(0.)));
+                    SPOTS.with_borrow_mut(|spots| spots.pressed = Some(here));
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 /// Enter or Space on a control that has no handle of its own to be found by.
