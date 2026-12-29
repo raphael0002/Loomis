@@ -126,15 +126,13 @@ impl Workspace {
                 },
             })
             .collect();
-        if to.before.is_some() || coming.is_empty() {
-            if order == BacklogOrder::Manual {
-                let items: Vec<_> = moving.iter().map(|(_, item)| item.as_ref()).collect();
-                ops.extend(self.arrange_ops(&target.items, &items, to.before));
-            } else if coming.is_empty() && to.before.is_some() {
-                let by = order_name(order).to_lowercase();
-                let text = format!("Sorted by {by}. Sort by Your order to arrange tasks by hand.");
-                return self.show_toast(text, cx);
-            }
+        if order == BacklogOrder::Manual {
+            let items: Vec<_> = moving.iter().map(|(_, item)| item.as_ref()).collect();
+            ops.extend(self.arrange_ops(&target.items, &items, to.before));
+        } else if coming.is_empty() && to.before.is_some() {
+            let by = order_name(order).to_lowercase();
+            let text = format!("Sorted by {by}. Sort by Your order to arrange tasks by hand.");
+            return self.show_toast(text, cx);
         }
         let text = match (&coming[..], &target.sprint) {
             ([], _) => None,

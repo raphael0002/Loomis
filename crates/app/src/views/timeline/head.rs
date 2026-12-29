@@ -54,7 +54,6 @@ pub(super) fn render(
             this,
             project,
             ("timeline-team", new_task),
-            window,
             p,
             cx,
         ))

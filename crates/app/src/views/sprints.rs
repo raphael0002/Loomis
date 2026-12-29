@@ -15,11 +15,11 @@ pub(super) mod start;
 mod tasks;
 mod toolbar;
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use client::Insights as Loaded;
 use domain::{
-    CycleId, CyclePhase, Day, IssueId, ProjectId, SprintPoints, StatusCategory, UserId, phase,
+    CycleId, CyclePhase, Day, IssueId, ProjectId, SprintPoints, StatusCategory, UserId,
     velocity_tenths,
 };
 use gpui_kit::{
@@ -89,6 +89,16 @@ pub(super) struct Screen {
     insights: (bool, FocusHandle),
 }
 
+/// What the sprints were read from, and they.
+pub(super) type Kept = RefCell<Option<((u64, ProjectId, Day), Rc<Sprints>)>>;
+
+/// The dialog over the page went by itself: the keyboard is back where it was.
+fn give_back(back: Option<FocusHandle>, window: &Window, cx: &mut Context<Workspace>) {
+    if let Some(back) = back {
+        cx.defer_in(window, move |_, window, cx| back.focus(window, cx));
+    }
+}
+
 pub(super) fn actions(
     root: gpui_kit::Stateful<gpui_kit::Div>,
     cx: &mut Context<Workspace>,
@@ -149,7 +159,7 @@ impl Sprint {
 }
 
 /// What the page shows of the project's sprints.
-struct Sprints {
+pub(super) struct Sprints {
     current: Option<Sprint>,
     next: Option<Sprint>,
     /// The ended ones, oldest first.
@@ -282,9 +292,22 @@ impl Workspace {
         }
     }
 
-    fn read_sprints(&self, project: ProjectId) -> Sprints {
+    /// The project's sprints, read again only when something in the workspace has changed.
+    fn read_sprints(&self, project: ProjectId) -> Rc<Sprints> {
+        let from = (self.engine.watch().borrow().version, project, today());
+        let mut kept = self.sprints_read.borrow_mut();
+        match &*kept {
+            Some((known, sprints)) if *known == from => sprints.clone(),
+            _ => {
+                let sprints = Rc::new(self.sprints_on(project, from.2));
+                *kept = Some((from, sprints.clone()));
+                sprints
+            }
+        }
+    }
+
+    fn sprints_on(&self, project: ProjectId, day: Day) -> Sprints {
         let model = self.engine.model();
-        let day = today();
         let slots = avatar_slots(&model);
         let states: std::collections::HashMap<_, _> =
             model.states().map(|state| (state.id, state)).collect();
@@ -307,7 +330,7 @@ impl Workspace {
                 goal: cycle.goal.clone(),
                 starts: cycle.starts,
                 ends: cycle.ends,
-                phase: phase(cycle.starts, cycle.ends, cycle.completed, day),
+                phase: model.cycle_phase(cycle, day),
                 points: SprintPoints::default(),
                 counts: SprintPoints::default(),
                 tasks: Vec::new(),
@@ -454,7 +477,7 @@ pub(super) fn render(
     };
     // Past sprints are not about the running one.
     let shown = (sprints.current.as_ref()).filter(|_| tab == Tab::Active);
-    let header = header(this, project, (&sprints, shown), window, &p, cx);
+    let header = header(this, project, (&sprints, shown), &p, cx);
     let toolbar = toolbar::bar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
@@ -661,7 +684,6 @@ fn header(
     this: &mut Workspace,
     project: ProjectId,
     (sprints, shown): (&Sprints, Option<&Sprint>),
-    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -669,7 +691,7 @@ fn header(
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
     let complete = complete.flatten().map(IntoElement::into_any_element);
-    let top = project_header::top(this, project, ("sprints-team", complete), window, p, cx);
+    let top = project_header::top(this, project, ("sprints-team", complete), p, cx);
     let named = shown.map(|sprint| {
         div()
             .flex()

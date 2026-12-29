@@ -567,7 +567,7 @@ pub(super) fn render(
     let entries = this.entries(project);
     let width = this.page_width(window) - 56.;
     let main = may.then(|| tools::main(this, &p, cx)).flatten();
-    let header = project_header::top(this, project, ("docs-team", main), window, &p, cx);
+    let header = project_header::top(this, project, ("docs-team", main), &p, cx);
     let filled = this.docs_are_filled(project);
     let tree = (filled && width >= tree::FROM).then(|| tree::render(this, project, may, &page, cx));
     let trash = this.docs.as_ref()?.place == Place::Trash;

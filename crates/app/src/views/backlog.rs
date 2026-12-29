@@ -8,7 +8,7 @@ use std::{
 
 use domain::{
     Action, BacklogOrder, CycleId, CyclePhase, Day, IssueId, IssueType, Priority, ProjectId,
-    SortKey, StatusCategory, Target, UserId, can, in_backlog, phase, plan_target,
+    SortKey, StatusCategory, Target, UserId, can, in_backlog, plan_target,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, Pixels, Point, Rgba, Role,
@@ -179,10 +179,10 @@ impl Item {
 }
 
 /// The running sprint and every coming one: their tasks are planned already.
-pub(super) fn open_sprints(cycles: &[&protocol::CycleRow], day: Day) -> HashSet<CycleId> {
+pub(super) fn open_sprints(cycles: &[&protocol::CycleRow]) -> HashSet<CycleId> {
     cycles
         .iter()
-        .filter(|cycle| phase(cycle.starts, cycle.ends, cycle.completed, day) != CyclePhase::Ended)
+        .filter(|cycle| cycle.completed.is_none())
         .map(|cycle| cycle.id)
         .collect()
 }
@@ -274,9 +274,7 @@ impl Plan {
         let slots = avatar_slots(&model);
         let states: HashMap<_, _> = model.states().map(|state| (state.id, state)).collect();
         let cycles = model.cycles(source.project);
-        let phase_of = |cycle: &protocol::CycleRow| {
-            phase(cycle.starts, cycle.ends, cycle.completed, source.today)
-        };
+        let phase_of = |cycle: &protocol::CycleRow| model.cycle_phase(cycle, source.today);
         let target = plan_target(&cycles, |cycle| phase_of(cycle));
         let next = target.filter(|cycle| phase_of(cycle) == CyclePhase::Upcoming);
         let mut open: Vec<_> = cycles
@@ -546,7 +544,7 @@ pub(super) fn render(
             .child(ui::words("Create sprint"))
             .into_any_element()
     });
-    let header = project_header::top(this, project, ("backlog-team", create), window, &p, cx);
+    let header = project_header::top(this, project, ("backlog-team", create), &p, cx);
     let none = (plan.groups.len() == 1).then(|| no_sprint(may.1, &tokens::page(p.mode)));
     let mut listed = Vec::new();
     let mut groups = Vec::new();

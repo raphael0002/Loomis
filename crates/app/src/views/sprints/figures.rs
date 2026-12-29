@@ -41,6 +41,8 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
         match sprint.ends.days() - day.days() {
             0 => "Last day".to_owned(),
             1 => "1 day left".to_owned(),
+            -1 => "1 day over".to_owned(),
+            left if left < 0 => format!("{} days over", left.unsigned_abs()),
             left => format!("{left} days left"),
         },
         format!("Day {at} of {length}"),
