@@ -26,8 +26,10 @@ mod chat;
 pub(crate) mod home;
 mod listing;
 mod plans;
+mod project;
 mod reports;
 mod sprints;
+mod team;
 mod time;
 mod voice;
 
@@ -111,6 +113,14 @@ impl<'a> View<'a> {
             Screen::Sprints { id, order } => self
                 .sprints(id, order)
                 .map_or(Event::Gone { screen }, Event::Sprints),
+            Screen::People => Event::People(self.everyone()),
+            Screen::Member { user } => self
+                .member_data(user)
+                .map_or(Event::Gone { screen }, |data| Event::Member(Box::new(data))),
+            Screen::Roles => Event::Roles(self.roles()),
+            Screen::Settings { id } => self.settings(id).map_or(Event::Gone { screen }, |data| {
+                Event::Settings(Box::new(data))
+            }),
             Screen::Inbox => Event::Inbox(self.inbox()),
             Screen::Chats => Event::Chats(self.chats()),
             Screen::Chat { channel, thread } => self
@@ -389,6 +399,7 @@ impl<'a> View<'a> {
                 .model
                 .actor(None)
                 .is_some_and(|me| can_create_project(&me)),
+            archived: self.restorable(),
         }
     }
 

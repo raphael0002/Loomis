@@ -7,9 +7,9 @@ use domain::{
 use protocol::{CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, end_of, permit, sentence};
+use super::{GONE, NOT_ALLOWED, UNEXPECTED, end_of, patch, permit, sentence};
 use crate::{
-    message::{Call, Task, Tie},
+    message::{Call, Task, TaskChange, Tie},
     screens::View,
 };
 
@@ -117,8 +117,28 @@ fn loops(model: &Model, first: &IssueRow, then: IssueId) -> bool {
         .loops(PlanItem::Issue(first.id), PlanItem::Issue(then))
 }
 
+/// One thing of a task changed.
+pub(super) fn edited(
+    model: &Model,
+    view: &View<'_>,
+    id: IssueId,
+    change: TaskChange,
+) -> Result<Vec<Op>, String> {
+    permit(model, view, id, Action::EditIssue)?;
+    if let TaskChange::Parent {
+        value: Some(parent),
+    } = change
+    {
+        check_parent(model, id, parent)?;
+    }
+    Ok(vec![Op::UpdateIssue {
+        id,
+        patch: patch(change)?,
+    }])
+}
+
 /// Checks that `task` can be a step of `parent`.
-pub(super) fn check_parent(model: &Model, task: IssueId, parent: IssueId) -> Result<(), String> {
+fn check_parent(model: &Model, task: IssueId, parent: IssueId) -> Result<(), String> {
     let over = model.issue(parent).ok_or(GONE)?;
     if model.issue(task).ok_or(GONE)?.project != over.project {
         return Err("A task and its steps belong to one project.".into());
