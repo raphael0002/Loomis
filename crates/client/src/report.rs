@@ -3,8 +3,8 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use domain::{
     Billing as DomainBilling, Currency, Expense, Forecast, IssueWork, Money, Profit, ProfitInput,
-    ProjectId, Rate, Spend, StatusCategory, forecast, grouped, profitability, progress_percent,
-    progress_step,
+    ProjectId, Rate, Spend, StatusCategory, csv_cell, forecast, grouped, profitability,
+    progress_percent, progress_step,
 };
 use protocol::{Billing, BudgetKind};
 
@@ -45,15 +45,6 @@ pub fn hours_text(minutes: i64) -> String {
     format!("{}.{:02}", minutes / 60, (minutes % 60) * 100 / 60)
 }
 
-/// One field, quoted when it holds a comma, quote or newline; inner quotes double.
-fn field(text: &str) -> String {
-    if text.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text.to_owned()
-    }
-}
-
 /// The report as CSV: a header naming the currency, then one row per project.
 pub fn csv(lines: &[Line], currency: Currency) -> String {
     let mut out = format!(
@@ -64,7 +55,7 @@ pub fn csv(lines: &[Line], currency: Currency) -> String {
         let amount = |minor: i64| amount_text(minor, currency);
         let margin = line.margin.map_or_else(String::new, |m| m.to_string());
         let row = [
-            field(&line.project),
+            csv_cell(&line.project),
             hours_text(line.minutes),
             amount(line.cost),
             amount(line.expenses),
@@ -98,7 +89,7 @@ pub fn time_csv(rows: &[(String, i64, Option<u32>)]) -> String {
         let _ = write!(
             out,
             "{},{},{used}\r\n",
-            field(project),
+            csv_cell(project),
             hours_text(*minutes)
         );
     }
