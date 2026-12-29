@@ -19,7 +19,7 @@ use super::{
     picker::{Choice, Picker, Typed, Value},
     project_header::health_text,
 };
-use crate::{icons::Icon, theme::PROJECT_COLORS};
+use crate::{components::menu::row, icons::Icon, theme::PROJECT_COLORS};
 
 /// The names of `PROJECT_COLORS`, in its order.
 const COLOR_NAMES: [&str; PROJECT_COLORS.len()] =
@@ -64,14 +64,14 @@ fn on_project(
 /// The project menu. Each item is the action its key runs, sent to what holds `focus`.
 pub(super) fn project_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
     menu.action_context(focus)
-        .menu("Rename…", Box::new(RenameProject))
-        .menu("Colour…", Box::new(ChangeProjectColor))
-        .menu("Lead…", Box::new(SetProjectLead))
-        .menu("Health…", Box::new(SetProjectHealth))
+        .item(row(Icon::Edit, "Rename…", RenameProject))
+        .item(row(Icon::NavPreferences, "Colour…", ChangeProjectColor))
+        .item(row(Icon::User, "Lead…", SetProjectLead))
+        .item(row(Icon::Trend, "Health…", SetProjectHealth))
         .separator()
-        .menu("Import tasks…", Box::new(ImportTasks))
+        .item(row(Icon::Csv, "Import tasks…", ImportTasks))
         .separator()
-        .menu("Archive project", Box::new(ArchiveProject))
+        .item(row(Icon::Bin, "Archive project", ArchiveProject).danger())
 }
 
 /// `row`, which stands for `project`: the commands act on that project while `focus` is on the

@@ -4,7 +4,7 @@ use crate::keys::hint;
 use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
-use client::Engine;
+use client::{Engine, PinTarget};
 use domain::{
     BulkMove, DueGroup, Grouping, IssueId, MembershipStatus, MilestoneId, Order, Priority,
     ProjectId, Ranked, StatusCategory, UserId, WorkflowStateId, bulk_target, can_create_project,
@@ -24,7 +24,7 @@ use gpui_kit::{
 use protocol::{IssueRow, Op, StateRow};
 
 use super::{
-    ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
+    ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickCycle, PickDue, PickLabels,
     PickMilestone, PickPriority, PickRelease, PickStart, PickStatus, TogglePin, ToggleTimer,
     Workspace, board,
     mine::Kind,
@@ -34,7 +34,7 @@ use super::{
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::{icons::Icon, spots, theme, ui, ui::tokens};
+use crate::{components::menu::row, icons::Icon, spots, theme, ui, ui::tokens};
 
 /// A task row and a group row, as the design draws them (`Main.dc.html:162-164`).
 pub(super) const ISSUE_ROW: f32 = 44.;
@@ -1785,24 +1785,56 @@ pub(super) fn table(
         .children(ui::corners(14., page.b1, p.surface))
 }
 
+/// What of a task its menu's words depend on.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    timed: bool,
+    pinned: bool,
+    archived: bool,
+}
+
+impl Workspace {
+    fn menu_now(&self, id: IssueId) -> Now {
+        let model = self.engine.model();
+        Now {
+            timed: model.running_timer().is_some_and(|on| on.issue == id),
+            pinned: self.prefs.pinned(PinTarget::Issue(id)),
+            archived: model.issue(id).is_some_and(|issue| issue.archived),
+        }
+    }
+}
+
 /// The issue menu, from a right-click or Shift+F10 on a row or card. Each item is the action
 /// its key runs on the selected issue, so the menu shows that key too.
-pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
+fn issue_menu(menu: PopupMenu, focus: FocusHandle, now: Now) -> PopupMenu {
+    let timer = if now.timed {
+        row(Icon::Stop, "Stop timer", ToggleTimer)
+    } else {
+        row(Icon::Play, "Start timer", ToggleTimer)
+    };
+    let pin = if now.pinned { "Unpin" } else { "Pin" };
+    let end = if now.archived {
+        row(Icon::Undo, "Restore", ArchiveIssue)
+    } else {
+        row(Icon::Trash, "Delete", ArchiveIssue).danger()
+    };
     menu.action_context(focus)
-        .menu("Status…", Box::new(PickStatus))
-        .menu("Priority…", Box::new(PickPriority))
-        .menu("Assignee…", Box::new(PickAssignee))
-        .menu("Labels…", Box::new(PickLabels))
-        .menu("Start date…", Box::new(PickStart))
-        .menu("Due date…", Box::new(PickDue))
-        .menu("Milestone…", Box::new(PickMilestone))
-        .menu("Release…", Box::new(PickRelease))
+        .item(row(Icon::StatusTodo, "Status…", PickStatus))
+        .item(row(Icon::Bars, "Priority…", PickPriority))
+        .item(row(Icon::User, "Assignee…", PickAssignee))
+        .item(row(Icon::Tag, "Labels…", PickLabels))
         .separator()
-        .menu("Start or stop timer", Box::new(ToggleTimer))
-        .menu("Copy branch name", Box::new(CopyBranch))
-        .menu("Pin or unpin", Box::new(TogglePin))
+        .item(row(Icon::Clock, "Start date…", PickStart))
+        .item(row(Icon::Calendar, "Due date…", PickDue))
+        .item(row(Icon::Sprint, "Sprint…", PickCycle))
+        .item(row(Icon::Flag, "Milestone…", PickMilestone))
+        .item(row(Icon::Release, "Release…", PickRelease))
         .separator()
-        .menu("Delete or restore", Box::new(ArchiveIssue))
+        .item(timer)
+        .item(row(Icon::PullOpen, "Copy branch name", CopyBranch))
+        .item(row(Icon::Pin, pin, TogglePin))
+        .separator()
+        .item(end)
 }
 
 /// The issue menu on a row or card. A right-press first selects the issue with `select` and
@@ -1826,7 +1858,11 @@ pub(super) fn with_issue_menu(
         )
         .context_menu({
             let focus = focus.clone();
-            move |menu, _, _| issue_menu(menu, focus.clone())
+            let workspace = cx.weak_entity();
+            move |menu, _, cx| {
+                let now = workspace.read_with(cx, |this, _| this.menu_now(id));
+                issue_menu(menu, focus.clone(), now.unwrap_or_default())
+            }
         })
 }
 
