@@ -21,7 +21,7 @@ mod update;
 
 pub use auth::{Auth, AuthError, random_secret};
 pub use cache::{Cache, CacheError};
-pub use clock::now_ms;
+pub use clock::{now_ms, time_zones};
 pub use device::Draft;
 pub use engine::{
     Asked, Config, Connection, Engine, EngineError, OUTBOX_MAX, Rejection, Status, Trouble,
@@ -33,8 +33,8 @@ pub use files::{
 pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll};
 pub use http::{HOSTED_SERVER, address};
 pub use model::{
-    Delivery, History, Hit, Insights, InsightsOf, Model, Moved, Replied, Shelf, Unread, shelf_of,
-    shelve,
+    Delivery, History, Hit, Insights, InsightsOf, Makers, Model, Moved, Replied, Shelf, Unread,
+    hook_host, shelf_of, shelve,
 };
 pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};

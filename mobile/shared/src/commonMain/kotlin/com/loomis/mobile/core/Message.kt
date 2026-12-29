@@ -8,6 +8,7 @@ import com.loomis.mobile.ui.model.ChannelData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.ConnectionsData
 import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmailChoices
@@ -27,6 +28,7 @@ import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.MemberData
 import com.loomis.mobile.ui.model.Notify
+import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.model.OwnEmoji
 import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.PeopleData
@@ -34,6 +36,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.ProfileData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectsData
@@ -45,6 +48,7 @@ import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.RolesData
 import com.loomis.mobile.ui.model.Same
+import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
@@ -64,6 +68,7 @@ import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.model.WaitingOrder
 import com.loomis.mobile.ui.model.WorkspaceChoice
+import com.loomis.mobile.ui.model.WorkspaceData
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -402,7 +407,15 @@ sealed interface Call {
     /** Replies with its id. */
     @Serializable
     @SerialName("CreateChannel")
-    data class CreateChannel(val name: String, val private: Boolean, val members: List<String>, val voice: Boolean = false) : Call
+    data class CreateChannel(
+        val name: String,
+        val private: Boolean,
+        val members: List<String>,
+        val voice: Boolean = false,
+        /** Guests can be in it, and [private] says nothing. */
+        val client: Boolean = false,
+        val topic: String = "",
+    ) : Call
 
     /** Joins, adds, leaves or takes out: [user] may be this person. */
     @Serializable
@@ -980,6 +993,26 @@ sealed interface Screen {
     @SerialName("Roles")
     data object Roles : Screen
 
+    /** This person's own name, job and hours. */
+    @Serializable
+    @SerialName("Profile")
+    data object Profile : Screen
+
+    /** What the workspace is called and how it counts days and money. */
+    @Serializable
+    @SerialName("Workspace")
+    data object Workspace : Screen
+
+    /** Who may sign in to it, and for how long. */
+    @Serializable
+    @SerialName("Security")
+    data object Security : Screen
+
+    /** Where task updates go besides here. */
+    @Serializable
+    @SerialName("Connections")
+    data object Connections : Screen
+
     @Serializable
     @SerialName("Inbox")
     data object Inbox : Screen
@@ -1046,6 +1079,8 @@ sealed interface Session {
         val mark: Mark = Mark(),
         /** Whether this person may change that mark. */
         val dresses: Boolean = false,
+        /** The settings this person has besides their own. */
+        val offers: List<Offer> = emptyList(),
         /** The workspace's own emoji, by name. */
         val emoji: List<OwnEmoji> = emptyList(),
         /** Whether this person may add and remove them. */
@@ -1087,6 +1122,10 @@ sealed interface Event {
     data class People(val data: PeopleData) : Event
     data class Member(val data: MemberData) : Event
     data class Roles(val data: RolesData) : Event
+    data class Profile(val data: ProfileData) : Event
+    data class Workspace(val data: WorkspaceData) : Event
+    data class Security(val data: SecurityData) : Event
+    data class Connections(val data: ConnectionsData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -1130,6 +1169,10 @@ sealed interface Event {
                 "People" -> People(read(PeopleData.serializer()))
                 "Member" -> Member(read(MemberData.serializer()))
                 "Roles" -> Roles(read(RolesData.serializer()))
+                "Profile" -> Profile(read(ProfileData.serializer()))
+                "Workspace" -> Workspace(read(WorkspaceData.serializer()))
+                "Security" -> Security(read(SecurityData.serializer()))
+                "Connections" -> Connections(read(ConnectionsData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))

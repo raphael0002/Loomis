@@ -208,6 +208,24 @@ private data object RolesRoute
 private data class RoleRoute(val id: String?, val from: String?)
 
 @Serializable
+private data object ProfileRoute
+
+@Serializable
+private data object DevicesRoute
+
+@Serializable
+private data object WorkspaceRoute
+
+@Serializable
+private data object SecurityRoute
+
+@Serializable
+private data object AuditRoute
+
+@Serializable
+private data object ConnectionsRoute
+
+@Serializable
 private data class ChannelRoute(val id: String)
 
 @Serializable
@@ -409,6 +427,12 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun member(user: String) = nav.navigate(MemberRoute(user)) { launchSingleTop = true }
             override fun roles() = nav.navigate(RolesRoute) { launchSingleTop = true }
             override fun role(id: String?, from: String?) = nav.navigate(RoleRoute(id, from)) { launchSingleTop = true }
+            override fun profile() = nav.navigate(ProfileRoute) { launchSingleTop = true }
+            override fun devices() = nav.navigate(DevicesRoute) { launchSingleTop = true }
+            override fun workspace() = nav.navigate(WorkspaceRoute) { launchSingleTop = true }
+            override fun security() = nav.navigate(SecurityRoute) { launchSingleTop = true }
+            override fun auditLog() = nav.navigate(AuditRoute) { launchSingleTop = true }
+            override fun connections() = nav.navigate(ConnectionsRoute) { launchSingleTop = true }
             override fun channel(id: String) = nav.navigate(ChannelRoute(id)) { launchSingleTop = true }
             override fun decisions() = nav.navigate(DecisionsRoute) { launchSingleTop = true }
             override fun spot(spot: Spot, day: Int?) {
@@ -617,6 +641,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
                 Over.InvitePeople -> InvitePeopleSheet(closed)
                 Over.InviteLink -> InviteLinkSheet(closed)
+                Over.NewWorkspace -> NewWorkspaceSheet(closed)
                 Over.Switch -> SwitchSheet(closed)
                 is Over.Update -> UpdateSheet(sheet.found, closed)
                 Over.Alerts -> if (alerts != null) AlertsSheet(alerts, closed)
@@ -728,6 +753,12 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<MemberRoute> { MemberPage(it.toRoute<MemberRoute>().user) }
         composable<RolesRoute> { RolesPage() }
         composable<RoleRoute> { entry -> entry.toRoute<RoleRoute>().let { RolePage(it.id, it.from) } }
+        composable<ProfileRoute> { ProfilePage() }
+        composable<DevicesRoute> { DevicesPage() }
+        composable<WorkspaceRoute> { WorkspacePage() }
+        composable<SecurityRoute> { SecurityPage() }
+        composable<AuditRoute> { AuditPage() }
+        composable<ConnectionsRoute> { ConnectionsPage() }
         composable<ChatRoute> { entry ->
             val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }

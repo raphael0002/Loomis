@@ -32,6 +32,7 @@ import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Looked
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.parts.Alerts
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
@@ -94,6 +95,10 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 go.open(Over.Portrait(workspace = false))
                 close()
             }
+            SheetRow("Your profile", "Name, working hours and signed-in devices") {
+                go.profile()
+                close()
+            }
             if (session.dresses) {
                 SheetRow("Workspace picture", "A picture or a shape for ${session.workspaceName}") {
                     go.open(Over.Portrait(workspace = true))
@@ -107,6 +112,12 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
             if (session.addsEmoji) {
                 SheetRow("Emoji", "Your workspace’s own emoji") {
                     go.open(Over.OwnEmoji)
+                    close()
+                }
+            }
+            if (session.offers.any { it != Offer.NewWorkspace }) {
+                SheetRow("Workspace settings", "What ${session.workspaceName} is called, days off, security") {
+                    go.workspace()
                     close()
                 }
             }
@@ -133,6 +144,12 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                         haptics.tick()
                         actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
                     }
+                    close()
+                }
+            }
+            if (Offer.NewWorkspace in session.offers) {
+                SheetRow("New workspace", mark = { Box(Modifier.size(36.dp), Alignment.Center) { Icon(Icons.Plus, null) } }) {
+                    go.open(Over.NewWorkspace)
                     close()
                 }
             }

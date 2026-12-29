@@ -15,13 +15,13 @@ use client::{
     cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
-    AttachmentId, ChannelId, ChosenStatus, MessageId, PictureId, ProjectId, QUICK_STATUS,
-    STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
-    can_run_workspace, workspace_look,
+    AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
+    QUICK_STATUS, STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS,
+    WorkspaceId, can_run_workspace, workspace_look,
 };
 use protocol::{
     CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
-    Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
+    MyWorkspace, Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -87,6 +87,7 @@ mod documents;
 mod emoji;
 mod extras;
 mod files;
+mod setup;
 mod storage;
 mod voice;
 
@@ -569,6 +570,7 @@ impl Desk {
             id: last.workspace,
             name: last.workspace_name.clone(),
             mark: Mark::of(last.workspace, None, None),
+            role: None,
         };
         self.enter(site, last.user, String::new(), vec![here], (refresh, 0));
         if let Err(error) = self.open(last) {
@@ -1079,6 +1081,7 @@ impl Desk {
             Call::InviteLink => self.invite_link(id, None).err().map(Err),
             Call::ChangeInviteLink { change } => self.invite_link(id, Some(change)).err().map(Err),
             Call::Extra(call) => self.extra(id, call),
+            Call::Setup(call) => self.of_setup(id, call),
             other => Some(self.act(other)),
         }
     }
@@ -1517,8 +1520,16 @@ impl Desk {
                 private,
                 members,
                 voice,
+                client,
+                topic,
             } => {
-                let (id, op) = create_channel(&live.engine, &name, private, members, voice)?;
+                let kind = match (client, private) {
+                    (true, _) => ChannelKind::Client,
+                    (false, true) => ChannelKind::Private,
+                    (false, false) => ChannelKind::Public,
+                };
+                let words = (&*name, &*topic);
+                let (id, op) = create_channel(&live.engine, words, kind, members, voice)?;
                 let Done { undo, .. } = self.edit(vec![op])?;
                 Ok(Done { undo, ..done(id)? })
             }
@@ -1690,6 +1701,8 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         text: text.to_owned(),
         minutes,
     });
+    let spaces = account.workspaces.iter();
+    let roles: Vec<_> = spaces.filter_map(|space| space.role).collect();
     Session::SignedIn {
         server: account.site.server.clone(),
         workspace: live.engine.workspace(),
@@ -1702,6 +1715,7 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         dresses: model
             .actor(None)
             .is_some_and(|actor| can_run_workspace(&actor)),
+        offers: view.offers(&roles),
         emoji: emoji::own_emoji(model),
         adds_emoji: emoji::adds_emoji(model),
         me: Box::new(view.person(model.me()).unwrap_or(Person {
@@ -1843,14 +1857,16 @@ fn opening(spaces: &[WorkspaceChoice], before: Option<WorkspaceId>) -> Option<&W
 }
 
 fn choices(me: &Me) -> Vec<WorkspaceChoice> {
-    let spaces = me.workspaces.iter();
-    spaces
-        .map(|space| WorkspaceChoice {
-            id: space.id,
-            name: space.name.clone(),
-            mark: Mark::of(space.id, space.picture, space.look),
-        })
-        .collect()
+    me.workspaces.iter().map(choice).collect()
+}
+
+fn choice(space: &MyWorkspace) -> WorkspaceChoice {
+    WorkspaceChoice {
+        id: space.id,
+        name: space.name.clone(),
+        mark: Mark::of(space.id, space.picture, space.look),
+        role: Some(space.role),
+    }
 }
 
 /// Shows Google's account sheet, if both the server and this phone can.

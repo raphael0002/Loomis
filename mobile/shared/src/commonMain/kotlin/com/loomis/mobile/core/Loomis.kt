@@ -6,6 +6,7 @@ import com.loomis.mobile.ui.model.ChannelData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.ConnectionsData
 import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmojiBook
@@ -18,11 +19,13 @@ import com.loomis.mobile.ui.model.MemberData
 import com.loomis.mobile.ui.model.PeopleData
 import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
+import com.loomis.mobile.ui.model.ProfileData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.RatesData
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.TaskData
@@ -31,6 +34,7 @@ import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
 import com.loomis.mobile.ui.model.VoiceData
+import com.loomis.mobile.ui.model.WorkspaceData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -82,6 +86,10 @@ interface Loomis {
     val everyone: StateFlow<PeopleData?>
     val openMembers: StateFlow<Map<String, MemberData>>
     val roles: StateFlow<RolesData?>
+    val profile: StateFlow<ProfileData?>
+    val workspace: StateFlow<WorkspaceData?>
+    val security: StateFlow<SecurityData?>
+    val connections: StateFlow<ConnectionsData?>
     val openTasks: StateFlow<Map<String, TaskData>>
     val openChats: StateFlow<Map<Screen.Chat, ChatData>>
 
@@ -138,6 +146,10 @@ abstract class EventLoomis : Loomis {
     final override val everyone = MutableStateFlow<PeopleData?>(null)
     final override val openMembers = MutableStateFlow<Map<String, MemberData>>(emptyMap())
     final override val roles = MutableStateFlow<RolesData?>(null)
+    final override val profile = MutableStateFlow<ProfileData?>(null)
+    final override val workspace = MutableStateFlow<WorkspaceData?>(null)
+    final override val security = MutableStateFlow<SecurityData?>(null)
+    final override val connections = MutableStateFlow<ConnectionsData?>(null)
     final override val openTasks = MutableStateFlow<Map<String, TaskData>>(emptyMap())
     final override val openChats = MutableStateFlow<Map<Screen.Chat, ChatData>>(emptyMap())
     final override val kept = MutableStateFlow<Map<String?, KeptData>>(emptyMap())
@@ -214,6 +226,10 @@ abstract class EventLoomis : Loomis {
             is Event.People -> everyone.value = event.data
             is Event.Member -> openMembers.update { it + (event.data.member.person.id to event.data) }
             is Event.Roles -> roles.value = event.data
+            is Event.Profile -> profile.value = event.data
+            is Event.Workspace -> workspace.value = event.data
+            is Event.Security -> security.value = event.data
+            is Event.Connections -> connections.value = event.data
             is Event.Inbox -> inbox.value = event.data
             is Event.Chats -> chats.value = event.data
             is Event.Chat -> openChats.update { it + (Screen.Chat(event.data.chat.id, event.data.thread) to event.data) }
@@ -243,6 +259,9 @@ abstract class EventLoomis : Loomis {
                     is Screen.Task -> openTasks.update { it - screen.id }
                     is Screen.Voice -> openVoices.update { it - screen.channel }
                     is Screen.Someone -> openPeople.update { it - screen.user }
+                    Screen.Workspace -> workspace.value = null
+                    Screen.Security -> security.value = null
+                    Screen.Connections -> connections.value = null
                     else -> Unit
                 }
                 gone.tryEmit(event.screen)
@@ -276,6 +295,10 @@ abstract class EventLoomis : Loomis {
         everyone.value = null
         openMembers.value = emptyMap()
         roles.value = null
+        profile.value = null
+        workspace.value = null
+        security.value = null
+        connections.value = null
         openTasks.value = emptyMap()
         openChats.value = emptyMap()
         kept.value = emptyMap()

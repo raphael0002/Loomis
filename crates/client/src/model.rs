@@ -51,10 +51,12 @@ pub use insights::{Insights, InsightsOf};
 pub use later::{Shelf, shelf_of, shelve};
 pub use moderation::Moved;
 use moderation::Stands;
+pub use planning::hook_host;
 pub(crate) use ring::Key as RingKey;
 pub use search::Hit;
 pub use thread::History;
 pub(crate) use thread::Page;
+pub use workspace::Makers;
 
 #[derive(Debug, Clone, Default)]
 struct Rows {

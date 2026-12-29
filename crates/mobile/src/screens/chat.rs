@@ -143,6 +143,7 @@ impl View<'_> {
             person: self.person(member.user)?,
             role: title.or(role).unwrap_or_default().to_owned(),
             status: self.model.status(member.user).into(),
+            guest: self.model.held(member).kind.guest(),
         })
     }
 

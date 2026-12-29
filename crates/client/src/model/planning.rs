@@ -17,6 +17,13 @@ use uuid::Uuid;
 use super::{Model, Rows};
 use crate::now_ms;
 
+/// The host of a webhook's address: the rest of it is what lets Loomis post there, so it stays
+/// unshown.
+pub fn hook_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
 impl Model {
     /// `project`'s live templates, by name.
     pub fn templates(&self, project: ProjectId) -> Vec<&TemplateRow> {

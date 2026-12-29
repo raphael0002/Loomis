@@ -203,7 +203,7 @@ private fun Ways(ways: List<Provider>?, onPick: (Provider) -> Unit) {
 @Composable
 private fun Lead(text: String) = Text(text, Modifier.padding(bottom = 14.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
 
-private val Provider.icon: ImageVector
+internal val Provider.icon: ImageVector
     get() = when (this) {
         Provider.Google -> Icons.Google
         Provider.Microsoft -> Icons.Microsoft

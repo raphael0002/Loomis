@@ -7,8 +7,8 @@ use domain::{
     MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX,
     READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel,
     can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_mute,
-    can_open_direct, can_post, can_reply, can_shout, channel_name, custom_emoji, direct_channel,
-    mention_handles, message_emoji, message_text,
+    can_open_direct, can_post, can_reply, can_shout, channel_name, channel_topic, custom_emoji,
+    direct_channel, mention_handles, message_emoji, message_text,
 };
 use protocol::{MessageRow, Op};
 use uuid::Uuid;
@@ -461,17 +461,12 @@ fn direct(model: &Model, user: UserId) -> Result<(ChannelId, Option<Op>), &'stat
 
 pub(crate) fn create_channel(
     engine: &Engine,
-    name: &str,
-    private: bool,
+    (name, topic): (&str, &str),
+    kind: ChannelKind,
     mut members: Vec<UserId>,
     voice: bool,
 ) -> Result<(ChannelId, Op), String> {
     let model = engine.model();
-    let kind = if private {
-        ChannelKind::Private
-    } else {
-        ChannelKind::Public
-    };
     let me = model.actor(None).ok_or(NOT_ALLOWED)?;
     if !can_create_channel(&me, kind) {
         return Err(NOT_ALLOWED.into());
@@ -506,7 +501,7 @@ pub(crate) fn create_channel(
         id,
         kind,
         name,
-        topic: String::new(),
+        topic: channel_topic(topic).map_err(sentence)?.to_owned(),
         members,
         voice,
     };
