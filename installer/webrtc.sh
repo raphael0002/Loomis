@@ -35,7 +35,10 @@ if [ "$(cat "$name/sum" 2> /dev/null)" != "$sum" ]; then
   check=(sha256sum)
   command -v sha256sum > /dev/null || check=(shasum -a 256)
   echo "$sum  $new/webrtc.zip" | "${check[@]}" -c - >&2
-  unzip -q "$new/webrtc.zip" -d "$new"
+  # Not every Windows has unzip. The tar of Windows and of a Mac reads a zip, that of Git's shell not.
+  tar=tar
+  if command -v cygpath > /dev/null; then tar=$(cygpath -S)/tar.exe; fi
+  "$tar" -xf "$new/webrtc.zip" -C "$new"
   echo "$sum" > "$new/$name/sum"
   rm -rf "$name"
   mv "$new/$name" "$name"
