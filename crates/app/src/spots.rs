@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use gpui_kit::{
     Anchor, Bounds, ClickEvent, DispatchPhase, FocusHandle, HitboxBehavior, MouseDownEvent, Pixels,
-    Point, SharedString, Window, anchored, canvas, div, point, prelude::*, size,
+    SharedString, Window, anchored, canvas, div, point, prelude::*, size,
 };
 
 use crate::{motion, scale::px};

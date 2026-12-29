@@ -381,8 +381,8 @@ impl Write {
     async fn sort_channels(&mut self, layout: ChannelLayout) -> Result<(), MutationError> {
         let mut groups = Vec::with_capacity(layout.groups.len());
         for mut group in layout.groups {
-            let name = channel_group_name(&group.name);
-            group.name = name.map_err(|_| reject(RejectCode::Invalid))?.to_owned();
+            let name = channel_group_name(&group.name).map(str::to_owned);
+            group.name = name.map_err(|_| reject(RejectCode::Invalid))?;
             groups.push(group);
         }
         // Each channel stands in one place.

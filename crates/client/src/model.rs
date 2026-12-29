@@ -399,6 +399,7 @@ macro_rules! file_change {
     };
 }
 
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. }
@@ -643,6 +644,7 @@ impl Model {
     /// The op that undoes `op`, read from the rows as shown now, so call it before applying
     /// `op`. Only the fields `op` changes are put back; `None` for absent rows and for creates,
     /// save a cycle's, which undo archives so its days are free again.
+    #[expect(clippy::too_many_lines, reason = "one line for each change there is")]
     pub fn inverse(&self, op: &Op) -> Option<Op> {
         match op {
             Op::UpdateIssue { id, patch } => self.issue_inverse(*id, patch),
@@ -1358,6 +1360,7 @@ fn move_issue(rows: &mut Rows, id: IssueId, state: WorkflowStateId, sort_key: &S
 }
 
 /// The optimistic effect of `op`. A create never overwrites a row the server already confirmed.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
     match op {
         Op::CreateProject { .. } => apply_create_project(me, rows, op),
