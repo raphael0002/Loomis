@@ -35,6 +35,7 @@ use crate::{
 
 mod act;
 mod bring;
+mod inside;
 mod rows;
 mod tools;
 mod tree;
@@ -115,9 +116,11 @@ pub(super) struct Screen {
     place: Place,
     /// The folders opened in the tree.
     open: HashSet<FolderId>,
-    /// Narrows the documents of all folders to those whose name holds it.
+    /// Narrows the documents of all folders to those whose name holds it, and finds what stands
+    /// inside files.
     search: Entity<InputState>,
     query: String,
+    inside: inside::Inside,
     kind: Option<FileKind>,
     person: Option<UserId>,
     look: Look,
@@ -246,7 +249,7 @@ impl Workspace {
         if self.docs.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search names"));
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search documents"));
             let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
                 if let InputEvent::Change = event
                     && let Some(screen) = &mut this.docs
@@ -256,6 +259,7 @@ impl Workspace {
                     if screen.place == Place::Trash && !screen.query.is_empty() {
                         screen.place = Place::In(None);
                     }
+                    this.look_inside_docs(cx);
                     cx.notify();
                 }
             });
@@ -269,6 +273,7 @@ impl Workspace {
                 open: HashSet::new(),
                 search,
                 query: String::new(),
+                inside: inside::Inside::default(),
                 kind: None,
                 person: None,
                 look: Look::kept(None),
@@ -301,6 +306,7 @@ impl Workspace {
         if screen.of != Some(project) {
             screen.of = Some(project);
             screen.place = Place::In(None);
+            screen.inside = inside::Inside::default();
             (screen.kind, screen.person, screen.from) = (None, None, None);
             screen.walk.picked.clear();
             screen.look = Look::kept(self.prefs.docs_look(project));
@@ -345,6 +351,7 @@ impl Workspace {
         search.update(cx, |search, cx| search.set_value("", window, cx));
         if let Some(screen) = &mut self.docs {
             screen.query.clear();
+            screen.inside = inside::Inside::default();
         }
         cx.notify();
     }
@@ -532,7 +539,10 @@ pub(super) fn render(
         width
     };
     let bulk = tools::bulk(this, &entries, &p, cx);
-    let body = rows::body(this, entries, (filled, may, across), &p, cx);
+    let inside = inside::render(this, &page, cx);
+    // Nothing has that name, and that is no news beside what was found inside.
+    let named = !entries.is_empty() || inside.is_none();
+    let body = named.then(|| rows::body(this, entries, (filled, may, across), &p, cx));
     let under = arriving(this, project, &p, cx);
     let under = (!under.is_empty()).then(|| kit::card(&page).p(px(6.)).children(under));
     let main = div()
@@ -542,7 +552,8 @@ pub(super) fn render(
         .flex_col()
         .gap(px(14.))
         .children(under)
-        .child(body);
+        .children(body)
+        .children(inside);
     let into = this.docs_folder();
     let screen = this.docs.as_ref()?;
     let page_body = div()

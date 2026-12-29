@@ -61,6 +61,7 @@ pub(super) fn body(
     let shown = Shown { may, trash, width };
     if entries.is_empty() {
         let (head, hint) = match (screen.searches(), trash, filled) {
+            (true, ..) if screen.has_inside() => ("Looking inside files", "One moment."),
             (true, ..) => (
                 "No documents found",
                 "Try a shorter search, or take a filter away.",

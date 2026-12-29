@@ -305,7 +305,10 @@ pub(super) fn toolbar(
         (false, count) => format!("{count} items"),
     };
     let search = kit::search_field(
-        ("docs-search", "Search names in all folders"),
+        (
+            "docs-search",
+            "Search names in all folders, and words inside files",
+        ),
         (&screen.search, 210.),
         window,
         &page,
