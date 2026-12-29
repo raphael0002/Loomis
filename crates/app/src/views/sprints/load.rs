@@ -1,7 +1,7 @@
 //! How much of the running sprint each person has.
 use gpui_kit::{Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative};
 
-use super::{Load, Sprint, Sprints, kit, share, whole};
+use super::{Load, Sprint, Sprints, burndown::Unit, kit, share, whole};
 use crate::{
     scale::px,
     theme::{self, Palette},
@@ -34,7 +34,16 @@ pub(super) fn card(
         .load
         .iter()
         .enumerate()
-        .map(|(at, row)| person_load(at, row, who.contains(&row.person.user), p, cx))
+        .map(|(at, row)| {
+            person_load(
+                at,
+                row,
+                sprint.unit(),
+                who.contains(&row.person.user),
+                p,
+                cx,
+            )
+        })
         .collect();
     let nobody = people.is_empty().then(|| {
         div()
@@ -92,14 +101,18 @@ pub(super) fn card(
 fn person_load(
     at: usize,
     row: &Load,
+    unit: Unit,
     on: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let points = row.points;
+    let points = match unit {
+        Unit::Points => row.points,
+        Unit::Tasks => row.counts,
+    };
     let most = points.committed.max(LOAD_SCALE);
-    let text = format!("{} of {} pts", points.done, points.committed);
+    let text = format!("{} of {}", points.done, unit.amount(points.committed));
     let user = row.person.user;
     div()
         .id(("sprints-person", at))

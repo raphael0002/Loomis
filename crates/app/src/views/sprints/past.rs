@@ -8,7 +8,12 @@ use gpui_kit::{
     relative,
 };
 
-use super::{Sprint, burndown, change::points_count, dates, kit, share, whole};
+use super::{
+    Sprint,
+    burndown::{self, Unit},
+    change::points_count,
+    dates, kit, share, whole,
+};
 use crate::{
     motion,
     scale::px,
@@ -60,7 +65,8 @@ pub(super) fn list(ended: &[Sprint], usual: Option<u32>, p: &Palette) -> Statefu
     let rows = ended.iter().rev().enumerate().map(|(at, sprint)| {
         let SprintPoints {
             done, committed, ..
-        } = sprint.points;
+        } = sprint.work();
+        let all = sprint.unit().amount(committed);
         let percent = rounded_percent(done, committed);
         let ink = if done == committed {
             tokens::MARK_DONE
@@ -72,7 +78,7 @@ pub(super) fn list(ended: &[Sprint], usual: Option<u32>, p: &Palette) -> Statefu
             .id(("sprints-past", at))
             .role(Role::Row)
             .aria_label(SharedString::from(format!(
-                "{}, {}, {done} of {committed} points",
+                "{}, {}, {done} of {all}",
                 sprint.name,
                 dates(sprint.starts, sprint.ends)
             )))
@@ -101,7 +107,7 @@ pub(super) fn list(ended: &[Sprint], usual: Option<u32>, p: &Palette) -> Statefu
                         ink,
                     )))
                     .child(figures(format!("{percent}%")).w(px(40.))),
-                figures(format!("{done} of {committed}")),
+                figures(format!("{done} of {all}")),
             ],
         )
     });
@@ -135,7 +141,7 @@ pub(super) fn list(ended: &[Sprint], usual: Option<u32>, p: &Palette) -> Statefu
                 head("Sprint"),
                 head("Dates"),
                 head("Completed"),
-                head("Points"),
+                head("Done"),
             ],
         ))
         .children(rows)
@@ -144,6 +150,9 @@ pub(super) fn list(ended: &[Sprint], usual: Option<u32>, p: &Palette) -> Statefu
 
 /// Points finished in each of the last ended sprints, oldest first.
 pub(super) fn velocity(ended: &[Sprint], page: &tokens::PageColors) -> Stateful<Div> {
+    let ended: Vec<_> = (ended.iter())
+        .filter(|sprint| sprint.unit() == Unit::Points)
+        .collect();
     let shown = &ended[ended.len().saturating_sub(VELOCITY_SHOWN)..];
     let most = shown.iter().map(|s| s.points.committed.max(s.points.done));
     let [top, ..] = burndown::y_ticks(most.max().unwrap_or(0));

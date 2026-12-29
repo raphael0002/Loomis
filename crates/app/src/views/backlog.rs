@@ -712,10 +712,14 @@ fn toolbar(
     div()
         .flex()
         .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(10.))
-        .child(segmented::track("backlog-types", "Type", Size::Large, p.mode).children(tabs))
-        .child(div().flex_1())
+        .child(
+            segmented::track("backlog-types", "Type", Size::Large, p.mode)
+                .mr_auto()
+                .children(tabs),
+        )
         .child(search)
         .child(sort)
         .child(insights)

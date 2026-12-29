@@ -629,13 +629,16 @@ pub(super) fn complete_button(
     Some(button)
 }
 
-/// "12 points are done and 3 tasks (8 points) are still open. Where should they go?"
-fn ask_text(done: u32, open: usize, left: u32) -> String {
-    let done = format!(
-        "{} {} done",
-        points_count(done),
-        if done == 1 { "is" } else { "are" }
-    );
+/// "12 points are done and 3 tasks (8 points) are still open. Where should they go?", counting
+/// the tasks alone while nothing has an estimate.
+fn ask_text((points, tasks): (u32, usize), open: usize, left: u32) -> String {
+    let estimated = points + left > 0;
+    let (count, one) = if estimated {
+        (points_count(points), points == 1)
+    } else {
+        (tasks_text(tasks), tasks == 1)
+    };
+    let done = format!("{count} {} done", if one { "is" } else { "are" });
     let (are, they) = if open == 1 {
         ("is", "it")
     } else {
@@ -643,6 +646,10 @@ fn ask_text(done: u32, open: usize, left: u32) -> String {
     };
     match open {
         0 => format!("{done} and nothing is still open."),
+        _ if !estimated => format!(
+            "{done} and {} {are} still open. Where should {they} go?",
+            tasks_text(open)
+        ),
         _ => format!(
             "{done} and {} ({}) {are} still open. Where should {they} go?",
             tasks_text(open),
@@ -663,7 +670,7 @@ pub(in crate::views) fn layer(
         this.closing = None;
         return None;
     };
-    let ((done, _), open, left) = this.tally(sprint);
+    let (done, open, left) = this.tally(sprint);
     let mut places = this.places(&cycle, left);
     if open == 0 {
         places.clear();

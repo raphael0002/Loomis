@@ -44,7 +44,7 @@ use crate::{
     theme::{self, Palette, StatusLook},
     ui::{self, tokens},
 };
-use burndown::{Burn, Chart};
+use burndown::{Burn, Chart, Unit};
 use kit::Person;
 use lines::Walk;
 use menu::Menus;
@@ -107,6 +107,8 @@ const BESIDE: f32 = 1100.;
 struct Load {
     person: Person,
     points: SprintPoints,
+    /// The same with every task counted as one.
+    counts: SprintPoints,
 }
 
 struct Sprint {
@@ -119,10 +121,31 @@ struct Sprint {
     ends: Day,
     phase: CyclePhase,
     points: SprintPoints,
+    /// The same with every task counted as one.
+    counts: SprintPoints,
     /// None for an ended sprint, which shows only its points.
     tasks: Vec<Task>,
     /// Assignees in join order.
     load: Vec<Load>,
+}
+
+impl Sprint {
+    /// What the sprint is measured in: points, or tasks while none has an estimate.
+    const fn unit(&self) -> Unit {
+        if self.points.committed == 0 && self.points.tasks > 0 {
+            Unit::Tasks
+        } else {
+            Unit::Points
+        }
+    }
+
+    /// Its work in that unit.
+    const fn work(&self) -> SprintPoints {
+        match self.unit() {
+            Unit::Points => self.points,
+            Unit::Tasks => self.counts,
+        }
+    }
 }
 
 /// What the page shows of the project's sprints.
@@ -286,6 +309,7 @@ impl Workspace {
                 ends: cycle.ends,
                 phase: phase(cycle.starts, cycle.ends, cycle.completed, day),
                 points: SprintPoints::default(),
+                counts: SprintPoints::default(),
                 tasks: Vec::new(),
                 load: Vec::new(),
             };
@@ -298,6 +322,7 @@ impl Workspace {
                 }
                 let review = look.is_some_and(|look| look.slot() == 2);
                 sprint.points.add(category, review, issue.estimate);
+                sprint.counts.add(category, review, Some(1));
                 if sprint.phase == CyclePhase::Ended {
                     continue;
                 }
@@ -316,10 +341,12 @@ impl Workspace {
                         load.push(Load {
                             person: person.clone(),
                             points: SprintPoints::default(),
+                            counts: SprintPoints::default(),
                         });
                         load.len() - 1
                     });
                     load[at].points.add(category, review, issue.estimate);
+                    load[at].counts.add(category, review, Some(1));
                 }
                 sprint.tasks.push(Task {
                     id: issue.id,
@@ -349,7 +376,9 @@ impl Workspace {
                 CyclePhase::Current | CyclePhase::Upcoming => {}
             }
         }
-        let done: Vec<u32> = sprints.ended.iter().map(|s| s.points.done).collect();
+        // A sprint without estimates says nothing about points.
+        let measured = sprints.ended.iter().filter(|s| s.unit() == Unit::Points);
+        let done: Vec<u32> = measured.map(|s| s.points.done).collect();
         sprints.velocity = velocity_tenths(&done);
         sprints
     }
@@ -521,6 +550,9 @@ fn active(
 /// The Past sprints tab: the sprints that ended, and what each got done.
 fn ended(sprints: &Sprints, width: f32, p: &Palette) -> AnyElement {
     let list = past::list(&sprints.ended, sprints.velocity, p);
+    if sprints.velocity.is_none() {
+        return rise("sprints-in-past", list, 0).into_any_element();
+    }
     let velocity = past::velocity(&sprints.ended, &tokens::page(p.mode));
     pair(
         width,

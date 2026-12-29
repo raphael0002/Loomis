@@ -3,7 +3,7 @@ use domain::{Day, rounded_percent, sprint_day};
 
 use super::{
     Sprint,
-    burndown::{Burn, tenths_text},
+    burndown::{Burn, Unit, tenths_text},
     kit::Figure,
     share,
 };
@@ -15,7 +15,7 @@ use crate::{
 /// Progress, Time, Pace and Scope. Pace and the scope's change come with the server's report.
 pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure; 4] {
     let page = tokens::page(p.mode);
-    let points = sprint.points;
+    let (unit, points) = (sprint.unit(), sprint.work());
     let all = points.committed;
     let (at, length) = sprint_day(sprint.starts, sprint.ends, day);
     let figure = |name: &'static str, meta: String, value: String, parts| Figure {
@@ -28,7 +28,7 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
     };
     let progress = figure(
         "Progress",
-        format!("{} of {all} pts", points.done),
+        format!("{} of {}", points.done, unit.amount(all)),
         format!("{}%", rounded_percent(points.done, all)),
         vec![
             (share(points.done, all), tokens::MARK_DONE),
@@ -47,8 +47,8 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
         vec![(ui::share(at.into(), length.into()), page.mu2)],
     );
     let last = if let Burn::Ready(chart) = burn {
-        let (left, ideal, behind) = chart.pace();
-        let (first, now) = chart.scope();
+        let (left, ideal, behind) = chart.pace(unit);
+        let (first, now) = chart.scope(unit);
         let ink = if behind > 0 {
             tokens::MARK_DOING
         } else {
@@ -60,7 +60,7 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
             ..figure(
                 "Pace",
                 format!("Ideal is {} left", tenths_text(ideal)),
-                pace_text(behind),
+                pace_text(behind, unit),
                 vec![(share(left, most), ink)],
             )
         };
@@ -71,7 +71,7 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
                 more if more > 0 => format!("+{more} since start"),
                 fewer => format!("\u{2212}{} since start", fewer.unsigned_abs()),
             },
-            format!("{now} pts"),
+            unit.amount(now),
             vec![
                 (share(first.min(now), most), page.b4),
                 (share(now.saturating_sub(first), most), page.acc),
@@ -89,7 +89,7 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
             figure(
                 "Scope",
                 wait.to_owned(),
-                format!("{all} pts"),
+                unit.amount(all),
                 vec![(share(all, all), page.b4)],
             ),
         ]
@@ -98,11 +98,15 @@ pub(super) fn of(sprint: &Sprint, burn: &Burn, day: Day, p: &Palette) -> [Figure
     [progress, time, speed, scope]
 }
 
-/// "4.5 pts behind", "2 pts ahead" or "On pace".
-fn pace_text(behind: i64) -> String {
+/// "4.5 pts behind", "2 tasks ahead" or "On pace".
+fn pace_text(behind: i64, unit: Unit) -> String {
+    let name = match unit {
+        Unit::Points => "pts",
+        Unit::Tasks => "tasks",
+    };
     match behind {
         0 => "On pace".to_owned(),
-        behind if behind > 0 => format!("{} pts behind", tenths_text(behind)),
-        ahead => format!("{} pts ahead", tenths_text(ahead)),
+        behind if behind > 0 => format!("{} {name} behind", tenths_text(behind)),
+        ahead => format!("{} {name} ahead", tenths_text(ahead)),
     }
 }

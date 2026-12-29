@@ -178,7 +178,7 @@ pub(in crate::views) fn search_field(
     let typing = search.focus_handle(cx).is_focused(window);
     div()
         .debug_selector(move || id.to_owned())
-        // Its row wraps by its least width; it takes the room there is before any spacer does.
+        // Its row wraps by its least width; it takes the room that is left.
         .flex_grow(9.)
         .flex_shrink(1.)
         .flex_basis(px(100.))

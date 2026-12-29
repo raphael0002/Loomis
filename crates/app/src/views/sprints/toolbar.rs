@@ -35,31 +35,33 @@ pub(super) fn bar(
         return div();
     };
     let tab = screen.tab;
-    let track = segmented::track("sprints-tabs", "Sprints", Size::Large, p.mode).children(
-        TABS.iter()
-            .zip(&screen.tabs)
-            .map(|((each, name, id), handle)| {
-                let each = *each;
-                segmented::tab(
-                    (*id).into(),
-                    *name,
-                    each == tab,
-                    handle,
-                    Size::Large,
-                    p.mode,
-                )
-                .px(px(13.))
-                .on_click(cx.listener(move |this, _, _, cx| this.show_sprint_tab(each, cx)))
-                .child(*name)
-            }),
-    );
+    let track = segmented::track("sprints-tabs", "Sprints", Size::Large, p.mode)
+        .mr_auto()
+        .children(
+            TABS.iter()
+                .zip(&screen.tabs)
+                .map(|((each, name, id), handle)| {
+                    let each = *each;
+                    segmented::tab(
+                        (*id).into(),
+                        *name,
+                        each == tab,
+                        handle,
+                        Size::Large,
+                        p.mode,
+                    )
+                    .px(px(13.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_sprint_tab(each, cx)))
+                    .child(*name)
+                }),
+        );
     let bar = div()
         .flex()
         .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(10.))
-        .child(track)
-        .child(div().flex_1());
+        .child(track);
     let Some(current) = current.filter(|_| tab == Tab::Active) else {
         return bar;
     };
