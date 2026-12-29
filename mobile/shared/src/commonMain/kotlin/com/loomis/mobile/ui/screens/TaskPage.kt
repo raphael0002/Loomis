@@ -352,6 +352,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
                 NotSaved(title, task.title, save)
             }
         }
+        if (data.triage && !data.archived) item("triage") { OnTriage(data) }
         item("act") { Acts(data) }
         item("facts") { Facts(data) }
         item("description") {
@@ -384,6 +385,16 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
         }
         if (data.commentsLoaded && data.comments.isEmpty()) item("none") { Quiet("No comments yet.", size = 14.5f) }
         items(threaded(data.comments), key = { it.id }) { CommentRow(it, data.canComment, { onComment(it) }, moves()) }
+    }
+}
+
+/** Says that the task waits, with the two answers for whoever may give one. */
+@Composable
+private fun OnTriage(data: TaskData) {
+    Column(Modifier.padding(bottom = 14.dp).fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(16.dp)) {
+        Text("Waits on triage", style = type(16f, Strong, -0.01f))
+        Quiet("It is not on the board or in the lists until someone accepts it.", size = 14f)
+        if (data.task.canEdit) Decide(data.task, Modifier.padding(top = 9.dp))
     }
 }
 

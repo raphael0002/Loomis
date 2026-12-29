@@ -175,6 +175,12 @@ private data class TaskRoute(val id: String)
 private data class PlansRoute(val project: String)
 
 @Serializable
+private data class TriageRoute(val project: String)
+
+@Serializable
+private data class TemplatesRoute(val project: String)
+
+@Serializable
 private data class TimelineRoute(val project: String)
 
 @Serializable
@@ -382,6 +388,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             }
             override fun timeline(project: String) = nav.navigate(TimelineRoute(project)) { launchSingleTop = true }
             override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
+            override fun triage(project: String) = nav.navigate(TriageRoute(project)) { launchSingleTop = true }
+            override fun templates(project: String) = nav.navigate(TemplatesRoute(project)) { launchSingleTop = true }
             override fun sprints(project: String) = nav.navigate(SprintsRoute(project)) { launchSingleTop = true }
             override fun projects() = nav.navigate(ProjectsRoute) { launchSingleTop = true }
             override fun settings(project: String) = nav.navigate(SettingsRoute(project)) { launchSingleTop = true }
@@ -458,6 +466,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Chat -> "That chat is no longer here".takeIf { entry.chat == screen }
                 is Screen.Channel -> "That channel is no longer here".takeIf { entry.channel == screen.id }
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
+                is Screen.Triage -> "That project is no longer here".takeIf { entry.triage == screen.id }
                 is Screen.Sprints -> "That project is no longer here".takeIf { entry.sprints == screen.id }
                 is Screen.Settings -> "That project is no longer here".takeIf { entry.settings == screen.id }
                 is Screen.Documents -> "That project is no longer here".takeIf { entry.documents == screen.id }
@@ -659,6 +668,12 @@ internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
 private val NavBackStackEntry.timeline: String? get() = if (destination.hasRoute<TimelineRoute>()) toRoute<TimelineRoute>().project else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
+private val NavBackStackEntry.triage: String?
+    get() = when {
+        destination.hasRoute<TriageRoute>() -> toRoute<TriageRoute>().project
+        destination.hasRoute<TemplatesRoute>() -> toRoute<TemplatesRoute>().project
+        else -> null
+    }
 private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
 private val NavBackStackEntry.sprints: String? get() = if (destination.hasRoute<SprintsRoute>()) toRoute<SprintsRoute>().project else null
 private val NavBackStackEntry.settings: String? get() = if (destination.hasRoute<SettingsRoute>()) toRoute<SettingsRoute>().project else null
@@ -689,6 +704,8 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
         composable<TimelineRoute> { TimelinePage(it.toRoute<TimelineRoute>().project) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
+        composable<TriageRoute> { TriagePage(it.toRoute<TriageRoute>().project) }
+        composable<TemplatesRoute> { TemplatesPage(it.toRoute<TemplatesRoute>().project) }
         composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
         composable<StorageRoute> { StoragePage() }
         composable<StoredRoute> { StoredPage(LoomisJson.decodeFromString(it.toRoute<StoredRoute>().listing)) }

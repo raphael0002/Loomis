@@ -21,6 +21,7 @@ mod project;
 mod sprints;
 mod storage;
 mod team;
+mod triage;
 mod voice;
 
 pub use channel::*;
@@ -32,6 +33,7 @@ pub use project::*;
 pub use sprints::*;
 pub use storage::*;
 pub use team::*;
+pub use triage::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +784,8 @@ pub enum Call {
     Undo,
     #[serde(untagged)]
     Extra(Extra),
+    #[serde(untagged)]
+    Triage(Triage),
 }
 
 /// How one task belongs to another.
@@ -894,6 +898,10 @@ pub enum Screen {
         #[serde(default)]
         order: WaitingOrder,
     },
+    /// What waits on a project's triage, its templates and what repeats.
+    Triage {
+        id: ProjectId,
+    },
     /// What a project is and who is in it.
     Settings {
         id: ProjectId,
@@ -957,6 +965,7 @@ pub enum Event {
     Plans(PlansData),
     Documents(DocumentsData),
     Sprints(SprintsData),
+    Triage(TriageData),
     Settings(Box<SettingsData>),
     People(PeopleData),
     Member(Box<MemberData>),
@@ -1455,6 +1464,8 @@ pub struct TaskData {
     pub milestone: Option<PlanRef>,
     pub release: Option<PlanRef>,
     pub archived: bool,
+    /// Whether it waits on triage.
+    pub triage: bool,
     pub parent: Option<Task>,
     pub subtasks: Vec<Task>,
     pub blocked_by: Vec<Task>,

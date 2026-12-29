@@ -163,6 +163,10 @@ interface Go {
     /** The sprints of a project, and what waits for one. */
     fun sprints(project: String)
 
+    /** What waits on the triage of a project. */
+    fun triage(project: String)
+    fun templates(project: String)
+
     /** Every project, archived ones too, to look after them. */
     fun projects()
 

@@ -29,6 +29,7 @@ mod sprints;
 mod tasks;
 mod team;
 mod time;
+mod triage;
 
 pub(crate) use channel::call_name;
 pub(crate) use chat::{
@@ -40,6 +41,7 @@ pub(crate) use files::{file_message, may_upload};
 pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};
 pub(crate) use team::save_role;
+pub(crate) use triage::triage_ops;
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";

@@ -155,6 +155,8 @@ private fun ProjectPages(project: String) {
         PageTile(Icons.Milestone, "Milestones", late) { go.plans(project) }
         PageTile(Icons.Folder, "Documents") { go.documents(project) }
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
+        PageTile(Icons.Tick, "Triage") { go.triage(project) }
+        PageTile(Icons.Copy, "Templates") { go.templates(project) }
     }
 }
 

@@ -54,6 +54,7 @@ import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
+import com.loomis.mobile.ui.model.TriageData
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.model.WaitingOrder
@@ -904,6 +905,11 @@ sealed interface Screen {
     @SerialName("Plans")
     data class Plans(val id: String) : Screen
 
+    /** What waits on a project's triage, its templates, and what repeats. */
+    @Serializable
+    @SerialName("Triage")
+    data class Triage(val id: String) : Screen
+
     /** A project's documents, shown as [Call.ShowDocuments] says. */
     @Serializable
     @SerialName("Documents")
@@ -1027,6 +1033,7 @@ sealed interface Event {
     data class List(val data: ListData) : Event
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
+    data class Triage(val data: TriageData) : Event
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
     data class Settings(val data: SettingsData) : Event
@@ -1067,6 +1074,7 @@ sealed interface Event {
                 "List" -> List(read(ListData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
+                "Triage" -> Triage(read(TriageData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))

@@ -88,6 +88,7 @@ mod emoji;
 mod extras;
 mod files;
 mod storage;
+mod triage;
 mod voice;
 
 pub struct App {
@@ -1079,6 +1080,7 @@ impl Desk {
             Call::InviteLink => self.invite_link(id, None).err().map(Err),
             Call::ChangeInviteLink { change } => self.invite_link(id, Some(change)).err().map(Err),
             Call::Extra(call) => self.extra(id, call),
+            Call::Triage(call) => Some(self.triage(call)),
             other => Some(self.act(other)),
         }
     }
