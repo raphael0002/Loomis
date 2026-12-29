@@ -71,7 +71,7 @@ internal fun SetupPage(
 
 /** One line of words to change. [onSave] makes the call that keeps them, and [said] says that it did. */
 @Composable
-internal fun WordSheet(title: String, now: String, hint: String, note: String, said: (String) -> String, onSave: (String) -> Call, onClosed: () -> Unit, optional: Boolean = false) {
+internal fun WordSheet(title: String, now: String, hint: String, note: String, said: (String) -> String, onSave: (String) -> Call, onClosed: () -> Unit, optional: Boolean = false, action: String = "Save") {
     var words by rememberSaveable { mutableStateOf(now) }
     var saved by remember { mutableStateOf(false) }
     val haptics = LocalHaptics.current
@@ -90,7 +90,7 @@ internal fun WordSheet(title: String, now: String, hint: String, note: String, s
             }
             // Nothing to read first, so one can write at once.
             LaunchedEffect(Unit) { if (now.isEmpty()) focus.requestFocus() }
-            Form({ MainButton("Save", ::save, enabled = !sending.busy && (optional || written.isNotEmpty())) }) {
+            Form({ MainButton(action, ::save, enabled = !sending.busy && (optional || written.isNotEmpty())) }) {
                 Plain(words, { words = it.replace('\n', ' ') }, hint, type(22f), Modifier.fillMaxWidth().focusRequester(focus), onDone = ::save)
                 Quiet(note)
             }
@@ -108,4 +108,5 @@ internal fun NewWorkspaceSheet(onClosed: () -> Unit) = WordSheet(
     { "$it is ready" },
     { Setup.MakeWorkspace(it) },
     onClosed,
+    action = "Create workspace",
 )

@@ -126,7 +126,7 @@ private fun General(data: WorkspaceData, zones: Boolean, sheets: Sheets<Workspac
         }
         Fact("Currency", why, money.code ?: "Not set", money.canChange && !money.inUse, WorkspaceOver.Money)
     }
-    Fact("New projects", "Who creates them. Admins always can", data.makers?.label ?: "Set in Roles", data.canSetMakers, WorkspaceOver.Makers)
+    Fact("New projects", "Who creates them", data.makers?.label ?: "Set in Roles", data.canSetMakers, WorkspaceOver.Makers)
 }
 
 @Composable
