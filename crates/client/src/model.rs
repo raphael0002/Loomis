@@ -194,6 +194,19 @@ impl Rows {
         Entity::Attachment(id)
     }
 
+    fn put_connection(&mut self, row: Row) -> Option<Entity> {
+        match row {
+            Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
+            Row::GitLink(link) => {
+                let id = link.id;
+                self.keep_git_link(link);
+                Some(Entity::GitLink(id))
+            }
+            Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
+            _ => None,
+        }
+    }
+
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -251,12 +264,7 @@ impl Rows {
             Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) | Row::Workspace(_) => {
                 self.put_setting(row)
             }
-            Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
-            Row::GitLink(link) => {
-                let id = link.id;
-                self.keep_git_link(link);
-                Some(Entity::GitLink(id))
-            }
+            Row::Repo(_) | Row::GitLink(_) | Row::Webhook(_) => self.put_connection(row),
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
             Row::Template(template) => Some(Entity::Template(keep(
                 &mut self.templates,
@@ -270,7 +278,6 @@ impl Rows {
                 schedule::keep_link(&mut self.milestone_links, link);
                 Some(Entity::Plan)
             }
-            Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
             Row::Recurring(repeat) => Some(Entity::Recurring(keep(
                 &mut self.recurring,
                 repeat.id,
@@ -290,7 +297,6 @@ impl Rows {
             | Row::ChatNotice(_)
             | Row::RingsFrom(_) => self.put_chat(row),
             Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
-
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)
@@ -1104,14 +1110,8 @@ impl Model {
     fn recompute(&mut self, entity: Entity) {
         match entity {
             Entity::Project(id) => self.restore_project(id),
-            Entity::Issue(id) => {
-                let confirmed = self.confirmed.issues.get(&id).cloned();
-                restore(&mut self.shown.issues, id, confirmed);
-            }
-            Entity::View(id) => {
-                let confirmed = self.confirmed.views.get(&id).cloned();
-                restore(&mut self.shown.views, id, confirmed);
-            }
+            Entity::Issue(id) => restore_map(&mut self.shown.issues, &self.confirmed.issues, id),
+            Entity::View(id) => restore_map(&mut self.shown.views, &self.confirmed.views, id),
             Entity::Member(_)
             | Entity::Role(_)
             | Entity::Invitation(_)
@@ -1126,8 +1126,7 @@ impl Model {
             }
             Entity::RingsFrom => self.shown.rings_from = self.confirmed.rings_from,
             Entity::Comment(id) => {
-                let confirmed = self.confirmed.comments.get(&id).cloned();
-                restore(&mut self.shown.comments, id, confirmed);
+                restore_map(&mut self.shown.comments, &self.confirmed.comments, id);
             }
             Entity::Reaction(key) => {
                 let confirmed = self.confirmed.reactions.contains(&key);
@@ -1141,13 +1140,11 @@ impl Model {
             }
             Entity::Label(id) => restore_map(&mut self.shown.labels, &self.confirmed.labels, id),
             Entity::Milestone(id) => {
-                let confirmed = self.confirmed.milestones.get(&id).cloned();
-                restore(&mut self.shown.milestones, id, confirmed);
+                restore_map(&mut self.shown.milestones, &self.confirmed.milestones, id);
             }
             Entity::Cycle(id) => restore_map(&mut self.shown.cycles, &self.confirmed.cycles, id),
             Entity::Attachment(id) => {
-                let confirmed = self.confirmed.attachments.get(&id).cloned();
-                restore(&mut self.shown.attachments, id, confirmed);
+                restore_map(&mut self.shown.attachments, &self.confirmed.attachments, id);
             }
             Entity::Time => self
                 .shown
@@ -1159,8 +1156,7 @@ impl Model {
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
             Entity::Expense(id) => {
-                let confirmed = self.confirmed.expenses.get(&id).cloned();
-                restore(&mut self.shown.expenses, id, confirmed);
+                restore_map(&mut self.shown.expenses, &self.confirmed.expenses, id);
             }
             Entity::Billing(project) => {
                 restore_map(&mut self.shown.billing, &self.confirmed.billing, project);
@@ -1171,12 +1167,10 @@ impl Model {
                 (user, monday),
             ),
             Entity::Template(id) => {
-                let confirmed = self.confirmed.templates.get(&id).cloned();
-                restore(&mut self.shown.templates, id, confirmed);
+                restore_map(&mut self.shown.templates, &self.confirmed.templates, id);
             }
             Entity::Recurring(id) => {
-                let confirmed = self.confirmed.recurring.get(&id).cloned();
-                restore(&mut self.shown.recurring, id, confirmed);
+                restore_map(&mut self.shown.recurring, &self.confirmed.recurring, id);
             }
             Entity::Dependency(from, to) => {
                 let key = (from, to);
@@ -1192,13 +1186,9 @@ impl Model {
             Entity::Currency => self.shown.currency.clone_from(&self.confirmed.currency),
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Workspace => self.shown.workspace.clone_from(&self.confirmed.workspace),
-            Entity::Repo(id) => {
-                let confirmed = self.confirmed.repos.get(&id).cloned();
-                restore(&mut self.shown.repos, id, confirmed);
-            }
+            Entity::Repo(id) => restore_map(&mut self.shown.repos, &self.confirmed.repos, id),
             Entity::GitLink(id) => {
-                let confirmed = self.confirmed.git_links.get(&id).cloned();
-                restore(&mut self.shown.git_links, id, confirmed);
+                restore_map(&mut self.shown.git_links, &self.confirmed.git_links, id);
             }
         }
         for pending in &self.pending {

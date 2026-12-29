@@ -308,6 +308,7 @@ impl Write {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one line for each change there is")]
     async fn run(&mut self, op: Op) -> Result<(), MutationError> {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
