@@ -290,6 +290,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     val phone = LocalPhone.current
     val here = LocalHere.current
     val prefs = LocalPrefs.current
+    val calling = LocalCalling.current
     val browser = LocalUriHandler.current
     val still = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
@@ -512,6 +513,26 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         actions.send(Call.SendFile(channel, thread, file.name, file.path, message, silent), failed = { answer(message, silent) })
     }
 
+    /** The newest message that says something. */
+    fun last() = data?.messages?.lastOrNull { !it.deleted && !it.sending && it.event == null && it.call == null }
+
+    fun means(slash: Slash) = when (slash) {
+        Slash.Task, Slash.Poll -> true
+        Slash.Remind -> last() != null
+        Slash.Call -> thread == null && data?.chat?.calls == true && !calling.runs
+    }
+
+    fun slash(slash: Slash) {
+        haptics.tick()
+        words.clearText()
+        when (slash) {
+            Slash.Task -> go.open(Over.Make(time = false))
+            Slash.Remind -> last()?.let { sheets.show(ChatOver.Remind(it)) }
+            Slash.Call -> data?.chat?.let(go::ring)
+            Slash.Poll -> sheets.show(ChatOver.Poll)
+        }
+    }
+
     fun read() {
         held = false
         news = null
@@ -615,6 +636,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             return@Column
         }
         Suggestions(words, data, { picked = picked + it.id }) { linked = it.id to it.key }
+        if (!edits) Slashes(words, ::means, ::slash)
         about?.let { id ->
             val message = data?.messages?.find { it.id == id } ?: data?.root?.takeIf { it.id == id }
             val who = message?.author?.first
@@ -781,13 +803,13 @@ private fun CallButton(chat: Chat) {
     val runs = chat.inCall.isNotEmpty()
     val person = chat.person
     val label = if (own?.channel == chat.id) "Open the call" else if (runs || person == null) "Join the call" else "Call ${person.name}"
-    IconAction(Icons.Phone, label, {
-        when {
-            own?.channel == chat.id -> go.call()
-            person == null || runs -> go.open(Over.Join(chat.id))
-            else -> go.dial(person, chat.status ?: Status(person.presence))
-        }
-    }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
+    IconAction(Icons.Phone, label, { if (own?.channel == chat.id) go.call() else go.ring(chat) }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
+}
+
+/** Calls the person of a chat, or leads into the call of a channel or one that runs. */
+private fun Go.ring(chat: Chat) {
+    val person = chat.person
+    if (person == null || chat.inCall.isNotEmpty()) open(Over.Join(chat.id)) else dial(person, chat.status ?: Status(person.presence))
 }
 
 /** Whose chat this is. A press on a person opens what one can do with them. */
@@ -975,6 +997,15 @@ private fun Way(icon: ImageVector?, text: String, onClick: () -> Unit) {
     }
 }
 
+/** Something to put into a message, or to open from its field. */
+@Composable
+internal fun Pill(text: String, onClick: () -> Unit) {
+    val info = LoomisTheme.colors.info
+    Box(Modifier.press(onClick, CircleShape).background(info.fill, CircleShape).heightIn(min = 48.dp).widthIn(max = 280.dp).padding(horizontal = 15.dp), Alignment.Center) {
+        PicturedText(text, color = info.text, style = type(14f, Medium), maxLines = 1)
+    }
+}
+
 /** People after an @, tasks after a #, emoji after a colon. */
 @Composable
 private fun Suggestions(words: TextFieldState, data: ChatData?, onPerson: (Person) -> Unit, onTask: (Task) -> Unit) {
@@ -1009,26 +1040,21 @@ private fun Suggestions(words: TextFieldState, data: ChatData?, onPerson: (Perso
         placeCursorBeforeCharAt(from + text.length + 1)
     }
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val pill: @Composable (String, () -> Unit) -> Unit = { text, act ->
-            Box(Modifier.press(act, CircleShape).background(colors.info.fill, CircleShape).heightIn(min = 48.dp).widthIn(max = 280.dp).padding(horizontal = 15.dp), Alignment.Center) {
-                PicturedText(text, color = colors.info.text, style = type(14f, Medium), maxLines = 1)
-            }
-        }
         items(named, key = { it.id }) { person ->
-            pill(person.among(people)) {
+            Pill(person.among(people)) {
                 onPerson(person)
                 put("@${person.first}")
             }
         }
-        items(told, key = { it.first }) { (name, size) -> pill("@$name, tells $size") { put("@$name") } }
+        items(told, key = { it.first }) { (name, size) -> Pill("@$name, tells $size") { put("@$name") } }
         items(tasks, key = { it.id }) { task ->
-            pill("${task.key} ${task.title}") {
+            Pill("${task.key} ${task.title}") {
                 onTask(task)
                 put(task.key)
             }
         }
         items(emoji, key = { it.glyph }) { one ->
-            pill("${one.glyph} ${one.name}") {
+            Pill("${one.glyph} ${one.name}") {
                 put(one.glyph)
                 scope.launch { loomis.call(Call.UsedEmoji(one.glyph)) }
             }
