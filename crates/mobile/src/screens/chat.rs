@@ -325,10 +325,12 @@ impl View<'_> {
             saved: self.model.is_saved(row.id),
             sending: self.model.delivery(row) == Delivery::Sending,
             task: row.card.and_then(|card| self.known(card)),
+            poll: self.poll(row, me.as_ref().map(|me| (me, room))),
             files: files(&row.files),
             reactions,
             replies: row.replies,
             can_edit: live
+                && row.poll.is_none()
                 && me
                     .as_ref()
                     .is_some_and(|me| can_edit_message(me, room, row.author)),

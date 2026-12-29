@@ -124,6 +124,8 @@ internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
 
 internal fun dayOf(ms: Long, here: Here): Int = here.local(ms).floorDiv(DAY_MS).toInt()
 
+internal fun minuteOf(ms: Long, here: Here): Int = (here.local(ms).mod(DAY_MS) / 60_000).toInt()
+
 /** "Today", "Yesterday", else the date. */
 internal fun pastDay(day: Int, today: Int): String = when (day) {
     today -> "Today"

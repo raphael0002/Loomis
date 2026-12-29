@@ -1,5 +1,6 @@
 package com.loomis.mobile.ui.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 /** Messages that were looked for, the newest first. */
@@ -19,3 +20,25 @@ data class FoundMessage(val place: Place, val author: Person? = null, val text: 
 /** A part of a found text; [hit] when it is a word that was looked for. */
 @Serializable
 data class Piece(val text: String, val hit: Boolean = false)
+
+/** A poll under its question, as it stands for this person. */
+@Immutable
+@Serializable
+data class Poll(
+    val choices: List<PollChoice>,
+    val many: Boolean = false,
+    /** Nobody sees who chose what. */
+    val secret: Boolean = false,
+    /** How many people voted. */
+    val voters: Int = 0,
+    /** It has not ended; at [endsMs] it does by itself. */
+    val open: Boolean = true,
+    val endsMs: Long? = null,
+    val canVote: Boolean = false,
+    val canEnd: Boolean = false,
+)
+
+/** [names] are the first names of who chose it, and "You"; nobody when that is hidden. */
+@Immutable
+@Serializable
+data class PollChoice(val text: String, val votes: Int = 0, val mine: Boolean = false, val names: List<String> = emptyList())

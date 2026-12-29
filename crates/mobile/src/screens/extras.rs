@@ -1,10 +1,11 @@
 //! What was found in the chats.
 use std::ops::Range;
 
+use domain::{Actor, Room, UserId, can_close_poll, can_vote, poll_open};
 use protocol::{MessageRow, MessageSearch, MessagesFound};
 
 use super::View;
-use crate::message::{FoundMessage, FoundMessages, Piece};
+use crate::message::{FoundMessage, FoundMessages, Piece, Poll, PollChoice};
 
 /// How many letters stand before the first word that was looked for.
 const LEAD: usize = 24;
@@ -44,6 +45,44 @@ impl View<'_> {
             offline,
             idle: false,
         }
+    }
+
+    /// The poll under a message; `me` in its chat, unless that can only be read.
+    pub(super) fn poll(&self, row: &MessageRow, me: Option<(&Actor, Room)>) -> Option<Poll> {
+        let poll = row.poll.as_deref().filter(|_| !row.deleted)?;
+        let mine = self.model.my_vote(poll);
+        let open = poll_open(poll.closed, poll.ends_ms, client::now_ms());
+        let name = |user: &UserId| {
+            if *user == self.model.me() {
+                "You".to_owned()
+            } else {
+                self.first(*user)
+            }
+        };
+        let choices = poll
+            .options
+            .iter()
+            .zip(0u8..)
+            .map(|(option, at)| PollChoice {
+                text: option.text.clone(),
+                votes: option.votes,
+                mine: mine.contains(&at),
+                names: if poll.secret {
+                    Vec::new()
+                } else {
+                    option.users.iter().map(name).collect()
+                },
+            });
+        Some(Poll {
+            choices: choices.collect(),
+            many: poll.many,
+            secret: poll.secret,
+            voters: poll.voters,
+            open,
+            ends_ms: poll.ends_ms,
+            can_vote: open && me.is_some_and(|(me, room)| can_vote(me, room)),
+            can_end: open && me.is_some_and(|(me, room)| can_close_poll(me, room, row.author)),
+        })
     }
 
     fn kept_here(&self, asked: &MessageSearch) -> Vec<&MessageRow> {

@@ -209,6 +209,7 @@ private sealed interface ChatOver {
     data object Bell : ChatOver
     data object Writers : ChatOver
     data object Pins : ChatOver
+    data object Poll : ChatOver
 }
 
 /** Goes to a message wherever it is, and remembers the way back. */
@@ -646,10 +647,15 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                     SheetRow("Choose files", onClick = after { phone.files(::upload) })
                     SheetRow("Link a task", onClick = after { insert("#") })
                     SheetRow("Mention someone", onClick = after { insert("@") })
+                    SheetRow("Ask with a poll") {
+                        close()
+                        sheets.show(ChatOver.Poll)
+                    }
                 }
             }
             ChatOver.Bell -> if (data != null) BellSheet(data, { sheets.show(ChatOver.Writers) }, sheets::closed)
             ChatOver.Writers -> data?.writers?.let { WritersSheet(channel, it, sheets::closed) }
+            ChatOver.Poll -> PollSheet(channel, thread, sheets::closed)
             ChatOver.Pins -> KeptSheet(channel, deeds::jump, sheets::closed)
         }
     }

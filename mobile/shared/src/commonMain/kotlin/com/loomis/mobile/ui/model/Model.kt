@@ -580,6 +580,7 @@ data class Message(
     val saved: Boolean = false,
     val sending: Boolean,
     val task: Task? = null,
+    val poll: Poll? = null,
     val files: List<File>,
     val reactions: List<EmojiCount>,
     val replies: Int,

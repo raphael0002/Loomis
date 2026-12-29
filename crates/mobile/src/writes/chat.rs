@@ -26,7 +26,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     let op = match call {
         Call::EditMessage { id, text, mentions } => {
             let row = message(model, id, |me, room, row| {
-                can_edit_message(me, room, row.author)
+                can_edit_message(me, room, row.author) && row.poll.is_none()
             })?;
             let carries = !row.files.is_empty() || row.card.is_some() || row.shared.is_some();
             let (text, mentions) = written(
@@ -283,7 +283,7 @@ pub(super) fn open_room(
 
 /// The message `id`, when `rule` lets this person do something with it. What happened in a channel
 /// is no one's message.
-fn message(
+pub(super) fn message(
     model: &Model,
     id: MessageId,
     rule: impl Fn(&Actor, Room, &MessageRow) -> bool,
@@ -296,7 +296,11 @@ fn message(
 }
 
 /// The message that an answer to `id` goes under: an answer itself has none.
-fn root_of(model: &Model, channel: ChannelId, id: MessageId) -> Result<MessageId, &'static str> {
+pub(super) fn root_of(
+    model: &Model,
+    channel: ChannelId,
+    id: MessageId,
+) -> Result<MessageId, &'static str> {
     // One that is not here yet is the server's to check.
     let Some(row) = model.message(id) else {
         return Ok(id);

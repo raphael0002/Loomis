@@ -1,5 +1,5 @@
 //! What came to the chats later: searching them, and more.
-use domain::{ChannelId, UserId};
+use domain::{ChannelId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
 
 use super::{Person, Place};
@@ -25,6 +25,61 @@ pub enum Extra {
         #[serde(default)]
         skip: u32,
     },
+    /// Asks everyone in a chat to choose.
+    PostPoll(NewPoll),
+    /// Chooses an option by its place, or takes the choice back.
+    Vote { id: MessageId, option: u8 },
+    /// Nobody can vote any more.
+    ClosePoll { id: MessageId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewPoll {
+    pub channel: ChannelId,
+    #[serde(default)]
+    pub thread: Option<MessageId>,
+    pub question: String,
+    /// Empty ones are left out.
+    pub options: Vec<String>,
+    /// One person may choose several.
+    #[serde(default)]
+    pub many: bool,
+    /// Nobody sees who chose what.
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub ends_ms: Option<i64>,
+}
+
+/// A poll under its question, as it stands for this person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
+pub struct Poll {
+    pub choices: Vec<PollChoice>,
+    pub many: bool,
+    pub secret: bool,
+    /// How many people voted.
+    pub voters: u32,
+    /// It has not ended; at `ends_ms` it does by itself.
+    pub open: bool,
+    pub ends_ms: Option<i64>,
+    pub can_vote: bool,
+    pub can_end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollChoice {
+    pub text: String,
+    pub votes: u32,
+    pub mine: bool,
+    /// Who chose it, by first name and "You"; nobody when that is hidden.
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

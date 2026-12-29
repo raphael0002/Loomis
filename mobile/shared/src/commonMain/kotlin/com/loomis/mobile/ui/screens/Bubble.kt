@@ -206,6 +206,7 @@ private fun Said(message: Message, talk: Talk) {
             message.shared?.let { Passed(it, ink, message.mine, talk, touch) }
         }
     }
+    message.poll?.let { PollCard(message.id, it) }
     message.task?.let { TaskTile(it) { go.task(it.id) } }
     message.files.forEach { FileTile(it, message.files) }
     if (message.decided) Mark(Icons.Check, "Decision", colors.ok.text)

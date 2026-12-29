@@ -1,10 +1,11 @@
 //! The calls that came to the chats later.
 use protocol::MessageSearch;
 
-use super::{Answer, Desk, Mail, SIGN_IN, done};
+use super::{Answer, DONE, Desk, Mail, SIGN_IN, done};
 use crate::{
     message::{Extra, FoundMessages},
     screens::{View, enough},
+    writes::extra_op,
 };
 
 /// What is left of a call once the server has answered, on the thread that has the workspace.
@@ -32,9 +33,16 @@ impl Desk {
                     skip,
                 },
             ),
+            other => return Some(self.extra_write(other)),
         }
         .err()
         .map(Err)
+    }
+
+    fn extra_write(&self, call: Extra) -> Answer {
+        let op = extra_op(&self.live.as_ref().ok_or(SIGN_IN)?.engine, call)?;
+        self.mutate(op.into_iter().collect())?;
+        Ok(DONE)
     }
 
     fn search_messages(&self, id: i64, asked: MessageSearch) -> Result<(), String> {

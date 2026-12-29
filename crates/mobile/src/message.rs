@@ -1672,6 +1672,8 @@ pub struct Message {
     /// The server has not answered yet.
     pub sending: bool,
     pub task: Option<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
     pub files: Vec<File>,
     pub reactions: Vec<EmojiCount>,
     pub replies: u32,
