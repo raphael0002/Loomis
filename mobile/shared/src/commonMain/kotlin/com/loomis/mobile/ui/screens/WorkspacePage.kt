@@ -126,7 +126,7 @@ private fun General(data: WorkspaceData, zones: Boolean, sheets: Sheets<Workspac
         }
         Fact("Currency", why, money.code ?: "Not set", money.canChange && !money.inUse, WorkspaceOver.Money)
     }
-    Fact("Who creates projects", "Admins always can", data.makers?.label ?: "Set in Roles", data.canSetMakers, WorkspaceOver.Makers)
+    Fact("New projects", "Who creates them. Admins always can", data.makers?.label ?: "Set in Roles", data.canSetMakers, WorkspaceOver.Makers)
 }
 
 @Composable
@@ -143,7 +143,7 @@ private fun LazyListScope.daysOff(data: WorkspaceData, sheets: Sheets<WorkspaceO
     val (past, coming) = data.daysOff.sortedBy { it.day }.partition { it.day < data.today }
     item("days off") {
         Row(moves().padding(top = 24.dp, bottom = 4.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Heading("Days off", Modifier.weight(1f), count = data.daysOff.size)
+            Heading("Days off", Modifier.weight(1f), count = data.daysOff.size.takeIf { it > 0 })
             if (data.canRun) TextAction("Add", { sheets.show(WorkspaceOver.NewOff) })
         }
     }

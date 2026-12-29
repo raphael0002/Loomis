@@ -14,12 +14,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -73,6 +76,7 @@ internal fun WordSheet(title: String, now: String, hint: String, note: String, s
     var saved by remember { mutableStateOf(false) }
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
+    val focus = remember { FocusRequester() }
     val written = words.trim()
     Written({ !saved && written != now }, onClosed) { closed ->
         Sheet(title, closed) { close ->
@@ -84,8 +88,10 @@ internal fun WordSheet(title: String, now: String, hint: String, note: String, s
                     close()
                 }
             }
+            // Nothing to read first, so one can write at once.
+            LaunchedEffect(Unit) { if (now.isEmpty()) focus.requestFocus() }
             Form({ MainButton("Save", ::save, enabled = !sending.busy && (optional || written.isNotEmpty())) }) {
-                Plain(words, { words = it.replace('\n', ' ') }, hint, type(22f), Modifier.fillMaxWidth(), onDone = ::save)
+                Plain(words, { words = it.replace('\n', ' ') }, hint, type(22f), Modifier.fillMaxWidth().focusRequester(focus), onDone = ::save)
                 Quiet(note)
             }
         }

@@ -53,7 +53,7 @@ internal fun DevicesPage() {
         items(shown.sortedByDescending { it.here }, { it.id }) { one ->
             val used = moment(one.lastUsedMs, here)
             Column(moves().layoutOut(12.dp)) {
-                SheetRow(one.name, if (one.here) "This phone" else if (used == "Now") "Active now" else "Last used $used", end = if (one.here) null else "Sign out", onClick = if (one.here) null else ({ sheets.show(one) }))
+                SheetRow(one.name, if (one.here) "This phone" else if (used == "Now") "Active now" else "Last used ${if (used == "Yesterday") "yesterday" else used}", end = if (one.here) null else "Sign out", onClick = if (one.here) null else ({ sheets.show(one) }))
             }
         }
         if (shown.size == 1) item("only") { Quiet("You are signed in nowhere else.", Modifier.padding(top = 8.dp), 15f) }
