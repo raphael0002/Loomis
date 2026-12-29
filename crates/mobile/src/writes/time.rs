@@ -2,12 +2,12 @@
 use client::Model;
 use domain::{
     APPROVAL_NOTE_MAX, Action, Day, ENTRY_MAX_MINUTES, IssueId, NOTE_MAX, TimeEntryId, loggable,
-    parse_worklog, week_start,
+    week_start,
 };
 use protocol::{Op, TimeEntryRow};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, permit, sentence};
+use super::{GONE, NOT_ALLOWED, UNEXPECTED, permit};
 use crate::{message::Call, screens::View};
 
 const WEEK_SENT: &str = "That week was sent for approval, so its time stands.";
@@ -50,10 +50,6 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         Call::StopTimer => {
             let entry = model.running_timer().ok_or("No timer is running.")?;
             Op::StopTimer { id: entry.id }
-        }
-        Call::LogTime { task, text } => {
-            let log = parse_worklog(&text, view.today).map_err(sentence)?;
-            logged(model, view, task, log.day, log.minutes, log.note)?
         }
         Call::LogMinutes {
             task,

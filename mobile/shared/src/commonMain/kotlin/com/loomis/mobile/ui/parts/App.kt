@@ -16,9 +16,11 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Timer
 import com.loomis.mobile.ui.theme.Haptics
@@ -28,7 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** This phone's own choices, kept by whatever small store the platform gives. */
-class Prefs(read: (String) -> String?, private val write: (String, String) -> Unit) {
+class Prefs(private val read: (String) -> String?, private val write: (String, String) -> Unit) {
     private var lookState by mutableStateOf(Look.entries.find { it.name == read("look") } ?: Look.System)
     private var hapticsState by mutableStateOf(read("haptics") != "off")
 
@@ -41,6 +43,12 @@ class Prefs(read: (String) -> String?, private val write: (String, String) -> Un
             quietState = value
             write("quiet", if (value) "on" else "off")
         }
+
+    /** How the documents of a project were sorted last, and whether as cards. */
+    fun documents(project: String): Looking =
+        read("documents $project")?.let { runCatching { LoomisJson.decodeFromString(Looking.serializer(), it) }.getOrNull() } ?: Looking()
+
+    fun keepDocuments(project: String, looking: Looking) = write("documents $project", LoomisJson.encodeToString(Looking.serializer(), looking.at(null)))
 
     var look: Look
         get() = lookState
@@ -77,7 +85,19 @@ class Picked(val name: String, val path: String)
 interface Phone {
     fun copy(text: String)
     fun photo(then: (Picked) -> Unit)
-    fun file(then: (Picked) -> Unit)
+
+    /** Files, or photos and videos, of which several can be chosen: [then] is called for each. */
+    fun files(then: (Picked) -> Unit)
+    fun media(then: (Picked) -> Unit)
+
+    /** A folder for the file with this [id], until it is with another app or in the downloads. */
+    fun outbox(id: String): String
+
+    /** Opens the file at [path] with another app; false when none can. */
+    fun open(path: String): Boolean
+
+    /** Moves the file at [path] into the phone's downloads. */
+    fun keep(path: String, then: (Boolean) -> Unit)
 
     /** One of the phone's own pictures. */
     fun picture(then: (Picked) -> Unit)
@@ -102,6 +122,7 @@ interface Phone {
 
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
+    val speech: Speech
 }
 
 /** Notifications while the app is closed. */

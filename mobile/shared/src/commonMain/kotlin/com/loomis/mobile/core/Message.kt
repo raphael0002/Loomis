@@ -2,37 +2,61 @@ package com.loomis.mobile.core
 
 import com.loomis.mobile.ui.model.CallAction
 import com.loomis.mobile.ui.model.CallsData
+import com.loomis.mobile.ui.model.ChannelData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.DecisionsData
+import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmailChoices
+import com.loomis.mobile.ui.model.FileKind
+import com.loomis.mobile.ui.model.Grant
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
+import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.LinkChange
+import com.loomis.mobile.ui.model.ListData
+import com.loomis.mobile.ui.model.Listing
+import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Mark
+import com.loomis.mobile.ui.model.MemberData
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
+import com.loomis.mobile.ui.model.PeopleData
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectData
+import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
+import com.loomis.mobile.ui.model.Same
+import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
+import com.loomis.mobile.ui.model.Showing
+import com.loomis.mobile.ui.model.SprintTo
+import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.model.TasksData
+import com.loomis.mobile.ui.model.TasksTo
+import com.loomis.mobile.ui.model.Thing
+import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.VoiceData
+import com.loomis.mobile.ui.model.WaitingOrder
 import com.loomis.mobile.ui.model.WorkspaceChoice
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
@@ -43,6 +67,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import com.loomis.mobile.ui.model.OwnEmoji
 
 val LoomisJson = Json {
     classDiscriminator = "t"
@@ -162,6 +187,29 @@ sealed interface Call {
     data class Comment(val task: String, val body: String, val parent: String? = null) : Call
 
     @Serializable
+    @SerialName("EditComment")
+    data class EditComment(val id: String, val body: String) : Call
+
+    @Serializable
+    @SerialName("DeleteComment")
+    data class DeleteComment(val id: String) : Call
+
+    /** Replies with the new label's id. */
+    @Serializable
+    @SerialName("MakeLabel")
+    data class MakeLabel(val project: String, val name: String, val color: String) : Call
+
+    /** [task] can only start once [other] is done. */
+    @Serializable
+    @SerialName("WaitFor")
+    data class WaitFor(val task: String, val other: String, val on: Boolean) : Call
+
+    /** Replies with the tasks that [task] can still be tied to that way. */
+    @Serializable
+    @SerialName("TiesFor")
+    data class TiesFor(val task: String, val tie: Tie, val query: String) : Call
+
+    @Serializable
     @SerialName("React")
     data class React(val comment: String, val reaction: Reaction, val on: Boolean) : Call
 
@@ -219,6 +267,91 @@ sealed interface Call {
     @SerialName("RemovePlan")
     data class RemovePlan(val id: String) : Call
 
+    @Serializable
+    @SerialName("EditProject")
+    data class EditProject(val id: String, val change: ProjectChange) : Call
+
+    /** Puts someone in a project, gives them another role there, or takes them out with none. */
+    @Serializable
+    @SerialName("SetProjectRole")
+    data class SetProjectRole(val project: String, val user: String, val role: ProjectRole?) : Call
+
+    /** Gives someone another role in the workspace. */
+    @Serializable
+    @SerialName("SetRole")
+    data class SetRole(val user: String, val role: String) : Call
+
+    /** Puts someone in another person's team, or in none. */
+    @Serializable
+    @SerialName("SetTeamLead")
+    data class SetTeamLead(val user: String, val lead: String?) : Call
+
+    /** Lets someone see budgets and rates. */
+    @Serializable
+    @SerialName("SetFinance")
+    data class SetFinance(val user: String, val on: Boolean) : Call
+
+    /** On every device they use. */
+    @Serializable
+    @SerialName("SignOutMember")
+    data class SignOutMember(val user: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Addressed]. */
+    @Serializable
+    @SerialName("CheckAddresses")
+    data class CheckAddresses(val text: String) : Call
+
+    @Serializable
+    @SerialName("Invite")
+    data class Invite(val emails: List<String>, val role: String, val projects: List<String>) : Call
+
+    @Serializable
+    @SerialName("ResendInvitation")
+    data class ResendInvitation(val id: String) : Call
+
+    @Serializable
+    @SerialName("CancelInvitation")
+    data class CancelInvitation(val id: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.InviteLink]. */
+    @Serializable
+    @SerialName("InviteLink")
+    data object InviteLink : Call
+
+    /** Replies with the link as it is then. */
+    @Serializable
+    @SerialName("ChangeInviteLink")
+    data class ChangeInviteLink(val change: LinkChange) : Call
+
+    /** Without an [id] it is a new one, made from [copyOf]. Replies with its id. */
+    @Serializable
+    @SerialName("SaveRole")
+    data class SaveRole(val id: String?, val copyOf: String?, val name: String, val about: String, val rights: List<Grant>) : Call
+
+    /** A new sprint, two weeks from the first free day. Replies with its id. */
+    @Serializable
+    @SerialName("MakeSprint")
+    data class MakeSprint(val project: String) : Call
+
+    /** It runs from today. */
+    @Serializable
+    @SerialName("StartSprint")
+    data class StartSprint(val id: String, val name: String, val goal: String, val ends: Int) : Call
+
+    /** An empty [name] lets it go by its number. */
+    @Serializable
+    @SerialName("EditSprint")
+    data class EditSprint(val id: String, val name: String, val goal: String, val starts: Int, val ends: Int) : Call
+
+    @Serializable
+    @SerialName("CompleteSprint")
+    data class CompleteSprint(val id: String, val to: SprintTo) : Call
+
+    /** Its tasks go back to the backlog. */
+    @Serializable
+    @SerialName("RemoveSprint")
+    data class RemoveSprint(val id: String) : Call
+
     /** Marks a release as out today. Its unfinished tasks go to the release [rest]: itself keeps them, null takes them out. */
     @Serializable
     @SerialName("Ship")
@@ -255,6 +388,24 @@ sealed interface Call {
     @Serializable
     @SerialName("LetIn")
     data class LetIn(val user: String, val what: Keep) : Call
+
+    /** Its name, topic and how many fit in its call from now on; without [places] as many as there can be. */
+    @Serializable
+    @SerialName("EditChannel")
+    data class EditChannel(val channel: String, val name: String, val topic: String, val places: Int?) : Call
+
+    @Serializable
+    @SerialName("ArchiveChannel")
+    data class ArchiveChannel(val channel: String) : Call
+
+    @Serializable
+    @SerialName("LeaveChannel")
+    data class LeaveChannel(val channel: String) : Call
+
+    /** Rings several into a private channel made for it, named after them without a [name]. Replies with [Called][com.loomis.mobile.ui.model.Called]. */
+    @Serializable
+    @SerialName("CallPeople")
+    data class CallPeople(val name: String, val users: List<String>) : Call
 
     /** Rings people into the call of a channel. Replies with a list of [NotRung][com.loomis.mobile.ui.model.NotRung]. */
     @Serializable
@@ -447,10 +598,130 @@ sealed interface Call {
     @SerialName("CancelFile")
     data class CancelFile(val id: String) : Call
 
-    /** Replies with a link that works for a few minutes. */
+    /** The list and the board of a project show its tasks like this from now on. */
     @Serializable
-    @SerialName("FileLink")
-    data class FileLink(val id: String) : Call
+    @SerialName("ShowAs")
+    data class ShowAs(val project: String, val showing: Showing) : Call
+
+    /** The same change to each, taken back as one. */
+    @Serializable
+    @SerialName("EditTasks")
+    data class EditTasks(val ids: List<String>, val change: TaskChange) : Call
+
+    @Serializable
+    @SerialName("MoveTasks")
+    data class MoveTasks(val ids: List<String>, val to: TasksTo) : Call
+
+    /** Keeps the filter, the groups and the order under a name, or as the view with this [id] from now on. Replies with its id. */
+    @Serializable
+    @SerialName("SaveView")
+    data class SaveView(val project: String, val id: String? = null, val name: String, val showing: Showing, val layout: Layout) : Call
+
+    @Serializable
+    @SerialName("RemoveView")
+    data class RemoveView(val id: String) : Call
+
+    /** Puts the file at [path] on a task in the same way. */
+    @Serializable
+    @SerialName("AddFile")
+    data class AddFile(val task: String, val name: String, val path: String) : Call
+
+    /** The documents of a project show like this from now on. */
+    @Serializable
+    @SerialName("ShowDocuments")
+    data class ShowDocuments(val project: String, val looking: Looking) : Call
+
+    @Serializable
+    @SerialName("MakeFolder")
+    data class MakeFolder(val project: String, val parent: String?, val name: String) : Call
+
+    @Serializable
+    @SerialName("RenameFolder")
+    data class RenameFolder(val id: String, val name: String) : Call
+
+    /** Replies with a list of [com.loomis.mobile.ui.model.FolderPlace]: the tree, with where all of these can go. */
+    @Serializable
+    @SerialName("PlacesFor")
+    data class PlacesFor(val things: List<Thing>) : Call
+
+    /** With no [folder] they go to the top of the project. */
+    @Serializable
+    @SerialName("MoveDocuments")
+    data class MoveDocuments(val things: List<Thing>, val folder: String?) : Call
+
+    /** Moves them to the trash, or brings them back. */
+    @Serializable
+    @SerialName("TrashDocuments")
+    data class TrashDocuments(val things: List<Thing>, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("EraseDocuments")
+    data class EraseDocuments(val things: List<Thing>) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Taken] and adds nothing when the name is taken and [same] does not say what then. */
+    @Serializable
+    @SerialName("AddDocument")
+    data class AddDocument(val project: String, val folder: String?, val name: String, val path: String, val same: Same? = null) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FoundFiles], of one project or of all. */
+    @Serializable
+    @SerialName("SearchFiles")
+    data class SearchFiles(val query: String, val project: String? = null, val kind: FileKind? = null, val person: String? = null) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Storage]. This and the next four are for owners and admins. */
+    @Serializable
+    @SerialName("Storage")
+    data object Storage : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.StoredFiles]. */
+    @Serializable
+    @SerialName("ListFiles")
+    data class ListFiles(val listing: Listing) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.StorageRules]. */
+    @Serializable
+    @SerialName("StorageRules")
+    data object StorageRules : Call
+
+    /** Takes one of the choices there. */
+    @Serializable
+    @SerialName("SetStorageRules")
+    data class SetStorageRules(val rules: JsonElement) : Call
+
+    /** Replies with how many files were erased. */
+    @Serializable
+    @SerialName("EmptyFileTrash")
+    data object EmptyFileTrash : Call
+
+    /** An ending that is not typed stays. */
+    @Serializable
+    @SerialName("RenameFile")
+    data class RenameFile(val id: String, val name: String) : Call
+
+    /** Moves a file of a task to the trash, or brings it back. */
+    @Serializable
+    @SerialName("TrashFile")
+    data class TrashFile(val id: String, val on: Boolean) : Call
+
+    /** Replies with where on this phone a picture of the file lies, or of one [page] of it, from 1. The file [itself] will do on a server that makes no smaller pictures. */
+    @Serializable
+    @SerialName("ShowFile")
+    data class ShowFile(val id: String, val page: Int? = null, val small: Boolean, val itself: Boolean) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FileWords]. */
+    @Serializable
+    @SerialName("ReadFile")
+    data class ReadFile(val id: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FileFacts]. */
+    @Serializable
+    @SerialName("AboutFile")
+    data class AboutFile(val id: String) : Call
+
+    /** Writes the file into [folder] and replies with where it lies. Refused when another app that opens it [outside] could run it. */
+    @Serializable
+    @SerialName("SaveFile")
+    data class SaveFile(val id: String, val name: String, val folder: String, val outside: Boolean) : Call
 
     /** Replies with the id of the task with this key, or nothing while it may still arrive. */
     @Serializable
@@ -481,6 +752,35 @@ sealed interface Call {
 }
 
 @Serializable
+sealed interface ProjectChange {
+    @Serializable
+    @SerialName("Name")
+    data class Name(val value: String) : ProjectChange
+
+    @Serializable
+    @SerialName("Color")
+    data class Color(val value: String) : ProjectChange
+
+    /** They get the Lead role in it too. */
+    @Serializable
+    @SerialName("Lead")
+    data class Lead(val value: String?) : ProjectChange
+
+    /** Without one it is worked out from the dates. */
+    @Serializable
+    @SerialName("Health")
+    data class Health(val value: com.loomis.mobile.ui.model.Health?) : ProjectChange
+
+    @Serializable
+    @SerialName("Dates")
+    data class Dates(val start: Int?, val target: Int?) : ProjectChange
+
+    @Serializable
+    @SerialName("Archived")
+    data class Archived(val value: Boolean) : ProjectChange
+}
+
+@Serializable
 sealed interface TaskChange {
     @Serializable
     @SerialName("Title")
@@ -501,6 +801,14 @@ sealed interface TaskChange {
     @Serializable
     @SerialName("Labels")
     data class Labels(val value: List<String>) : TaskChange
+
+    @Serializable
+    @SerialName("Kind")
+    data class Kind(val value: TaskKind) : TaskChange
+
+    @Serializable
+    @SerialName("Sprint")
+    data class Sprint(val value: String?) : TaskChange
 
     @Serializable
     @SerialName("Due")
@@ -526,6 +834,10 @@ sealed interface TaskChange {
     @Serializable
     @SerialName("Estimate")
     data class Estimate(val value: Int?) : TaskChange
+
+    @Serializable
+    @SerialName("Parent")
+    data class Parent(val value: String?) : TaskChange
 
     @Serializable
     @SerialName("Archived")
@@ -568,14 +880,57 @@ sealed interface Screen {
     @SerialName("Task")
     data class Task(val id: String) : Screen
 
+    /** The tasks of the project [id], shown as [Call.ShowAs] says. */
+    @Serializable
+    @SerialName("List")
+    data class List(val id: String) : Screen
+
     @Serializable
     @SerialName("Timeline")
     data class Timeline(val id: String) : Screen
+
+    /** What the channel [id] is, and what is kept in it. */
+    @Serializable
+    @SerialName("Channel")
+    data class Channel(val id: String) : Screen
+
+    /** What was decided in every channel this person sees. */
+    @Serializable
+    @SerialName("Decisions")
+    data object Decisions : Screen
 
     /** The milestones and releases of the project [id]. */
     @Serializable
     @SerialName("Plans")
     data class Plans(val id: String) : Screen
+
+    /** A project's documents, shown as [Call.ShowDocuments] says. */
+    @Serializable
+    @SerialName("Documents")
+    data class Documents(val id: String) : Screen
+
+    /** The sprints of a project and its backlog, that one read in [order]. */
+    @Serializable
+    @SerialName("Sprints")
+    data class Sprints(val id: String, val order: WaitingOrder = WaitingOrder.Yours) : Screen
+
+    /** What a project is and who is in it. */
+    @Serializable
+    @SerialName("Settings")
+    data class Settings(val id: String) : Screen
+
+    /** The people of the workspace, and who is asked to join. */
+    @Serializable
+    @SerialName("People")
+    data object People : Screen
+
+    @Serializable
+    @SerialName("Member")
+    data class Member(val user: String) : Screen
+
+    @Serializable
+    @SerialName("Roles")
+    data object Roles : Screen
 
     @Serializable
     @SerialName("Inbox")
@@ -643,6 +998,10 @@ sealed interface Session {
         val mark: Mark = Mark(),
         /** Whether this person may change that mark. */
         val dresses: Boolean = false,
+        /** The workspace's own emoji, by name. */
+        val emoji: List<OwnEmoji> = emptyList(),
+        /** Whether this person may add and remove them. */
+        val addsEmoji: Boolean = false,
         val me: Person,
         val status: OwnStatus = OwnStatus(),
         val statusTexts: StatusTexts,
@@ -665,12 +1024,21 @@ sealed interface Event {
     data class Projects(val data: ProjectsData) : Event
     data class Project(val data: ProjectData) : Event
     data class Task(val data: TaskData) : Event
+    data class List(val data: ListData) : Event
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
+    data class Documents(val data: DocumentsData) : Event
+    data class Sprints(val data: SprintsData) : Event
+    data class Settings(val data: SettingsData) : Event
+    data class People(val data: PeopleData) : Event
+    data class Member(val data: MemberData) : Event
+    data class Roles(val data: RolesData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
     data class Kept(val data: KeptData) : Event
+    data class Channel(val data: ChannelData) : Event
+    data class Decisions(val data: DecisionsData) : Event
     data class Calls(val data: CallsData) : Event
     data class Voice(val data: VoiceData) : Event
     data class Someone(val data: PersonData) : Event
@@ -696,12 +1064,21 @@ sealed interface Event {
                 "Projects" -> Projects(read(ProjectsData.serializer()))
                 "Project" -> Project(read(ProjectData.serializer()))
                 "Task" -> Task(read(TaskData.serializer()))
+                "List" -> List(read(ListData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
+                "Documents" -> Documents(read(DocumentsData.serializer()))
+                "Sprints" -> Sprints(read(SprintsData.serializer()))
+                "Settings" -> Settings(read(SettingsData.serializer()))
+                "People" -> People(read(PeopleData.serializer()))
+                "Member" -> Member(read(MemberData.serializer()))
+                "Roles" -> Roles(read(RolesData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))
                 "Kept" -> Kept(read(KeptData.serializer()))
+                "Channel" -> Channel(read(ChannelData.serializer()))
+                "Decisions" -> Decisions(read(DecisionsData.serializer()))
                 "Calls" -> Calls(read(CallsData.serializer()))
                 "Voice" -> Voice(read(VoiceData.serializer()))
                 "Person" -> Someone(read(PersonData.serializer()))

@@ -37,12 +37,13 @@ fun target(workspace: String?, task: String? = null, channel: String? = null, th
     return if (spot != null && place == null) null else Target(workspace, task, channel, thread, spot = place, day = day)
 }
 
-private val Link = Regex("loomis://open/([^/]+)/([a-z]+|([A-Z0-9]+)-([0-9]+))/?")
+private val Link = Regex("loomis://open/([^/]+)/([a-z]+|([A-Z0-9]+)-([0-9]+)|channel-([^/]+))/?")
 
 /** The page behind `loomis://open/<workspace>/<what>`, the button of an email. Any page or app can open one, so it has to have this exact form and only ever shows something. */
 fun link(url: String): Target? {
-    val (workspace, what, key, number) = Link.matchEntire(url)?.destructured ?: return null
+    val (workspace, what, key, number, channel) = Link.matchEntire(url)?.destructured ?: return null
     if (!Id.matches(workspace)) return null
+    if (channel.isNotEmpty()) return target(workspace.lowercase(), channel = channel.lowercase())
     if (key.isEmpty()) return Spot.entries.find { it.word == what }?.let { Target(workspace.lowercase(), spot = it) }
     return number.toUIntOrNull()?.let { Target(workspace.lowercase(), key = what) }
 }

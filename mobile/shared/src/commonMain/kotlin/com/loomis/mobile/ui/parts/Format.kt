@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.time.Clock
 
 private val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-private val MONTHS = listOf(
+internal val MONTHS = listOf(
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 )
@@ -61,6 +61,9 @@ internal fun planDay(day: Int, today: Int): String {
     val far = if (left == 0) "today" else if (left > 0) "in ${count(left, "day")}" else "${count(-left, "day")} late"
     return "${shortDay(day, today)}, $far"
 }
+
+/** A first day that has passed is not late. */
+internal fun firstDay(day: Int, today: Int): String = if (day < today) shortDay(day, today) else planDay(day, today)
 
 /** When a milestone or a release is planned for, or went out. */
 internal fun Plan.whenWords(today: Int): String = when {
@@ -124,6 +127,8 @@ internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
 
 internal fun dayOf(ms: Long, here: Here): Int = here.local(ms).floorDiv(DAY_MS).toInt()
 
+internal fun minuteOf(ms: Long, here: Here): Int = (here.local(ms).mod(DAY_MS) / 60_000).toInt()
+
 /** "Today", "Yesterday", else the date. */
 internal fun pastDay(day: Int, today: Int): String = when (day) {
     today -> "Today"
@@ -181,19 +186,28 @@ internal fun atMinute(minute: Int, days: Int, here: Here, now: Long = nowMs()): 
     return now - local.mod(DAY_MS) + days * DAY_MS + minute * 60_000L
 }
 
+/** The moment a clock shows [minute] on [day]. */
+internal fun msAt(day: Int, minute: Int, here: Here): Long {
+    val wall = day * DAY_MS + minute * 60_000L
+    // How far local time is ahead then, first guessed and then read where it counts.
+    val near = wall - (here.local(wall) - wall)
+    return wall - (here.local(near) - near)
+}
+
 /** The next time a clock shows [minute]. */
 internal fun nextTime(minute: Int, here: Here, now: Long = nowMs()): Long =
     atMinute(minute, 0, here, now).takeIf { it > now } ?: atMinute(minute, 1, here, now)
 
-/** "412 KB", "1.8 MB". */
+/** "412 KB", "1.8 MB", "2.4 GB". */
 internal fun fileSize(bytes: Long): String {
     val kb = (bytes + 1023) / 1024
     if (kb < 1000) return "$kb KB"
-    val tenths = (bytes * 10 + 524_288) / 1_048_576
-    return "${tenths / 10}.${tenths % 10} MB"
+    val unit = if (bytes < 1L shl 30) 1L shl 20 else 1L shl 30
+    val tenths = (bytes * 10 + unit / 2) / unit
+    return "${tenths / 10}.${tenths % 10} ${if (unit == 1L shl 20) "MB" else "GB"}"
 }
 
-internal fun count(n: Int, what: String): String = if (n == 1) "1 $what" else "$n ${what}s"
+internal fun count(n: Int, what: String, many: String = "${what}s"): String = if (n == 1) "1 $what" else "$n $many"
 
 internal val Person.first: String get() = name.substringBefore(' ')
 

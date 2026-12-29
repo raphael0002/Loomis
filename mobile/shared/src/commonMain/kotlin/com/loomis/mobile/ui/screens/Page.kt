@@ -49,8 +49,10 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
+import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Listing
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.Status as Presence
@@ -86,7 +88,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
     Reports("Reports", Icons.Reports),
 }
 
-enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline("Timeline") }
+enum class TaskView(val title: String) { Board("Board"), List("List") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
@@ -94,16 +96,21 @@ sealed interface Over {
     data object Email : Over
 
     /** This person's picture, or what stands for the [workspace]. */
+    data object OwnEmoji : Over
     data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
-    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
+    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false, val parent: Task? = null) : Over
     data class Edit(val task: Task, val field: Field) : Over
     data class Share(val task: Task) : Over
+
+    /** Ties a task to another one, now a step of [parent]. */
+    data class Link(val task: Task, val parent: Task?) : Over
     data class Facts(val project: ProjectRef) : Over
 
     /** Which milestone or release a task is in. */
     data class PlanOf(val task: Task, val kind: PlanKind) : Over
+    data class SprintOf(val task: Task) : Over
 
     /** One milestone or release: how it stands, its tasks, and what can be done with it. */
     data class Plan(val project: String, val id: String) : Over
@@ -113,7 +120,12 @@ sealed interface Over {
     data object People : Over
     data object Saved : Over
     data object NewChannel : Over
+
+    /** Whom to call together. */
+    data object CallPeople : Over
     data object NewProject : Over
+    data object InvitePeople : Over
+    data object InviteLink : Over
     data object Switch : Over
     data object Alerts : Over
     data class Update(val found: Event.Update) : Over
@@ -137,13 +149,40 @@ interface Go {
     /** [at] is the message to show there. */
     fun chat(channel: String, thread: String? = null, at: String? = null)
     fun search()
+
+    /** Looks through messages, those of one [channel] if it is given. */
+    fun hunt(channel: String? = null)
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
+    fun timeline(project: String)
 
     /** The milestones and releases of a project. */
     fun plans(project: String)
+
+    /** The sprints of a project, and what waits for one. */
+    fun sprints(project: String)
+
+    /** Every project, archived ones too, to look after them. */
+    fun projects()
+
+    /** The name, lead, dates and people of a project. */
+    fun settings(project: String)
+
+    /** Everyone in the workspace, and who is asked to join. */
+    fun people()
+    fun member(user: String)
+    fun roles()
+
+    /** A role, or a new one that starts [from] another. */
+    fun role(id: String?, from: String? = null)
     fun spot(spot: Spot, day: Int? = null)
+
+    /** What a channel is, and what is kept in it. */
+    fun channel(id: String)
+
+    /** Everything that was decided. */
+    fun decisions()
 
     /** One sheet at a time: from within another, it waits until that one has gone. */
     fun open(over: Over)
@@ -162,9 +201,18 @@ interface Go {
     fun watch(user: String)
     fun leaveWatch()
 
+    /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. The one shown can open at a [page]; documents belong to a [project]. */
+    fun files(files: List<File>, at: String, task: String? = null, project: String? = null, page: Int = 1)
+    fun documents(project: String)
+
+    /** What the workspace keeps, for its owners and admins, and the files behind it. */
+    fun storage()
+    fun stored(listing: Listing)
+
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)
     fun invite(channel: String, one: Invitee)
+    fun callPeople(name: String, users: List<String>)
 }
 
 val LocalGo = staticCompositionLocalOf<Go> { error("no Go") }

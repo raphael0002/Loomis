@@ -98,10 +98,10 @@ fun StatusMark(state: State, modifier: Modifier = Modifier, size: Dp = 19.dp, co
 
 /** The empty ring that takes a tick. */
 @Composable
-fun Tick(on: Boolean, modifier: Modifier = Modifier, shape: Shape = CircleShape) {
-    val fill by animateColorAsState(if (on) DoneGreen else DoneGreen.copy(alpha = 0f), moving.fastEffectsSpec())
+fun Tick(on: Boolean, modifier: Modifier = Modifier, shape: Shape = CircleShape, color: Color = DoneGreen) {
+    val fill by animateColorAsState(if (on) color else color.copy(alpha = 0f), moving.fastEffectsSpec())
     Box(
-        modifier.size(25.dp).pops(on).background(fill, shape).border(2.dp, if (on) DoneGreen else LoomisTheme.colors.faint, shape),
+        modifier.size(25.dp).pops(on).background(fill, shape).border(2.dp, if (on) color else LoomisTheme.colors.faint, shape),
         Alignment.Center,
     ) { if (on) Icon(Icons.Tick, null, Modifier.size(14.dp), tint = Color.White) }
 }

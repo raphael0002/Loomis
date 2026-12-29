@@ -270,11 +270,11 @@ internal fun SoftField(
 }
 
 @Composable
-internal fun SendButton(ready: Boolean, label: String, onClick: () -> Unit) {
+internal fun SendButton(ready: Boolean, label: String, onLater: (() -> Unit)? = null, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     val alpha by animateFloatAsState(if (ready) 1f else 0.4f, tween(150))
     Box(
-        Modifier.press(onClick, CircleShape, ready).semantics { contentDescription = label }.alpha(alpha).size(48.dp).background(colors.accent, CircleShape),
+        Modifier.press(onClick, CircleShape, ready, holdLabel = "Send later", onHold = onLater).semantics { contentDescription = label }.alpha(alpha).size(48.dp).background(colors.accent, CircleShape),
         Alignment.Center,
     ) { Icon(Icons.Send, null, Modifier.size(22.dp), tint = colors.ground) }
 }

@@ -76,19 +76,20 @@ internal fun PortraitSheet(workspace: Boolean, onClosed: () -> Unit) {
     val session = LocalSession.current
     val actions = LocalActions.current
     val phone = LocalPhone.current
+    val haptics = LocalHaptics.current
     var picture by remember { mutableStateOf<ImageBitmap?>(null) }
     var asking by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val open = opener { picture = it }
     if (asking) {
         return Confirm("Remove your picture?", "Everyone sees your initials instead.", "Remove", { actions.send(Call.RemovePicture, "Picture removed") }, onClosed)
     }
-    picture?.let { return CropSheet(it, workspace, onClosed) }
-    val open = { file: Picked ->
-        scope.launch {
-            val read = phone.read(file.path, OPENED)
-            if (read == null || min(read.width, read.height) < SMALLEST) actions.refuse("This picture cannot be used. Try another one.") else picture = read
+    picture?.let {
+        return CropSheet(it, "Save", corner = 0.28f.takeIf { workspace }, onClosed) { path, failed, close ->
+            actions.send(Call.SetPicture(workspace, path), if (workspace) "The workspace has a new picture" else "You have a new picture", failed = failed) {
+                haptics.confirm()
+                close()
+            }
         }
-        Unit
     }
     Sheet(if (workspace) session.workspaceName else "Your picture", onClosed) { close ->
         Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -105,6 +106,20 @@ internal fun PortraitSheet(workspace: Boolean, onClosed: () -> Unit) {
             } else if (session.me.picture != null) {
                 SheetRow("Remove your picture", color = LoomisTheme.colors.bad.text, mark = { Icon(Icons.Bin, null, tint = LoomisTheme.colors.bad.text) }) { asking = true }
             }
+        }
+    }
+}
+
+/** Opens a chosen picture to be cut, or says that it cannot be. */
+@Composable
+internal fun opener(onOpened: (ImageBitmap) -> Unit): (Picked) -> Unit {
+    val actions = LocalActions.current
+    val phone = LocalPhone.current
+    val scope = rememberCoroutineScope()
+    return { file ->
+        scope.launch {
+            val read = phone.read(file.path, OPENED)
+            if (read == null || min(read.width, read.height) < SMALLEST) actions.refuse("This picture cannot be used. Try another one.") else onOpened(read)
         }
     }
 }
@@ -146,12 +161,11 @@ internal data class Cut(val middle: Offset, val zoom: Float) {
     }
 }
 
-/** Moves and zooms [picture] under a window of the shape it will have. */
+/** Moves and zooms [picture] under a window of the shape it will have: round, or a square with this much of a [corner]. */
 @Composable
-private fun CropSheet(picture: ImageBitmap, workspace: Boolean, onClosed: () -> Unit) {
+internal fun CropSheet(picture: ImageBitmap, verb: String, corner: Float?, onClosed: () -> Unit, onCut: (path: String, failed: () -> Unit, close: () -> Unit) -> Unit) {
     val actions = LocalActions.current
     val phone = LocalPhone.current
-    val haptics = LocalHaptics.current
     val scope = rememberCoroutineScope()
     val size = IntSize(picture.width, picture.height)
     var cut by remember { mutableStateOf(Cut(Offset(size.width / 2f, size.height / 2f), 1f)) }
@@ -163,7 +177,8 @@ private fun CropSheet(picture: ImageBitmap, workspace: Boolean, onClosed: () -> 
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Text("Drag to move it, pinch to zoom.", color = LoomisTheme.colors.text2, style = type(14.5f), textAlign = TextAlign.Center)
             Canvas(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(round(20)).pointerInput(size) {
+                // On a low screen it gives way to the buttons.
+                Modifier.weight(1f, fill = false).aspectRatio(1f).clip(round(20)).pointerInput(size) {
                     detectTransformGestures { at, moved, zoomed, _ ->
                         val scale = this.size.width / cut.side(size)
                         // What lies under the fingers stays there.
@@ -180,7 +195,7 @@ private fun CropSheet(picture: ImageBitmap, workspace: Boolean, onClosed: () -> 
                     fillType = PathFillType.EvenOdd
                     val all = Rect(Offset.Zero, this@Canvas.size)
                     addRect(all)
-                    if (workspace) addRoundRect(RoundRect(all, CornerRadius(all.width * 0.28f))) else addOval(all)
+                    if (corner != null) addRoundRect(RoundRect(all, CornerRadius(all.width * corner))) else addOval(all)
                 }
                 drawPath(left, Color.Black, alpha = 0.55f)
             }
@@ -190,7 +205,7 @@ private fun CropSheet(picture: ImageBitmap, workspace: Boolean, onClosed: () -> 
                 Modifier.fillMaxWidth().semantics { contentDescription = "Zoom" },
                 colors = SliderDefaults.colors(thumbColor = LoomisTheme.colors.accent, activeTrackColor = LoomisTheme.colors.accent, inactiveTrackColor = LoomisTheme.colors.track),
             )
-            MainButton(if (busy) "Saving…" else "Save", {
+            MainButton(if (busy) "Saving…" else verb, {
                 busy = true
                 scope.launch {
                     val path = phone.cut(picture, cut.rect(size))
@@ -198,10 +213,7 @@ private fun CropSheet(picture: ImageBitmap, workspace: Boolean, onClosed: () -> 
                         busy = false
                         return@launch actions.refuse("This phone could not save the picture.")
                     }
-                    actions.send(Call.SetPicture(workspace, path), if (workspace) "The workspace has a new picture" else "You have a new picture", failed = { busy = false }) {
-                        haptics.confirm()
-                        close()
-                    }
+                    onCut(path, { busy = false }, close)
                 }
             }, enabled = !busy)
             WideButton("Cancel", close)

@@ -239,7 +239,12 @@ data class TasksData(
 data class TaskGroup(val group: DueGroup, val tasks: List<Task>)
 
 @Serializable
-data class ProjectsData(val projects: List<ProjectCard>, val canCreate: Boolean)
+data class ProjectsData(
+    val projects: List<ProjectCard>,
+    val canCreate: Boolean,
+    /** Archived ones this person can bring back. */
+    val archived: List<ProjectRef> = emptyList(),
+)
 
 @Serializable
 data class ProjectCard(
@@ -258,7 +263,76 @@ data class ProjectData(
     val columns: List<Column>,
     val standing: Standing,
     val canCreateTask: Boolean,
+    val showing: Showing = Showing(),
 )
+
+@Serializable
+enum class TaskKind { Task, Bug, Feature, Improvement }
+
+/** Which tasks of a project its list and board show, and how. A choice that is empty lets all through; null in it stands for those without one. */
+@Serializable
+data class Showing(
+    val states: List<String> = emptyList(),
+    val priorities: List<Priority> = emptyList(),
+    val assignees: List<String?> = emptyList(),
+    val types: List<TaskKind> = emptyList(),
+    val labels: List<String> = emptyList(),
+    val due: List<DueGroup> = emptyList(),
+    val milestones: List<String?> = emptyList(),
+    val releases: List<String?> = emptyList(),
+    val sprints: List<String?> = emptyList(),
+    val archived: Boolean = false,
+    val group: GroupBy = GroupBy.Status,
+    val order: Order = Order.Manual,
+    val saved: String? = null,
+)
+
+@Serializable
+enum class GroupBy { Status, Milestone, Release, Assignee, Priority, None }
+
+@Serializable
+enum class Order { Manual, Priority, Newest }
+
+@Serializable
+enum class Layout { List, Board }
+
+@Serializable
+data class ListData(
+    val today: Int,
+    val project: ProjectRef,
+    val showing: Showing,
+    val groups: List<ListGroup>,
+    val options: Options,
+    val views: List<SavedView>,
+    val canCreateTask: Boolean,
+)
+
+/** Has at most one of the marks. */
+@Serializable
+data class ListGroup(val name: String, val state: State? = null, val person: Person? = null, val priority: Priority? = null, val tasks: List<Task>)
+
+@Serializable
+data class SavedView(val id: String, val name: String, val showing: Showing, val layout: Layout)
+
+/** A sprint a task can be in, [now] while today is one of its days. */
+@Serializable
+data class SprintRef(val id: String, val name: String, val starts: Int, val ends: Int, val now: Boolean)
+
+/** Where several tasks go at once. */
+@Serializable
+sealed interface TasksTo {
+    @Serializable
+    @SerialName("State")
+    data class State(val id: String) : TasksTo
+
+    @Serializable
+    @SerialName("Done")
+    data object Done : TasksTo
+
+    @Serializable
+    @SerialName("Review")
+    data object Review : TasksTo
+}
 
 @Serializable
 data class TimelineData(
@@ -329,7 +403,16 @@ data class TaskData(
     val canComment: Boolean,
     val milestone: PlanRef? = null,
     val release: PlanRef? = null,
+    val blocking: List<Task> = emptyList(),
+    val files: List<File> = emptyList(),
+    val trashed: List<File> = emptyList(),
+    val going: List<Going> = emptyList(),
+    val kind: TaskKind = TaskKind.Task,
+    val sprint: SprintRef? = null,
 )
+
+/** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
+enum class Tie { Parent, WaitsFor, Blocks }
 
 @Serializable
 data class Options(
@@ -338,6 +421,8 @@ data class Options(
     val people: List<Person>,
     val milestones: List<PlanRef> = emptyList(),
     val releases: List<PlanRef> = emptyList(),
+    val sprints: List<SprintRef> = emptyList(),
+    val canLabel: Boolean = false,
 )
 
 @Serializable
@@ -350,6 +435,8 @@ data class Comment(
     val edited: Boolean,
     val deleted: Boolean,
     val reactions: List<ReactionCount>,
+    val canEdit: Boolean = false,
+    val canDelete: Boolean = false,
 )
 
 @Serializable
@@ -384,7 +471,17 @@ data class EmailChoices(val tasks: Boolean, val chat: Boolean, val github: Boole
 data class Place(val channel: String, val name: String, val thread: String? = null, val message: String? = null)
 
 @Serializable
-data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean, val saved: Int = 0, val voice: Boolean = false)
+data class ChatsData(
+    val chats: List<Chat>,
+    val people: List<Colleague>,
+    val canCreate: Boolean,
+    val saved: Int = 0,
+    /** Messages that wait to be sent or are brought back. */
+    val waiting: Int = 0,
+    /** The favourites, if there are any, and this person's groups. No chat is in two of them. */
+    val groups: List<Kin> = emptyList(),
+    val voice: Boolean = false,
+)
 
 /** A channel, or a direct chat with [person]. */
 @Serializable
@@ -445,11 +542,20 @@ data class ChatData(
     val writers: WhoWrites? = null,
     /** This person's files that are not sent yet. */
     val going: List<Going> = emptyList(),
+    /** How many of this person's messages here wait for their time. */
+    val waiting: Int = 0,
 )
 
-/** A file on its way into a chat, or the [error] that keeps it. */
+/** A file on its way into a chat or onto a task: how far it is, or the [error] that keeps it. */
 @Serializable
-data class Going(val id: String, val name: String, val error: String? = null)
+data class Going(
+    val id: String,
+    val name: String,
+    val percent: Int? = null,
+    val error: String? = null,
+    /** How long it is, when it is a spoken message. */
+    val voice: Int? = null,
+)
 
 /** Everyone in a channel, or those who are here now. */
 @Serializable
@@ -462,9 +568,9 @@ data class ShoutSize(val everyone: Int, val here: Int, val asksAbove: Int)
 @Serializable
 data class WhoWrites(val everyone: Boolean, val people: List<String>, val members: List<Person>)
 
-/** Pinned messages of [channel], or those saved for later without one. */
+/** Pinned messages of [channel], or without one those saved for later, those to be sent, and those one is told of again. */
 @Serializable
-data class KeptData(val channel: String? = null, val items: List<Kept>)
+data class KeptData(val channel: String? = null, val items: List<Kept>, val waiting: List<Waiting> = emptyList(), val reminders: List<Kept> = emptyList())
 
 @Serializable
 data class Kept(val message: Message, val place: Place)
@@ -497,8 +603,11 @@ data class Message(
     val decided: Boolean,
     val pinned: Boolean = false,
     val saved: Boolean = false,
+    /** When this person is told of it again. */
+    val remindMs: Long? = null,
     val sending: Boolean,
     val task: Task? = null,
+    val poll: Poll? = null,
     val files: List<File>,
     val reactions: List<EmojiCount>,
     val replies: Int,
@@ -592,7 +701,42 @@ data class EmojiBook(val tone: Tone, val often: List<String>, val groups: List<E
 data class EmojiGroup(val name: String, val emoji: List<Emoji>)
 
 @Serializable
-data class File(val id: String, val name: String, val size: Long)
+enum class FileKind {
+    @SerialName("picture") Picture,
+    @SerialName("pdf") Pdf,
+    @SerialName("text") Text,
+    @SerialName("word") Word,
+    @SerialName("excel") Excel,
+    @SerialName("power_point") PowerPoint,
+    @SerialName("video") Video,
+    @SerialName("sound") Sound,
+    @SerialName("other") Other,
+}
+
+/** A file of a chat, or of a task, where it is also known who put it there and whether this person may change it. */
+@Serializable
+data class File(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val kind: FileKind,
+    /** There are pictures of it. */
+    val pictured: Boolean,
+    /** Another app may be asked to open it. */
+    val opens: Boolean,
+    val voice: Voice? = null,
+    val by: Person? = null,
+    val createdMs: Long? = null,
+    val canChange: Boolean = false,
+)
+
+/** What stands in a text file; [cut] when there is more. */
+@Serializable
+data class FileWords(val text: String, val cut: Boolean)
+
+/** How many [pages] a PDF has, once they are counted. */
+@Serializable
+data class FileFacts(val pages: Int? = null)
 
 @Serializable
 data class EmojiCount(val emoji: String, val count: Int, val mine: Boolean)

@@ -4,24 +4,24 @@ use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash as _, Hasher as _},
     mem,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
 use client::{
     Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, Way, address, asks_now, cache_path,
-    forget, keep_fresh, keep_put_off, put_off,
+    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, UploadError, Way, address, asks_now,
+    cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
-    AttachmentId, CHAT_FILE_MAX_BYTES, ChannelId, ChosenStatus, MessageId, PictureId, QUICK_STATUS,
+    AttachmentId, ChannelId, ChosenStatus, MessageId, PictureId, ProjectId, QUICK_STATUS,
     STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
-    can_run_workspace, is_program, workspace_look,
+    can_run_workspace, workspace_look,
 };
 use protocol::{
-    AttachTo, CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op,
-    Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
+    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
+    Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -34,17 +34,18 @@ use uuid::Uuid;
 use crate::{
     mentions::first_name,
     message::{
-        Call, Called, Door, Draft, Emoji, EmojiBook, Event, Link, LookShape, Looked, Mark, Newer,
-        NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, StatusTexts,
+        Call, Called, Door, Emoji, EmojiBook, Event, Link, LookShape, Looked, Looking, Mark, Newer,
+        NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, Showing, StatusTexts,
         WorkspaceChoice,
     },
-    parcels::{Parcel, Parcels, State},
+    parcels::{Parcel, Parcels},
     rich::Texts,
     screens::View,
     vault,
     writes::{
-        GONE, UNEXPECTED, back, belong, create_channel, create_project, create_task, draft,
-        file_message, may_upload, open_direct, ops, read_chat, save_draft, task_from_message,
+        GONE, UNEXPECTED, back, belong, call_name, create_channel, create_project, create_task,
+        draft, make_label, open_direct, ops, read_chat, save_draft, save_role, save_view,
+        task_from_message, ties,
     },
 };
 
@@ -81,6 +82,13 @@ pub trait Host: Send + Sync + 'static {
     /// Keeps a secret, or drops it with `None`; false when it could not.
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
 }
+
+mod documents;
+mod emoji;
+mod extras;
+mod files;
+mod storage;
+mod voice;
 
 pub struct App {
     mail: mpsc::UnboundedSender<Mail>,
@@ -138,7 +146,7 @@ impl App {
     /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
     pub fn call(&self, id: i64, call: &[u8]) {
         let mail = match serde_json::from_slice(call) {
-            Ok(call) => Mail::Call(id, call),
+            Ok(call) => Mail::Call(id, Box::new(call)),
             Err(error) => Mail::Answer(id, Err(format!("Loomis did not understand: {error}"))),
         };
         // Closed only while the process ends.
@@ -147,7 +155,6 @@ impl App {
 }
 
 const SIGN_IN: &str = "Sign in first.";
-const FILE_SENT: &str = "That file is already sent.";
 const CANCELED: &str = "Sign-in canceled.";
 
 type Answer = Result<Done, String>;
@@ -187,13 +194,19 @@ const fn not_shown(show: Show, error: &AuthError) -> &'static str {
 }
 
 enum Mail {
-    Call(i64, Call),
+    Call(i64, Box<Call>),
     Answer(i64, Answer),
-    /// A file on this phone that a message may carry.
+    /// What is left to do for a call before its answer.
+    Rest(i64, extras::Rest),
+    /// A file on this phone that can be sent.
     File(i64, Box<Parcel>, PathBuf),
-    /// What the next file holds, and what came of sending it.
-    Read(MessageId, Result<Vec<u8>, &'static str>),
-    Uploaded(MessageId, Result<AttachmentId, AuthError>),
+    /// What the server answered, to be put into words.
+    Worded(i64, documents::Worded),
+    /// There is no smaller picture of a file; it goes there itself.
+    Uncopied(i64, AttachmentId, PathBuf),
+    /// How many percent of a file are sent, and what came of it.
+    SoFar(Uuid, u8),
+    Uploaded(Uuid, Result<(), UploadError>),
     /// Something on a screen may have changed.
     Changed,
     Updates(Updates),
@@ -244,15 +257,21 @@ struct Live {
     watching: AbortHandle,
     /// What the engine was told is on screen.
     chat: Option<(ChannelId, Option<MessageId>)>,
+    decisions: bool,
     insights: Vec<InsightsOf>,
     /// Messages the open chat names that were asked for on this connection.
     asked: HashSet<MessageId>,
     /// Since when everything here is as the server has it.
     current: Option<Instant>,
-    /// Files that are not sent yet.
+    /// Files that are not sent yet, and the work on the one that is on its way.
     parcels: Parcels,
+    sending: Option<AbortHandle>,
     /// The texts on the open screens, so that no change elsewhere has them read again.
     texts: Texts,
+    /// How this person has the tasks of a project shown, until the app ends.
+    showings: HashMap<ProjectId, Showing>,
+    /// How each project's documents show.
+    lookings: HashMap<ProjectId, Looking>,
     /// The call this phone is in, as the engine was told.
     in_call: Option<ChannelId>,
 }
@@ -273,6 +292,9 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.watching.abort();
+        if let Some(sending) = self.sending.take() {
+            sending.abort();
+        }
     }
 }
 
@@ -402,16 +424,29 @@ impl Desk {
     fn handle(&mut self, mail: Mail) {
         match mail {
             Mail::Call(id, call) => {
-                if let Some(answer) = self.call(id, call) {
+                if let Some(answer) = self.call(id, *call) {
                     self.answer(id, answer);
                 }
             }
             Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::Rest(id, rest) => {
+                let answer = rest(self);
+                self.answer(id, answer);
+            }
             Mail::File(id, parcel, path) => {
                 let answer = self.add_file(*parcel, &path);
                 self.answer(id, answer);
             }
-            Mail::Read(id, read) => self.upload(id, read),
+            Mail::Worded(id, answer) => {
+                let answer = self.word(answer);
+                self.answer(id, answer);
+            }
+            Mail::Uncopied(id, file, path) => {
+                if let Some(answer) = self.show_whole(id, file, path) {
+                    self.answer(id, answer);
+                }
+            }
+            Mail::SoFar(id, percent) => self.so_far(id, percent),
             Mail::Uploaded(id, sent) => self.uploaded(id, sent),
             Mail::Updates(updates) => self.updates = Some(updates),
             Mail::Changed => self.notices(),
@@ -665,11 +700,15 @@ impl Desk {
             last,
             watching: watching.abort_handle(),
             chat: None,
+            decisions: false,
             insights: Vec::new(),
             asked: HashSet::new(),
             current: None,
             parcels: Parcels::open(Parcels::beside(&cache)),
+            sending: None,
             texts: Texts::default(),
+            showings: HashMap::new(),
+            lookings: HashMap::new(),
             in_call: None,
         });
         self.reason = None;
@@ -751,6 +790,8 @@ impl Desk {
                 forgotten &= std::fs::remove_dir_all(files).is_ok();
             }
         }
+        let shown = self.shown();
+        forgotten &= !shown.exists() || std::fs::remove_dir_all(shown).is_ok();
         if !forgotten {
             self.notice("Loomis could not remove all of its files from this phone.");
         }
@@ -809,32 +850,44 @@ impl Desk {
         let settled = wait == Some(Duration::ZERO);
         let texts = self.live.as_mut().map(|live| mem::take(&mut live.texts));
         let texts = texts.unwrap_or_default().next();
-        let (events, texts): (Vec<(Option<Screen>, Event)>, _) =
+        let showings = self.live.as_mut().map(|live| mem::take(&mut live.showings));
+        let showings = showings.unwrap_or_default();
+        let (events, texts, showings): (Vec<(Option<Screen>, Event)>, _, _) =
             if let (Some(live), Some(account)) = (&self.live, &self.account) {
                 let model = live.engine.model();
                 let mut view = View::new(&model);
                 view.texts = texts;
+                view.showings = showings;
+                view.lookings.clone_from(&live.lookings);
                 let session = Event::Session(session(live, account, &view));
                 let screens = self.screens.iter();
                 let screens = screens.map(|&screen| {
                     let mut event = view.screen(screen);
-                    if let Event::Chat(chat) = &mut event {
-                        chat.going = live.parcels.going(chat.chat.id, chat.thread);
+                    match &mut event {
+                        Event::Chat(chat) => {
+                            chat.going = live.parcels.to_chat(chat.chat.id, chat.thread);
+                        }
+                        Event::Task(task) => task.going = live.parcels.to_task(task.task.id),
+                        Event::Documents(data) => {
+                            data.going = live.parcels.among_documents(data.project.id);
+                        }
+                        _ => {}
                     }
                     (Some(screen), event)
                 });
                 let events = std::iter::once((None, session)).chain(screens).collect();
-                (events, view.texts)
+                (events, view.texts, view.showings)
             } else {
                 let session = Session::SignedOut {
                     server: self.server(),
                     hosted: HOSTED_SERVER.into(),
                     reason: self.reason.clone(),
                 };
-                (vec![(None, Event::Session(session))], texts)
+                (vec![(None, Event::Session(session))], texts, showings)
             };
         if let Some(live) = &mut self.live {
             live.texts = texts;
+            live.showings = showings;
         }
         let any = |of: fn(&Event) -> bool| events.iter().any(|(_, event)| of(event));
         let missing = !settled && any(|event| matches!(event, Event::Gone { .. }));
@@ -880,13 +933,18 @@ impl Desk {
             _ => None,
         });
         let chat = self.open_chat();
+        let decisions = chat.is_none() && self.screens.contains(&Screen::Decisions);
         if let Some(live) = &mut self.live {
             live.engine.open_thread(task);
-            if live.chat != chat {
-                live.chat = chat;
+            if (live.chat, live.decisions) != (chat, decisions) {
+                (live.chat, live.decisions) = (chat, decisions);
                 live.asked.clear();
                 let (channel, thread) = chat.unzip();
-                live.engine.open_chat(channel, thread.flatten());
+                if decisions {
+                    live.engine.open_decisions();
+                } else {
+                    live.engine.open_chat(channel, thread.flatten());
+                }
             }
         }
     }
@@ -895,6 +953,7 @@ impl Desk {
     fn open_chat(&self) -> Option<(ChannelId, Option<MessageId>)> {
         self.screens.iter().rev().find_map(|screen| match screen {
             Screen::Chat { channel, thread } => Some((*channel, *thread)),
+            Screen::Channel { id } => Some((*id, None)),
             _ => None,
         })
     }
@@ -976,28 +1035,25 @@ impl Desk {
                 self.follow();
                 Some(Ok(DONE))
             }
-            Call::SendFile {
-                channel,
-                thread,
-                name,
-                path,
-                reply_to,
-                quiet,
-            } => {
-                let parcel = Parcel {
-                    id: MessageId::from_uuid(Uuid::now_v7()),
-                    channel,
-                    thread,
-                    reply_to,
-                    quiet,
-                    name,
-                    state: State::Waiting,
-                };
-                self.check_file(id, parcel, path.into()).err().map(Err)
-            }
-            Call::RetryFile { id } => Some(self.retry_file(id)),
-            Call::CancelFile { id } => Some(self.cancel_file(id)),
-            Call::FileLink { id: file } => self.file_link(id, file).err().map(Err),
+            call @ (Call::SendFile { .. }
+            | Call::AddFile { .. }
+            | Call::RetryFile { .. }
+            | Call::CancelFile { .. }
+            | Call::ShowFile { .. }
+            | Call::ReadFile { .. }
+            | Call::AboutFile { .. }
+            | Call::SaveFile { .. }) => self.of_files(id, call),
+            call @ (Call::ShowDocuments { .. }
+            | Call::PlacesFor { .. }
+            | Call::MakeFolder { .. }
+            | Call::EraseDocuments { .. }
+            | Call::AddDocument { .. }
+            | Call::SearchFiles { .. }) => self.of_documents(id, call),
+            call @ (Call::Storage
+            | Call::ListFiles { .. }
+            | Call::StorageRules
+            | Call::SetStorageRules { .. }
+            | Call::EmptyFileTrash) => self.of_storage(id, call),
             // Joined on the page of an invitation, this phone has not heard of it yet.
             Call::SwitchWorkspace { id: to } if self.unknown(to) => {
                 self.load_workspaces(Some((id, to)));
@@ -1020,6 +1076,9 @@ impl Desk {
             call @ (Call::SetPicture { .. } | Call::RemovePicture | Call::SetLook { .. }) => {
                 self.dress(id, call).err().map(Err)
             }
+            Call::InviteLink => self.invite_link(id, None).err().map(Err),
+            Call::ChangeInviteLink { change } => self.invite_link(id, Some(change)).err().map(Err),
+            Call::Extra(call) => self.extra(id, call),
             other => Some(self.act(other)),
         }
     }
@@ -1069,6 +1128,26 @@ impl Desk {
         Ok(())
     }
 
+    fn invite_link(&self, id: i64, change: Option<InviteLinkChange>) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| match change {
+            Some(change) => auth.change_invite_link(&token, workspace, change).await,
+            None => auth.invite_link(&token, workspace).await,
+        });
+        self.await_answer(id, asked, move |got| match got {
+            Ok(link) => done(link),
+            Err(AuthError::Server(403)) => Err("Your role can\u{2019}t invite people.".into()),
+            Err(AuthError::Server(_)) if change.is_some() => {
+                Err("The invite link was not changed.".into())
+            }
+            Err(_) if change.is_some() => {
+                Err("You\u{2019}re offline. The invite link was not changed.".into())
+            }
+            Err(_) => Err("The invite link did not load.".into()),
+        });
+        Ok(())
+    }
+
     fn providers(&self, id: i64, server: &str) -> Result<(), String> {
         let site = self.site(server)?;
         let mail = self.mail.clone();
@@ -1097,7 +1176,7 @@ impl Desk {
                 });
             }
             Call::CallPeople { name, users } => {
-                let name = domain::channel_name(&name).map_err(|_| "Give the call a name.")?;
+                let name = call_name(&engine.model(), &name, &users)?;
                 let names = first_names(engine, &users);
                 let (channel, asked) = engine.call_people(name, users);
                 self.reply(id, asked, move |refused| {
@@ -1246,148 +1325,6 @@ impl Desk {
         Ok(DONE)
     }
 
-    /// Checks a file beside this thread; `add_file` takes it from there.
-    fn check_file(&self, id: i64, parcel: Parcel, path: PathBuf) -> Result<(), String> {
-        may_upload(&self.live.as_ref().ok_or(SIGN_IN)?.engine, parcel.channel)?;
-        let mail = self.mail.clone();
-        self.runtime.spawn_blocking(move || {
-            let _ = mail.send(match read_file(&parcel.name, &path) {
-                Ok(_) => Mail::File(id, Box::new(parcel), path),
-                Err(why) => Mail::Answer(id, Err(not_added(&parcel.name, why))),
-            });
-        });
-        Ok(())
-    }
-
-    fn add_file(&mut self, parcel: Parcel, path: &Path) -> Answer {
-        let live = self.live.as_mut().ok_or(SIGN_IN)?;
-        // Another workspace may be open by now.
-        may_upload(&live.engine, parcel.channel)?;
-        let name = parcel.name.clone();
-        live.parcels
-            .add(parcel, path)
-            .map_err(|_| not_added(&name, "this phone could not keep it"))?;
-        Ok(DONE)
-    }
-
-    fn retry_file(&mut self, id: MessageId) -> Answer {
-        let live = self.live.as_mut().ok_or(SIGN_IN)?;
-        if live.parcels.retry(id) {
-            Ok(DONE)
-        } else {
-            Err(FILE_SENT.into())
-        }
-    }
-
-    fn cancel_file(&mut self, id: MessageId) -> Answer {
-        let live = self.live.as_mut().ok_or(SIGN_IN)?;
-        let parcel = live.parcels.take(id).ok_or(FILE_SENT)?;
-        done(Draft {
-            reply_to: parcel.reply_to,
-            quiet: parcel.quiet,
-            ..Draft::default()
-        })
-    }
-
-    /// Starts on the next file once there is a connection. It is read beside this thread.
-    fn next_file(&mut self) {
-        let Some(live) = &mut self.live else {
-            return;
-        };
-        if live.engine.watch().borrow().connection != Connection::Online {
-            live.parcels.reconnect();
-            return;
-        }
-        let Some(parcel) = live.parcels.next() else {
-            return;
-        };
-        let (id, name) = (parcel.id, parcel.name.clone());
-        let (path, mail) = (live.parcels.path(id), self.mail.clone());
-        self.runtime.spawn_blocking(move || {
-            let _ = mail.send(Mail::Read(id, read_file(&name, &path)));
-        });
-    }
-
-    fn upload(&mut self, id: MessageId, read: Result<Vec<u8>, &'static str>) {
-        // One that was canceled meanwhile is not here.
-        let Some((live, parcel)) = self.parcel(id) else {
-            return;
-        };
-        let bytes = match read {
-            Ok(bytes) => bytes,
-            Err(why) => return self.not_sent(id, &not_sent(&parcel.name, why), false),
-        };
-        // Its message went out before the app was closed.
-        if live.engine.model().message(id).is_some() {
-            return self.sent(id);
-        }
-        let to = AttachTo::Channel(parcel.channel);
-        let sent = live.engine.upload(to, parcel.name, bytes);
-        let mail = self.mail.clone();
-        self.runtime.spawn(async move {
-            let sent = sent.await.unwrap_or(Err(AuthError::Timeout));
-            let _ = mail.send(Mail::Uploaded(id, sent));
-        });
-    }
-
-    /// The file is on the server: its message follows, with what it replies to.
-    fn uploaded(&mut self, id: MessageId, sent: Result<AttachmentId, AuthError>) {
-        let Some((live, parcel)) = self.parcel(id) else {
-            return;
-        };
-        let file = match sent {
-            Ok(file) => file,
-            Err(error) => {
-                let why = upload_error(&error);
-                return self.not_sent(id, &not_sent(&parcel.name, why), why == NO_ANSWER);
-            }
-        };
-        let posted = file_message(&live.engine, &parcel, file).and_then(|ops| self.mutate(ops));
-        match posted {
-            Ok(()) => self.sent(id),
-            Err(why) => self.not_sent(id, &why, false),
-        }
-    }
-
-    fn parcel(&self, id: MessageId) -> Option<(&Live, Parcel)> {
-        let live = self.live.as_ref()?;
-        Some((live, live.parcels.get(id)?.clone()))
-    }
-
-    fn sent(&mut self, id: MessageId) {
-        if let Some(live) = &mut self.live {
-            live.parcels.take(id);
-        }
-    }
-
-    /// Keeps the file for another try. Its chat says why; elsewhere a notice does.
-    fn not_sent(&mut self, id: MessageId, why: &str, network: bool) {
-        let open = self.open_chat();
-        let Some(live) = &mut self.live else {
-            return;
-        };
-        let place = live.parcels.get(id).map(|one| (one.channel, one.thread));
-        live.parcels.fail(id, why.to_owned(), network);
-        if place != open {
-            self.notice(why);
-        }
-    }
-
-    fn file_link(&self, id: i64, file: AttachmentId) -> Result<(), String> {
-        let live = self.live.as_ref().ok_or(SIGN_IN)?;
-        let link = live.engine.attachment_link(file);
-        let mail = self.mail.clone();
-        self.runtime.spawn(async move {
-            let answer = match link.await {
-                Ok(Ok(url)) => done(url.as_str()),
-                Ok(Err(AuthError::Server(403 | 404))) => Err("That file is gone.".into()),
-                Ok(Err(_)) | Err(_) => Err(format!("The file did not open: {NO_ANSWER}.")),
-            };
-            let _ = mail.send(Mail::Answer(id, answer));
-        });
-        Ok(())
-    }
-
     /// One after the other: each request holds every choice, and the last one stays.
     fn email(&mut self, id: i64, choices: Option<EmailChoices>) -> Result<(), String> {
         let account = self.account.as_ref().ok_or(SIGN_IN)?;
@@ -1469,7 +1406,8 @@ impl Desk {
     /// Answers with the new milestone, if the plan is one.
     fn make_plan(&mut self, ops: Vec<Op>) -> Answer {
         let made = ops.iter().find_map(|op| match op {
-            Op::CreateMilestone { id, .. } => Some(*id),
+            Op::CreateMilestone { id, .. } => Some(id.as_uuid()),
+            Op::CreateCycle { id, .. } => Some(id.as_uuid()),
             _ => None,
         });
         let Done { undo, .. } = self.edit(ops)?;
@@ -1491,6 +1429,10 @@ impl Desk {
             Call::Search { query } => {
                 let model = live.engine.model();
                 done(View::new(&model).search(&query))
+            }
+            Call::CheckAddresses { text } => {
+                let model = live.engine.model();
+                done(View::new(&model).addressed(&text))
             }
             Call::FindTask { key } => match live.engine.model().issue_by_key(&key) {
                 None if live.settled() => Err("That task is no longer here.".into()),
@@ -1524,6 +1466,43 @@ impl Desk {
                 live.engine.close_ring(channel, user);
                 Ok(DONE)
             }
+            Call::ReactMessage { id, emoji, on } => self.react(id, &emoji, on),
+            Call::Undo => {
+                let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
+                self.mutate(step)?;
+                self.undo.pop();
+                Ok(DONE)
+            }
+            Call::TiesFor { task, tie, query } => done(ties(&live.engine, task, tie, &query)),
+            Call::LeaveChannel { channel } => {
+                let user = live.engine.model().me();
+                let on = false;
+                self.mutate(vec![Op::SetChannelMember { channel, user, on }])?;
+                Ok(DONE)
+            }
+            Call::ShowAs { project, showing } => {
+                let live = self.live.as_mut().ok_or(SIGN_IN)?;
+                live.showings.insert(project, showing);
+                Ok(DONE)
+            }
+            call @ (Call::LoadOlderMessages { .. }
+            | Call::Typing { .. }
+            | Call::FindMessage { .. }
+            | Call::WhoReacted { .. }
+            | Call::Emoji { .. }
+            | Call::FindEmoji { .. }
+            | Call::OftenUsed
+            | Call::UsedEmoji { .. }
+            | Call::Draft { .. }
+            | Call::SaveDraft { .. }) => in_chat(&live.engine, call),
+            other => self.make(other),
+        }
+    }
+
+    /// The calls that write. Those that make something answer with its id.
+    fn make(&mut self, call: Call) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        match call {
             Call::OpenDirect { user } => {
                 let (id, ops) = open_direct(&live.engine, user)?;
                 self.mutate(ops)?;
@@ -1544,13 +1523,6 @@ impl Desk {
                 self.mutate(ops)?;
                 done(task)
             }
-            Call::ReactMessage { id, emoji, on } => self.react(id, &emoji, on),
-            Call::Undo => {
-                let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
-                self.mutate(step)?;
-                self.undo.pop();
-                Ok(DONE)
-            }
             call @ Call::CreateTask { .. } => {
                 let (id, ops) = create_task(&live.engine, call)?;
                 self.mutate(ops)?;
@@ -1561,20 +1533,25 @@ impl Desk {
                 self.mutate(vec![op])?;
                 done(id)
             }
-            call @ Call::MakePlan { .. } => {
+            call @ Call::SaveView { .. } => {
+                let (id, op) = save_view(&live.engine, call)?;
+                self.mutate(vec![op])?;
+                done(id)
+            }
+            call @ Call::SaveRole { .. } => {
+                let (id, op) = save_role(&live.engine.model(), call)?;
+                let Done { undo, .. } = self.edit(vec![op])?;
+                Ok(Done { undo, ..done(id)? })
+            }
+            call @ Call::MakeLabel { .. } => {
+                let (id, op) = make_label(&live.engine, call)?;
+                self.mutate(vec![op])?;
+                done(id)
+            }
+            call @ (Call::MakePlan { .. } | Call::MakeSprint { .. }) => {
                 let ops = ops(&live.engine, call)?;
                 self.make_plan(ops)
             }
-            call @ (Call::LoadOlderMessages { .. }
-            | Call::Typing { .. }
-            | Call::FindMessage { .. }
-            | Call::WhoReacted { .. }
-            | Call::Emoji { .. }
-            | Call::FindEmoji { .. }
-            | Call::OftenUsed
-            | Call::UsedEmoji { .. }
-            | Call::Draft { .. }
-            | Call::SaveDraft { .. }) => in_chat(&live.engine, call),
             other => {
                 let ops = ops(&live.engine, other)?;
                 self.edit(ops)
@@ -1721,6 +1698,8 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         dresses: model
             .actor(None)
             .is_some_and(|actor| can_run_workspace(&actor)),
+        emoji: emoji::own_emoji(model),
+        adds_emoji: emoji::adds_emoji(model),
         me: Box::new(view.person(model.me()).unwrap_or(Person {
             id: live.last.user,
             name: live.last.user_name.clone(),
@@ -1786,31 +1765,14 @@ fn insights(screens: &[Screen], live: &Live) -> Vec<InsightsOf> {
             .collect();
     }
     let projects = screens.iter().filter_map(|screen| match screen {
-        Screen::Project { id, facts: true } => Some(InsightsOf::Project(*id)),
+        Screen::Project { id, facts: true } | Screen::Sprints { id, .. } => {
+            Some(InsightsOf::Project(*id))
+        }
         _ => None,
     });
     projects.collect()
 }
 
-/// The bytes of a file a message may carry, or why it may not.
-fn read_file(name: &str, path: &Path) -> Result<Vec<u8>, &'static str> {
-    const UNREAD: &str = "it could not be read";
-    let size = std::fs::metadata(path).map_err(|_| UNREAD)?.len();
-    // Before reading: a video can be larger than the phone's memory.
-    if usize::try_from(size).map_or(true, |size| size > CHAT_FILE_MAX_BYTES) {
-        return Err(TOO_BIG);
-    }
-    let bytes = std::fs::read(path).map_err(|_| UNREAD)?;
-    if bytes.is_empty() {
-        return Err("it is empty");
-    }
-    if is_program(name, &bytes) {
-        return Err("programs cannot be sent");
-    }
-    Ok(bytes)
-}
-
-const TOO_BIG: &str = "files can be at most 50 MB";
 /// How long the parts of a catch-up may be apart.
 const SETTLES: Duration = Duration::from_secs(2);
 
@@ -1856,25 +1818,6 @@ fn no_choices(what: &str, error: &AuthError) -> String {
         _ => NO_ANSWER,
     };
     format!("Your email choices {what}: {why}.")
-}
-
-fn not_added(name: &str, why: &str) -> String {
-    format!("“{name}” was not added: {why}.")
-}
-
-fn not_sent(name: &str, why: &str) -> String {
-    format!("“{name}” was not sent: {why}.")
-}
-
-fn upload_error(error: &AuthError) -> &'static str {
-    match error {
-        AuthError::Server(413) => TOO_BIG,
-        AuthError::Server(403 | 404) => "you cannot add files here",
-        AuthError::Server(415) => "this kind of file cannot be sent",
-        AuthError::Server(401) => "your session is being renewed, try again",
-        AuthError::Server(_) => "the server did not take it",
-        _ => NO_ANSWER,
-    }
 }
 
 /// The workspace a sign-in opens: the one a session ended in, or else the first.
@@ -1973,13 +1916,10 @@ fn in_chat(engine: &Engine, call: Call) -> Answer {
         }
         Call::FindEmoji { query } => {
             let tone = engine.tone();
-            let found = client::emoji::search(&query, EMOJI_FOUND);
-            done(
-                found
-                    .iter()
-                    .map(|one| Emoji::of(one, tone))
-                    .collect::<Vec<_>>(),
-            )
+            let mut found = emoji::found_emoji(&engine.model(), &query);
+            let usual = client::emoji::search(&query, EMOJI_FOUND);
+            found.extend(usual.iter().map(|one| Emoji::of(one, tone)));
+            done(found)
         }
         Call::OftenUsed => done(engine.often_used()),
         Call::UsedEmoji { emoji } => {

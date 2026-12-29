@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePicker
@@ -38,17 +40,20 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -65,6 +70,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +79,7 @@ import com.loomis.mobile.ui.model.Options
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectRef
+import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -188,11 +196,13 @@ internal fun SheetRow(
         Alignment.CenterVertically,
     ) {
         mark?.invoke()
-        Column(Modifier.weight(if (end != null) 1.2f else 1f)) {
+        // Beside a sentence the end takes no more than it needs.
+        val said = !detail.isNullOrEmpty()
+        Column(Modifier.weight(if (end != null && !said) 1.2f else 1f)) {
             Text(text, color = color, style = type(16f, Medium), maxLines = if (turned != null) 2 else 1, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrEmpty()) Text(detail, color = colors.quiet, style = type(13f))
+            if (said) Text(detail.orEmpty(), color = colors.quiet, style = type(13f))
         }
-        if (end != null) Text(end, Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
+        if (end != null) Text(end, if (said) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
         if (turned != null) Knob(turned)
         if (chosen) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
     }
@@ -244,7 +254,7 @@ internal fun peopleOptions(people: List<Person>): List<Option<String?>> =
     people.map { Option<String?>(it.id, it.name) { Avatar(it, size = 36.dp) } } + Option(null, "Nobody") { Avatar(null, size = 36.dp) }
 
 /** What a picker is open for. */
-enum class Field { Status, Priority, Assignee, Labels, Start, Due }
+enum class Field { Status, Priority, Assignee, Labels, Points, Start, Due, Kind }
 
 /** What a task has now, as the pickers show and change it. */
 @Serializable
@@ -256,11 +266,13 @@ data class Draft(
     val due: Int? = null,
     val dueMinute: Int? = null,
     val start: Int? = null,
+    val points: Int? = null,
+    val kind: TaskKind = TaskKind.Task,
 )
 
 /** The pickers a task has, for a new task and for an existing one. */
 @Composable
-fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChange: (Draft) -> Unit, onClosed: () -> Unit) {
+fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChange: (Draft) -> Unit, onNewLabel: () -> Unit, onClosed: () -> Unit) {
     when (field) {
         Field.Status -> Picker(
             "Status",
@@ -284,7 +296,12 @@ fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChan
             { onChange(draft.copy(labels = if (it in draft.labels) draft.labels - it else draft.labels + it)) },
             onClosed,
             several = true,
+            foot = {
+                if (options.canLabel) SheetRow("New label", mark = { Icon(Icons.Plus, null, Modifier.size(20.dp)) }, onClick = onNewLabel)
+            },
         )
+        Field.Kind -> Picker("What kind of task is it?", TaskKind.entries.map { Option(it, it.name) {} }, setOf(draft.kind), { onChange(draft.copy(kind = it)) }, onClosed)
+        Field.Points -> PointsSheet(draft.points, { onChange(draft.copy(points = it)) }, onClosed)
         Field.Start -> DaySheet("When does it start?", draft.start, today, { onChange(draft.copy(start = it)) }, onClosed)
         Field.Due -> DaySheet(
             "When is it due?",
@@ -296,6 +313,49 @@ fun FieldPicker(field: Field, options: Options, today: Int, draft: Draft, onChan
         )
     }
 }
+
+internal fun points(points: Int?): String = if (points == null) "No estimate" else count(points, "point")
+
+/** How large a task is, in the steps people estimate with or any other number. */
+@Composable
+private fun PointsSheet(chosen: Int?, onPick: (Int?) -> Unit, onClosed: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val focus = remember { FocusRequester() }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    var typed by rememberSaveable { mutableStateOf(chosen?.toString().orEmpty()) }
+    Sheet("How large is it?", onClosed) { close ->
+        val pick = { points: Int? ->
+            haptics.tick()
+            onPick(points)
+            close()
+        }
+        if (typing) {
+            val number = typed.toIntOrNull()?.takeIf { it <= POINTS_MAX }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Form({ MainButton("Set estimate", { pick(number) }, enabled = number != null) }) {
+                Plain(
+                    typed,
+                    { typed = it.filter(Char::isDigit) },
+                    "Points, up to $POINTS_MAX",
+                    type(22f, Medium, -0.02f, figures = true),
+                    Modifier.padding(vertical = 4.dp).focusRequester(focus),
+                    KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    onDone = { if (number != null) pick(number) },
+                )
+            }
+        } else {
+            SheetRows {
+                (listOf(null) + UsualPoints).forEach { SheetRow(points(it), chosen = it == chosen) { pick(it) } }
+                SheetRow("Another number", end = chosen?.takeIf { it !in UsualPoints }?.toString()) { typing = true }
+            }
+        }
+    }
+}
+
+private val UsualPoints = listOf(1, 2, 3, 5, 8, 13)
+
+/** More than this belongs in several tasks. */
+private const val POINTS_MAX = 1000
 
 /** The days people mean when they say when, with their names. */
 internal fun likelyDays(today: Int): List<Pair<String, Int>> {
@@ -330,7 +390,7 @@ private enum class Asks { Likely, Date, Time }
 
 /** The likely days first, then the calendar, and the clock where a time counts. */
 @Composable
-internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false, time: DayTime? = null) {
+internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false, needed: Boolean = false, time: DayTime? = null) {
     val haptics = LocalHaptics.current
     // Time is logged on days that were, so there the calendar is all there is.
     var asks by remember { mutableStateOf(if (past) Asks.Date else Asks.Likely) }
@@ -368,7 +428,7 @@ internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) ->
                 likelyDays(today).forEach { (name, day) -> SheetRow(name, end = shortDay(day, today), chosen = day == chosen) { pick(day) } }
                 SheetRow("Another date", end = chosen?.takeIf { day -> likelyDays(today).none { it.second == day } }?.let { shortDay(it, today) }) { asks = Asks.Date }
                 if (time != null) SheetRow("Time", end = time.chosen?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Any time") { asks = Asks.Time }
-                SheetRow("No date", chosen = chosen == null) { pick(null) }
+                if (!needed) SheetRow("No date", chosen = chosen == null) { pick(null) }
             }
         }
     }

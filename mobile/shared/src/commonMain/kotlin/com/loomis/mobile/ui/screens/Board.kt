@@ -82,6 +82,7 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Shelf
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TextAction
@@ -144,13 +145,16 @@ internal fun nextState(columns: List<Column>, at: Int): State? {
 }
 
 @Composable
-internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, head: LazyListScope.() -> Unit) {
+internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, place: Place, head: LazyListScope.() -> Unit) {
     if (project != null) Watch(Screen.Project(project.id))
     val open by LocalActions.current.loomis.openProjects.collectAsStateWithLifecycle()
     val data = open[project?.id]
     var dragging by remember { mutableStateOf(false) }
+    val sheets = remember { Sheets<ListOver>() }
+    if (project != null) ListSheets(project.id, sheets, place)
     TabPage("Tasks", LocalSession.current.loaded, list, fresh, scrolls = !dragging, bottom = 0.dp) {
         head()
+        if (project != null) item("show") { ShowBar(data?.showing, sheets, place) }
         item("board") { if (data == null) Skeleton() else key(data.card.project.id) { Board(data, list) { dragging = it } } }
     }
 }

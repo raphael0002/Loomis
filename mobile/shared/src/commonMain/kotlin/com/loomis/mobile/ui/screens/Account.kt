@@ -99,6 +99,24 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     go.open(Over.Portrait(workspace = true))
                     close()
                 }
+                SheetRow("Files", "How much room they take, and what may be uploaded") {
+                    go.storage()
+                    close()
+                }
+            }
+            if (session.addsEmoji) {
+                SheetRow("Emoji", "Your workspace’s own emoji") {
+                    go.open(Over.OwnEmoji)
+                    close()
+                }
+            }
+            SheetRow("People", "Members, invitations and roles") {
+                go.people()
+                close()
+            }
+            SheetRow("Projects", "Their names, leads, dates and people") {
+                go.projects()
+                close()
             }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace

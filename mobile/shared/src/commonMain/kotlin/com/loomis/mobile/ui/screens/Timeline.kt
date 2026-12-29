@@ -7,17 +7,22 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,10 +39,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -45,11 +52,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Bar
-import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.TimelineData
+import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.Watch
@@ -87,14 +95,14 @@ internal fun span(data: TimelineData): IntRange {
 private class Mark(val at: () -> Float, val color: Color, val name: String?)
 
 @Composable
-internal fun TimelineView(project: ProjectRef?, list: LazyListState, fresh: Any, head: LazyListScope.() -> Unit) {
-    if (project != null) Watch(Screen.Timeline(project.id))
+internal fun TimelinePage(project: String) {
+    Watch(Screen.Timeline(project))
     val open by LocalActions.current.loomis.openTimelines.collectAsStateWithLifecycle()
-    val data = open[project?.id]
+    val data = open[project]
     val density = LocalDensity.current
     val wide = with(density) { DayWidth.toPx() }
     val days = data?.let(::span)
-    val scroll = rememberSaveable(fresh, days?.first, saver = ScrollState.Saver) {
+    val scroll = rememberSaveable(days?.first, saver = ScrollState.Saver) {
         // Today starts a little in from the left, with what is under way before it.
         ScrollState(if (days == null) 0 else ((data.today - days.first + 0.5f) * wide - with(density) { 62.dp.toPx() }).toInt().coerceAtLeast(0))
     }
@@ -109,22 +117,36 @@ internal fun TimelineView(project: ProjectRef?, list: LazyListState, fresh: Any,
             }
         } + today
     }
-    TabPage("Tasks", LocalSession.current.loaded, list, fresh) {
-        head()
-        if (data == null || days == null) {
-            item("wait") { Skeleton() }
-            return@TabPage
+    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Column(Modifier.fillMaxSize().background(colors.ground)) {
+        PageHead {
+            if (data == null) return@PageHead
+            Row(Modifier.weight(1f).padding(start = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                ProjectMark(data.project)
+                Text(data.project.name, color = colors.text2, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        item("risk") { RiskCard(data) }
-        if (data.bars.isEmpty()) {
-            item("none") { Message(Icons.Calendar, "No dates yet", "Give a task a due date and it shows up here.") }
-            return@TabPage
+        OfflineBanner()
+        if (data == null || days == null) return@Column Skeleton()
+        Entering {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
+                item("title") { Text("Timeline", Modifier.semantics { heading() }.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("risk") { RiskCard(data) }
+                bars(data, days, scroll, marks)
+            }
         }
-        item("weeks") { Weeks(data, days, scroll, marks) }
-        items(data.bars, key = { it.task.id }) { bar -> BarRow(bar, data.today, days, scroll, marks, moves()) }
-        item("hint") {
-            Quiet("Tap a task to change its dates. Linking tasks is on the desktop app.", Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), 13f)
-        }
+    }
+}
+
+private fun LazyListScope.bars(data: TimelineData, days: IntRange, scroll: ScrollState, marks: List<Mark>) {
+    if (data.bars.isEmpty()) {
+        item("none") { Message(Icons.Calendar, "No dates yet", "Give a task a due date and it shows up here.") }
+        return
+    }
+    item("weeks") { Weeks(data, days, scroll, marks) }
+    items(data.bars, key = { it.task.id }) { bar -> BarRow(bar, data.today, days, scroll, marks, moves()) }
+    item("hint") {
+        Quiet("Tap a task to change its dates. Linking tasks is on the desktop app.", Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), 13f)
     }
 }
 

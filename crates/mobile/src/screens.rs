@@ -3,28 +3,42 @@ use std::{cell::OnceCell, collections::HashMap};
 
 use client::{Hit, Model, Unread};
 use domain::{
-    Action, ChannelId, Day, DueGroup as Due, Health, IssueId, MembershipStatus, MilestoneKind,
-    ProjectId, REACTIONS, StatusCategory, Target, UserId, WorkflowStateId, can, can_create_project,
-    can_track_time, due_as, health, leaf_progress, progress_percent, progress_step, shown_health,
+    Action, AttachmentId, ChannelId, Day, DueGroup as Due, FileKind, Health, IssueId,
+    MembershipStatus, MilestoneKind, ProjectId, REACTIONS, StatusCategory, Target, UserId,
+    WorkflowStateId, can, can_change_file, can_create_project, can_delete_comment,
+    can_edit_comment, can_track_time, due_as, has_copies, health, leaf_progress, opens_outside,
+    progress_percent, progress_step, shown_health,
 };
-use protocol::{IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
+use protocol::{AttachmentRow, IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
 use crate::{
     message::{
-        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, Label, Options, Person,
-        Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount, Screen,
-        SearchHits, State, Task, TaskData, TaskGroup, TasksData,
+        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Looking,
+        Options, Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData,
+        ReactionCount, Screen, SearchHits, Showing, State, Task, TaskData, TaskFile, TaskGroup,
+        TasksData,
     },
     rich::Texts,
 };
 
 mod calls;
+mod channel;
 mod chat;
+mod documents;
+mod extras;
 pub(crate) mod home;
+mod listing;
 mod plans;
+mod project;
 mod reports;
+mod sprints;
+mod storage;
+mod team;
 mod time;
 mod voice;
+
+pub(crate) use extras::enough;
+pub(crate) use sprints::sprint_name;
 
 /// How many finished tasks a list shows.
 const DONE_SHOWN: usize = 30;
@@ -50,7 +64,12 @@ pub(crate) struct View<'a> {
     /// Who has which `@handle`.
     handles: OnceCell<HashMap<String, UserId>>,
     pub(crate) texts: Texts,
+    pub(crate) showings: HashMap<ProjectId, Showing>,
+    pub(crate) lookings: HashMap<ProjectId, Looking>,
 }
+
+pub(crate) use documents::passes;
+pub(crate) use storage::storage_rules;
 
 impl<'a> View<'a> {
     pub(crate) fn new(model: &'a Model) -> Self {
@@ -80,6 +99,8 @@ impl<'a> View<'a> {
             last: OnceCell::new(),
             handles: OnceCell::new(),
             texts: Texts::default(),
+            showings: HashMap::new(),
+            lookings: HashMap::new(),
         }
     }
 
@@ -94,15 +115,34 @@ impl<'a> View<'a> {
             Screen::Task { id } => self
                 .task_data(id)
                 .map_or(Event::Gone { screen }, |data| Event::Task(Box::new(data))),
+            Screen::List { id } => self.list(id).map_or(Event::Gone { screen }, Event::List),
             Screen::Timeline { id } => self
                 .timeline(id)
                 .map_or(Event::Gone { screen }, Event::Timeline),
             Screen::Plans { id } => self.plans(id).map_or(Event::Gone { screen }, Event::Plans),
+            Screen::Documents { id } => self
+                .documents(id)
+                .map_or(Event::Gone { screen }, Event::Documents),
+            Screen::Sprints { id, order } => self
+                .sprints(id, order)
+                .map_or(Event::Gone { screen }, Event::Sprints),
+            Screen::People => Event::People(self.everyone()),
+            Screen::Member { user } => self
+                .member_data(user)
+                .map_or(Event::Gone { screen }, |data| Event::Member(Box::new(data))),
+            Screen::Roles => Event::Roles(self.roles()),
+            Screen::Settings { id } => self.settings(id).map_or(Event::Gone { screen }, |data| {
+                Event::Settings(Box::new(data))
+            }),
             Screen::Inbox => Event::Inbox(self.inbox()),
             Screen::Chats => Event::Chats(self.chats()),
             Screen::Chat { channel, thread } => self
                 .chat_data(channel, thread)
                 .map_or(Event::Gone { screen }, |data| Event::Chat(Box::new(data))),
+            Screen::Channel { id } => self.channel(id).map_or(Event::Gone { screen }, |data| {
+                Event::Channel(Box::new(data))
+            }),
+            Screen::Decisions => Event::Decisions(self.decisions()),
             Screen::Pins { channel } => self
                 .pins(channel)
                 .map_or(Event::Gone { screen }, Event::Kept),
@@ -164,6 +204,33 @@ impl<'a> View<'a> {
         !row.archived && can(&actor, action, &target)
     }
 
+    /// Whether this person may rename `file`, move it to the trash or bring it back.
+    pub(crate) fn may_change(&self, file: &AttachmentRow) -> bool {
+        let project = self.model.project(file.project).filter(|row| !row.archived);
+        let (Some(row), Some(actor)) = (project, self.model.actor(Some(file.project))) else {
+            return false;
+        };
+        let task = file.issue.and_then(|id| self.model.issue(id));
+        let target = Target {
+            visibility: row.visibility,
+            assignee: task.and_then(|task| task.assignee),
+        };
+        can_change_file(&actor, file.issue.is_some(), file.uploader, &target)
+    }
+
+    fn task_files(&self, files: Vec<&AttachmentRow>) -> Vec<TaskFile> {
+        files.into_iter().map(|row| self.task_file(row)).collect()
+    }
+
+    fn task_file(&self, row: &AttachmentRow) -> TaskFile {
+        TaskFile {
+            file: file(row.id, &row.name, row.size, &row.mime),
+            by: self.person(row.uploader),
+            created_ms: row.created_ms,
+            can_change: self.may_change(row),
+        }
+    }
+
     pub(crate) fn tracks(&self) -> bool {
         self.model.actor(None).is_some_and(|me| can_track_time(&me))
     }
@@ -201,7 +268,7 @@ impl<'a> View<'a> {
         due_as(issue.due, issue.due_minute, (self.today, self.minute))
     }
 
-    fn task(&self, issue: &IssueRow) -> Option<Task> {
+    pub(crate) fn task(&self, issue: &IssueRow) -> Option<Task> {
         let project = self.model.project(issue.project)?;
         let state = self.states.get(&issue.state)?;
         let can_edit = self.may(issue.project, issue.assignee, Action::EditIssue);
@@ -233,6 +300,10 @@ impl<'a> View<'a> {
 
     fn known(&self, id: IssueId) -> Option<Task> {
         self.task(self.model.issue(id)?)
+    }
+
+    fn known_all(&self, ids: Vec<IssueId>) -> Vec<Task> {
+        ids.into_iter().filter_map(|id| self.known(id)).collect()
     }
 
     fn category(&self, issue: &IssueRow) -> Option<StatusCategory> {
@@ -344,11 +415,13 @@ impl<'a> View<'a> {
                 .model
                 .actor(None)
                 .is_some_and(|me| can_create_project(&me)),
+            archived: self.restorable(),
         }
     }
 
     fn project(&self, id: ProjectId) -> Option<ProjectData> {
         let row = self.model.project(id)?;
+        let showing = self.showing(id);
         Some(ProjectData {
             today: self.today,
             card: self.card(row),
@@ -360,12 +433,14 @@ impl<'a> View<'a> {
                     tasks: self
                         .column(state.id)
                         .into_iter()
+                        .filter(|issue| self.shows(&showing, issue))
                         .filter_map(|issue| self.task(issue))
                         .collect(),
                 })
                 .collect(),
             standing: self.standing(row),
             can_create_task: self.may(id, None, Action::CreateIssue),
+            showing,
         })
     }
 
@@ -384,6 +459,8 @@ impl<'a> View<'a> {
             people,
             milestones: self.plan_refs(project, MilestoneKind::Goal),
             releases: self.plan_refs(project, MilestoneKind::Release),
+            sprints: self.sprint_refs(project),
+            can_label: self.may(project, None, Action::CreateIssue),
         }
     }
 
@@ -406,15 +483,19 @@ impl<'a> View<'a> {
                 .filter(|issue| !issue.archived)
                 .filter_map(|issue| self.task(issue))
                 .collect(),
-            blocked_by: self
-                .model
-                .blockers(id)
-                .into_iter()
-                .filter_map(|blocker| self.known(blocker))
-                .collect(),
+            blocked_by: self.known_all(self.model.blockers(id)),
+            blocking: self.known_all(self.model.blocking(id)),
             logged_minutes: issue.logged_minutes,
+            kind: issue.issue_type,
+            sprint: issue
+                .cycle
+                .and_then(|id| self.model.cycle(id))
+                .map(|cycle| self.sprint_ref(cycle)),
             options: self.options(issue.project),
-            comments: self.comments(id),
+            files: self.task_files(self.model.attachments(id)),
+            trashed: self.task_files(self.model.trashed(issue.project, Some(id))),
+            going: Vec::new(),
+            comments: self.comments(issue),
             comments_loaded: history.is_some(),
             news: history.is_some() && !self.model.unread_about(id).is_empty(),
             older_comments: history.is_some_and(client::History::has_older),
@@ -422,10 +503,12 @@ impl<'a> View<'a> {
         })
     }
 
-    fn comments(&self, issue: IssueId) -> Vec<Comment> {
-        let mut reactions = self.model.reactions_on(issue);
+    fn comments(&self, issue: &IssueRow) -> Vec<Comment> {
+        let mut reactions = self.model.reactions_on(issue.id);
+        let me = self.model.actor(None);
+        let me = me.filter(|_| self.may(issue.project, issue.assignee, Action::Comment));
         self.model
-            .comments(issue)
+            .comments(issue.id)
             .into_iter()
             .map(|comment| {
                 let mut counts = reactions.remove(&comment.id).unwrap_or_default();
@@ -440,6 +523,9 @@ impl<'a> View<'a> {
                     created_ms: comment.created_ms,
                     edited: comment.edited,
                     deleted: comment.archived,
+                    can_edit: (me.as_ref()).is_some_and(|me| can_edit_comment(me, comment.author)),
+                    can_delete: (me.as_ref())
+                        .is_some_and(|me| can_delete_comment(me, comment.author)),
                     reactions: counts
                         .into_iter()
                         .map(|(reaction, count, mine)| ReactionCount {
@@ -518,6 +604,19 @@ fn label(row: &LabelRow) -> Label {
         id: row.id,
         name: row.name.clone(),
         color: row.color.clone(),
+    }
+}
+
+fn file(id: AttachmentId, name: &str, size: u64, mime: &str) -> File {
+    let kind = FileKind::of_type(mime);
+    File {
+        id,
+        name: name.to_owned(),
+        size,
+        kind,
+        pictured: kind == FileKind::Picture || has_copies(kind, mime),
+        opens: opens_outside(name, &[]),
+        voice: None,
     }
 }
 

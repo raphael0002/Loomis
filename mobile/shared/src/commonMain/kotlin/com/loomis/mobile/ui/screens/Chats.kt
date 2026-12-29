@@ -47,6 +47,7 @@ import com.loomis.mobile.ui.model.ChannelKind
 import com.loomis.mobile.ui.model.Chat
 import com.loomis.mobile.ui.model.Colleague
 import com.loomis.mobile.ui.model.InboxItem
+import com.loomis.mobile.ui.model.Kin
 import com.loomis.mobile.ui.model.InboxKind
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Task
@@ -95,6 +96,7 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
+import com.loomis.mobile.ui.parts.Sheets
 
 /** What one is told in activity: "Rohan mentioned you". */
 internal val InboxItem.said: String
@@ -152,7 +154,9 @@ internal fun ChatsScreen(place: Place) {
     val calling = LocalCalling.current
     val activity = place.activity
     var fresh by rememberSaveable { mutableStateOf(false) }
-    var folded by rememberSaveable { mutableStateOf(emptyList<Part>()) }
+    // By the names of the parts and the ids of the groups.
+    var folded by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val sheets = remember { Sheets<ChatsOver>() }
     Watch(if (activity) Screen.Inbox else Screen.Chats)
     val chats by actions.loomis.chats.collectAsStateWithLifecycle()
     val inbox by actions.loomis.inbox.collectAsStateWithLifecycle()
@@ -169,6 +173,7 @@ internal fun ChatsScreen(place: Place) {
                 Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (activity || fresh) 14.dp else 4.dp),
             )
         }
+        if (!activity) item("hunt") { HuntField({ go.hunt() }, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) }
         if (activity) {
             val data = inbox
             if (data == null) {
@@ -197,35 +202,66 @@ internal fun ChatsScreen(place: Place) {
             item("wait") { Skeleton() }
             return@TabPage
         }
+        val sort = { chat: Chat -> { sheets.show(ChatsOver.Place(chat)) }.takeIf { chat.joined } }
         val open = { chat: Chat ->
             if (!chat.voice) go.chat(chat.id) else if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id))
         }
         if (fresh) {
             if (news.isEmpty()) item("read") { Message(Icons.Check, "All read", "New messages show up here until you read them.") }
-            items(news, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
+            items(news, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves(), sort(chat)) }
             return@TabPage
         }
         if (data.chats.isEmpty()) {
             item("none") { Message(Icons.Chat, "No messages yet", "Write to someone on your team.", action = "New message") { go.open(Over.People) } }
         }
+        data.groups.forEach { group ->
+            val chats = group.of(data.chats)
+            val key = "group ${group.id}"
+            val shut = key in folded
+            item(key) {
+                val more = PartEnd(Icons.More, "About ${group.name}") { sheets.show(ChatsOver.Group(group)) }.takeIf { group.id != null }
+                PartHead(group.name, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - key else folded + key }, more, moves())
+            }
+            if (!shut && chats.isEmpty()) item("$key empty") { Quiet("Hold a channel to move it here.", moves().padding(horizontal = 20.dp, vertical = 8.dp), 14f) }
+            if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves(), sort(chat)) }
+        }
         Part.entries.forEach { part ->
-            val chats = data.chats.within(part)
-            if (chats.isEmpty()) return@forEach
-            val shut = part in folded
+            if (data.chats.within(part).isEmpty()) return@forEach
+            val chats = data.chats.outside(data.groups).within(part)
+            val shut = part.name in folded
             item(part.name) {
                 val add = if (part == Part.Direct) Over.People else Over.NewChannel.takeIf { data.canCreate }
-                PartHead(part, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - part else folded + part }, add?.let { { go.open(it) } }, moves())
+                val end = add?.let { over -> PartEnd(Icons.Plus, if (part == Part.Direct) "New message" else "New channel") { go.open(over) } }
+                PartHead(part.title, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - part.name else folded + part.name }, end, moves())
             }
-            if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
+            if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves(), sort(chat)) }
         }
-        if (data.saved > 0) {
+        item("decisions") {
+            Box(moves().padding(top = 14.dp)) {
+                LinkRow("Decisions", "What was agreed, from every channel", go::decisions) { Sign(Icons.Check, 44.dp) }
+            }
+        }
+        if (data.saved + data.waiting > 0) {
             item("saved") {
-                Box(moves().padding(top = 14.dp)) {
-                    LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
+                Box(moves()) {
+                    val kept = listOfNotNull(count(data.saved, "message").takeIf { data.saved > 0 }, "${data.waiting} with a time".takeIf { data.waiting > 0 })
+                    LinkRow("Saved for later", kept.joinToString(), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
                 }
             }
         }
     }
+    key(sheets.open) {
+        when (val sheet = sheets.open) {
+            null -> Unit
+            is ChatsOver.Place -> PlaceSheet(sheet.chat, sheets::closed)
+            is ChatsOver.Group -> GroupSheet(sheet.group, sheets::closed)
+        }
+    }
+}
+
+private sealed interface ChatsOver {
+    data class Place(val chat: Chat) : ChatsOver
+    data class Group(val group: Kin) : ChatsOver
 }
 
 private enum class View { All, Unread, Activity }
@@ -243,9 +279,12 @@ internal fun List<Chat>.within(part: Part): List<Chat> {
 
 private val Chat.part get() = if (kind == ChannelKind.Direct) Part.Direct else if (voice) Part.Voice else Part.Channels
 
-/** The name of a part, which folds it, with a way to make another of its kind. */
+/** What stands beside the name of a part. */
+private class PartEnd(val icon: ImageVector, val label: String, val act: () -> Unit)
+
+/** The name of a part, which folds it, with a way to make another of its kind or to change it. */
 @Composable
-private fun PartHead(part: Part, shut: Boolean, unread: Int, onFold: () -> Unit, onAdd: (() -> Unit)?, modifier: Modifier) {
+private fun PartHead(title: String, shut: Boolean, unread: Int, onFold: () -> Unit, end: PartEnd?, modifier: Modifier) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
     val turn by animateFloatAsState(if (shut) -90f else 0f, moving.fastSpatialSpec())
@@ -258,11 +297,11 @@ private fun PartHead(part: Part, shut: Boolean, unread: Int, onFold: () -> Unit,
             Arrangement.spacedBy(6.dp),
             Alignment.CenterVertically,
         ) {
-            Text(part.title, color = colors.quiet, style = type(14f, Medium))
+            Text(title, Modifier.weight(1f, fill = false), colors.quiet, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Down, null, Modifier.size(15.dp).graphicsLayer { rotationZ = turn }, tint = colors.quiet)
             if (shut && unread > 0) UnreadMark(unread)
         }
-        if (onAdd != null) IconAction(Icons.Plus, if (part == Part.Direct) "New message" else "New channel", onAdd, size = 19.dp, tint = colors.quiet)
+        if (end != null) IconAction(end.icon, end.label, end.act, size = 19.dp, tint = colors.quiet)
     }
 }
 
@@ -291,12 +330,12 @@ internal fun ChatMark(chat: Chat, size: Dp) {
 }
 
 @Composable
-private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifier) {
+private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifier, onHold: (() -> Unit)?) {
     val colors = LoomisTheme.colors
     val new = chat.unread > 0
     val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft }, "In the call: ${chat.inCall.joinToString { it.first }}".takeIf { chat.inCall.isNotEmpty() })
     Row(
-        modifier.fillMaxWidth().tap(onOpen).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().tap(onOpen, holdLabel = "Move it in the list", onHold = onHold).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 8.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
@@ -424,7 +463,14 @@ internal fun PeopleSheet(onClosed: () -> Unit) {
     val channel = Option<String?>(null, "New channel", "Talk with several people") { Letters("#", info.fill, info.text, shape = Corners.Small, scale = 0.44f) }
     Picker("Message someone", if (data?.canCreate == true) people + channel else people, emptySet(), { user ->
         if (user == null) go.open(Over.NewChannel) else openDirect(user, go, actions)
-    }, onClosed)
+    }, onClosed, foot = { close ->
+        if (data?.canCreate == true && data?.voice == true) {
+            SheetRow("Call several people", "Rings them all at once", mark = { Sign(Icons.Phone, 36.dp) }) {
+                go.open(Over.CallPeople)
+                close()
+            }
+        }
+    })
 }
 
 internal fun openDirect(user: String, go: Go, actions: Actions) =
