@@ -124,7 +124,6 @@ pub mod ffi {
 
     #[derive(Debug)]
     pub struct RtpExtension {
-        // TODO(theomonnom): export available URI inside api/rtp_parameters.h
         pub uri: String,
         pub id: i32,
         pub encrypt: bool,

@@ -39,12 +39,10 @@ impl Default for VideoResolution {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum RtcVideoSource {
-    // TODO(theomonnom): Web video sources (eq. to tracks on browsers?)
     #[cfg(not(target_arch = "wasm32"))]
     Native(native::NativeVideoSource),
 }
 
-// TODO(theomonnom): Support enum dispatch with conditional compilation?
 impl RtcVideoSource {
     enum_dispatch!(
         [Native];

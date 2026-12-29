@@ -396,7 +396,6 @@ fn main() {
         }
     }
 
-    // TODO(theomonnom) Only add this define when building tests
     builder.define("LIVEKIT_TEST", None);
     builder.warnings(false).compile("webrtcsys-cxx");
 
