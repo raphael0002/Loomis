@@ -456,7 +456,7 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
                 SheetRow("Tasks finished", end = "${standing.progress.done} of ${standing.progress.total}", onClick = null)
                 standing.target?.let { SheetRow("Target date", end = shortDay(it, here.today), onClick = null) }
             }
-            if (LocalSession.current.seesMoney) SheetRow("Open the budget", mark = { ProjectMark(project) }) { close(); go.budget(project.id) }
+            if (open[project.id]?.card?.budget == true) SheetRow("Open the budget", mark = { ProjectMark(project) }) { close(); go.budget(project.id) }
             SheetRow("See its insights", mark = { ProjectMark(project) }) { close(); go.insights(project.id) }
             SheetRow("Open the board", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Board) }
             SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.timeline(project.id) }

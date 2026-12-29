@@ -1463,6 +1463,9 @@ pub struct ProjectCard {
     /// Up to five faces.
     pub team: Vec<Person>,
     pub people: usize,
+    /// Whether its budget opens for this person.
+    #[serde(default)]
+    pub budget: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

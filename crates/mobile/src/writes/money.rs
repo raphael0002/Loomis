@@ -17,7 +17,7 @@ use crate::{
 
 pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, String> {
     // Whoever may not see money changes none, whatever else they may do.
-    let currency = view.currency().ok_or(NOT_ALLOWED)?;
+    let currency = || view.currency().ok_or(NOT_ALLOWED);
     match call {
         Call::SetBudget {
             project,
@@ -28,16 +28,13 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             let mut ops = Vec::new();
             if hours.is_some() || money.is_some() {
                 permit(view, project, Action::ManageBudget)?;
-                ops = budgets(
-                    model,
-                    project,
-                    hours.as_deref(),
-                    (money.as_deref(), currency),
-                )?;
+                let money = money.as_deref();
+                let money = money.map(|text| Ok::<_, String>((text, currency()?)));
+                ops = budgets(model, project, hours.as_deref(), money.transpose()?)?;
             }
             if let Some(billed) = billed {
                 permit(view, project, Action::ManageCosts)?;
-                ops.extend(bill(model, project, &billed, currency)?);
+                ops.extend(bill(model, project, &billed, currency()?)?);
             }
             Ok(ops)
         }
@@ -58,7 +55,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
                 note: note.trim(),
                 billable,
             };
-            expense(model, view, (project, id), &typed, currency)
+            expense(model, view, (project, id), &typed, currency()?)
         }
         Call::RemoveExpense { id } => {
             let row = model.expense(id).filter(|row| !row.archived);
@@ -76,7 +73,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             if !view.sets_rates() {
                 return Err(NOT_ALLOWED.into());
             }
-            rate(model, (user, project, from), (&cost, &bill), currency)
+            rate(model, (user, project, from), (&cost, &bill), currency()?)
         }
         Call::RemoveRate { id } => {
             if !view.sets_rates() {
@@ -104,7 +101,7 @@ fn budgets(
     model: &Model,
     project: ProjectId,
     hours: Option<&str>,
-    (money, currency): (Option<&str>, Currency),
+    money: Option<(&str, Currency)>,
 ) -> Result<Vec<Op>, String> {
     let mut typed = Vec::new();
     if let Some(text) = hours.map(str::trim) {
@@ -113,7 +110,8 @@ fn budgets(
         let why = "Type hours like 40 or 37h 30m, or leave it empty.";
         typed.push((BudgetKind::Hours, amount.map_err(|_| why)?));
     }
-    if let Some(text) = money.map(str::trim) {
+    if let Some((text, currency)) = money {
+        let text = text.trim();
         let read = |text| parse_spend(text, currency).map(Money::minor);
         let amount = (!text.is_empty()).then(|| read(text)).transpose();
         let why = "Type an amount over 0, like 5,000, or leave it empty.";

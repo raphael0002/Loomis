@@ -64,7 +64,8 @@ internal fun TasksScreen(place: Place) {
     val projects by loomis.projects.collectAsStateWithLifecycle()
     val all = projects?.projects
     val mine = place.mine || all?.isEmpty() == true
-    val chosen = if (mine) null else all?.let { some -> some.find { it.project.id == place.project } ?: some.first() }?.project
+    val card = if (mine) null else all?.let { some -> some.find { it.project.id == place.project } ?: some.first() }
+    val chosen = card?.project
     val chips: LazyListScope.() -> Unit = {
         projects?.takeIf { it.canCreate || it.projects.isNotEmpty() }?.let { data ->
             item("projects") {
@@ -87,7 +88,7 @@ internal fun TasksScreen(place: Place) {
     }
     val head: LazyListScope.() -> Unit = {
         chips()
-        if (chosen != null) item("pages") { ProjectPages(chosen.id) }
+        if (card != null) item("pages") { ProjectPages(card.project.id, card.budget) }
     }
     val fresh = place.view to chosen?.id
     when (place.view) {
@@ -139,23 +140,22 @@ private fun ProjectChips(data: ProjectsData, chosen: String?, onChoose: (String?
 
 /** The other pages of a project, one tap away. */
 @Composable
-private fun ProjectPages(project: String) {
+private fun ProjectPages(project: String, budget: Boolean) {
     Watch(Screen.Plans(project))
     val go = LocalGo.current
     val open by LocalActions.current.loomis.openPlans.collectAsStateWithLifecycle()
-    val money = LocalSession.current.seesMoney
     val late = open[project]?.run { milestones + releases }?.any { it.reach == Reach.Late } == true
     FlowRow(
         Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         Arrangement.spacedBy(8.dp),
         Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = if (money || LocalDensity.current.fontScale > 1.15f) 3 else 5,
+        maxItemsInEachRow = if (budget || LocalDensity.current.fontScale > 1.15f) 3 else 5,
     ) {
         PageTile(Icons.Sprint, "Sprints") { go.sprints(project) }
         PageTile(Icons.Timeline, "Timeline") { go.timeline(project) }
         PageTile(Icons.Milestone, "Milestones", late) { go.plans(project) }
         PageTile(Icons.Folder, "Documents") { go.documents(project) }
-        if (money) PageTile(Icons.Coins, "Budget") { go.budget(project) }
+        if (budget) PageTile(Icons.Coins, "Budget") { go.budget(project) }
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
     }
 }

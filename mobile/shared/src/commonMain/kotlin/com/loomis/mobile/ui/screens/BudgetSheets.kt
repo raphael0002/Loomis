@@ -55,7 +55,7 @@ internal sealed interface BudgetOver {
     class Budget(val money: String? = null, val hours: String? = null) : BudgetOver
 
     /** Whether a budget whose field was left empty should go. */
-    class Clear(val money: String, val hours: String) : BudgetOver
+    class Clear(val money: String?, val hours: String) : BudgetOver
 
     data object Billing : BudgetOver
 
@@ -107,7 +107,7 @@ internal fun Typed(name: String, value: String, onChange: (String) -> Unit, hint
 private fun BudgetSheet(data: BudgetData, over: BudgetOver.Budget, sheets: Sheets<BudgetOver>) {
     val sending = rememberOnce()
     val haptics = LocalHaptics.current
-    val hadMoney = data.money.budget?.typed.orEmpty()
+    val hadMoney = data.money?.budget?.typed.orEmpty()
     val hadHours = data.hours.budget?.typed.orEmpty()
     var money by rememberSaveable { mutableStateOf(over.money ?: hadMoney) }
     var hours by rememberSaveable { mutableStateOf(over.hours ?: hadHours) }
@@ -119,19 +119,19 @@ private fun BudgetSheet(data: BudgetData, over: BudgetOver.Budget, sheets: Sheet
                 val clears = money.isBlank() && hadMoney.isNotEmpty() || hours.isBlank() && hadHours.isNotEmpty()
                 if (clears) {
                     done = true
-                    sheets.show(BudgetOver.Clear(money, hours))
+                    sheets.show(BudgetOver.Clear(money.takeIf { data.money != null }, hours))
                     return close()
                 }
-                sending.send(Call.SetBudget(data.project.id, hours, money), "Budget of ${data.project.name} saved") {
+                sending.send(Call.SetBudget(data.project.id, hours, money.takeIf { data.money != null }), "Budget of ${data.project.name} saved") {
                     haptics.confirm()
                     done = true
                     close()
                 }
             }
             Form({ MainButton("Save", ::save, enabled = !sending.busy) }) {
-                Typed("Money", money, { money = it }, "Like 5,000", "${data.money.used} spent so far, in ${data.currency}.")
+                if (data.money != null) Typed("Money", money, { money = it }, "Like 5,000", "${data.money.used} spent so far, in ${data.currency}.")
                 Typed("Hours", hours, { hours = it }, "Like 120 or 37h 30m", "${data.hours.used} logged so far.", KeyboardOptions.Default)
-                Quiet("Leave a budget empty to have none.", size = 14f)
+                Quiet("Leave ${if (data.money != null) "a budget" else "it"} empty to have none.", size = 14f)
             }
         }
     }

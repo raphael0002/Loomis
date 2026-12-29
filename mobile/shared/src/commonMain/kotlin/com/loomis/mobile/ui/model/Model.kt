@@ -254,6 +254,8 @@ data class ProjectCard(
     val target: Int? = null,
     val team: List<Person>,
     val people: Int,
+    /** Whether its budget opens for this person. */
+    val budget: Boolean = false,
 )
 
 @Serializable
