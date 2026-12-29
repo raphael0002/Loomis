@@ -254,6 +254,8 @@ data class ProjectCard(
     val target: Int? = null,
     val team: List<Person>,
     val people: Int,
+    /** Whether its budget opens for this person. */
+    val budget: Boolean = false,
 )
 
 @Serializable
@@ -777,7 +779,7 @@ data class ReportsData(
 )
 
 @Serializable
-data class SentWeek(val user: Person, val monday: Int, val note: String)
+data class SentWeek(val user: Person, val monday: Int, val note: String, val minutes: Int? = null)
 
 /** One value for each of the weeks, and the same as people read it. */
 @Serializable

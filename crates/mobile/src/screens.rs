@@ -442,6 +442,7 @@ impl<'a> View<'a> {
             health,
             target: row.target,
             people: team.len(),
+            budget: self.opens_budget(row.id),
             team: team
                 .into_iter()
                 .take(FACES)

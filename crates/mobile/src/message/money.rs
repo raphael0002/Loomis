@@ -1,5 +1,5 @@
-//! A project's budget, what it paid for and how it bills, and what an hour of everyone costs. None
-//! of it is sent to anyone who may not see money.
+//! A project's budget, what it paid for and how it bills, and what an hour of everyone costs. No
+//! money is sent to anyone who may not see it: whoever only sets budgets gets the hours.
 use domain::{Day, ExpenseId, RateId};
 use protocol::Billing;
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,18 @@ pub struct Amount {
 pub struct BudgetData {
     pub today: Day,
     pub project: ProjectRef,
-    pub currency: String,
     pub hours: Gauge,
+    pub can_budget: bool,
+    /// Beside the hours, for those who may see money.
+    #[serde(flatten)]
+    pub finance: Option<Finance>,
+}
+
+/// What a project costs and earns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Finance {
+    pub currency: String,
     pub money: Gauge,
     /// Time that no rate covers, so that its cost is missing.
     pub unrated: Option<String>,
@@ -39,7 +49,6 @@ pub struct BudgetData {
     pub categories: Vec<String>,
     /// Whose time costs something here, by name.
     pub rates: Vec<Rated>,
-    pub can_budget: bool,
     /// Whether this person may change how it bills and what it paid for.
     pub can_spend: bool,
     pub can_rate: bool,

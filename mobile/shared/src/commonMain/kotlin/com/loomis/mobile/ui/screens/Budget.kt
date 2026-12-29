@@ -74,7 +74,7 @@ import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 
-/** What a project may cost and costs, how it bills, and what it paid for. Only people who may see money get here. */
+/** What a project may cost and costs, how it bills, and what it paid for. Whoever sets a budget but may not see money finds the hours alone. */
 @Composable
 internal fun BudgetPage(project: String) {
     Watch(Screen.Budget(project))
@@ -98,10 +98,11 @@ internal fun BudgetPage(project: String) {
                 item("head") {
                     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp)) {
                         Text("Budget", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-                        Quiet("Amounts are in ${data.currency}.")
+                        Quiet(if (data.money != null) "Amounts are in ${data.currency}." else "The hours this project may use.")
                     }
                 }
                 gauges(data, sheets)
+                if (data.money == null) return@LazyColumn
                 item("figures") { Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) { Tiles(figures(data)) } }
                 item("billing") { BillingPart(data) { sheets.show(BudgetOver.Billing) } }
                 expenses(data, sheets, all) { all = true }
@@ -113,20 +114,20 @@ internal fun BudgetPage(project: String) {
 }
 
 private fun LazyListScope.gauges(data: BudgetData, sheets: Sheets<BudgetOver>) {
-    val none = data.money.budget == null && data.hours.budget == null
+    val none = data.money?.budget == null && data.hours.budget == null
     if (none) {
         item("none") {
             Message(
                 Icons.Coins,
                 "No budget yet",
-                "Set the hours or the money this project may use. You then see here what is left and how long it lasts.",
+                "Set the hours ${if (data.money != null) "or the money " else ""}this project may use. You then see here what is left and how long it lasts.",
                 action = "Set a budget".takeIf { data.canBudget },
             ) { sheets.show(BudgetOver.Budget()) }
         }
     }
     item("gauges") {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
-            GaugeCard("Money", "spent", data.money, data)
+            data.money?.let { GaugeCard("Money", "spent", it, data) }
             GaugeCard("Hours", "logged", data.hours, data)
             data.unrated?.let { Quiet("$it has no rate, so its cost is missing.", size = 14f, color = LoomisTheme.colors.warn.text) }
             if (data.canBudget && !none) WideButton("Change the budget", { sheets.show(BudgetOver.Budget()) }, icon = Icons.Pencil)
@@ -228,11 +229,12 @@ internal val Billing.about: String
 @Composable
 private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
     val billing = data.billing
+    val changes = data.canSpend && billing != null
     Column(Modifier.padding(bottom = 22.dp)) {
         Heading("Billing", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp))
         val title = billing?.title ?: "A newer kind of billing"
         Row(
-            Modifier.fillMaxWidth().then(if (data.canSpend) Modifier.tap(onChange) else Modifier).semantics(mergeDescendants = true) { }
+            Modifier.fillMaxWidth().then(if (changes) Modifier.tap(onChange) else Modifier).semantics(mergeDescendants = true) { }
                 .heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 9.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
@@ -241,7 +243,7 @@ private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
                 Text(data.fee?.let { "$title, ${it.shown}" } ?: title, style = type(16f, Medium))
                 Quiet(billing?.about ?: "Update Loomis to see and change it.", size = 13.5f)
             }
-            if (data.canSpend) Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
+            if (changes) Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
         }
         data.unbilled?.let { Quiet("$it of billable time has no billed rate, so it earns nothing.", Modifier.padding(horizontal = 20.dp), color = LoomisTheme.colors.warn.text) }
     }

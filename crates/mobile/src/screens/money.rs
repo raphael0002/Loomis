@@ -12,8 +12,8 @@ use protocol::{Billing, BudgetKind, ProjectRow, RateRow};
 
 use super::{View, project_ref};
 use crate::message::{
-    Amount, BudgetData, Earner, Ending, Expense, Gain, Gauge, HourRate, Lasts, Outlook, Person,
-    Rated, RatesData, Strain,
+    Amount, BudgetData, Earner, Ending, Expense, Finance, Gain, Gauge, HourRate, Lasts, Outlook,
+    Person, Rated, RatesData, Strain,
 };
 
 pub(super) fn hours_text(minutes: i64) -> String {
@@ -57,9 +57,26 @@ impl View<'_> {
         self.currency().is_some() && me.is_some_and(|me| can(&me, Action::ManageRates, &target))
     }
 
+    /// Whether `project`'s budget opens for this person: all of it with finance access, and its
+    /// hours for whoever may set them.
+    pub(super) fn opens_budget(&self, project: ProjectId) -> bool {
+        self.currency().is_some() || self.may(project, None, Action::ManageBudget)
+    }
+
     pub(super) fn budget(&self, id: ProjectId) -> Option<BudgetData> {
-        let currency = self.currency()?;
-        let row = self.model.project(id)?;
+        let row = self.model.project(id).filter(|_| self.opens_budget(id))?;
+        let currency = self.currency();
+        Some(BudgetData {
+            today: self.today,
+            project: project_ref(row),
+            hours: self.gauge(row, None),
+            can_budget: self.may(id, None, Action::ManageBudget),
+            finance: currency.map(|currency| self.finance(row, currency)),
+        })
+    }
+
+    fn finance(&self, row: &ProjectRow, currency: Currency) -> Finance {
+        let id = row.id;
         let cost = self.model.project_cost(id);
         let bills = self.model.billing(id);
         let earned = project_profit(self.model, id, currency);
@@ -86,11 +103,8 @@ impl View<'_> {
             .iter()
             .map(|row| Money::new(row.amount_minor, currency));
         let profit = self.model.project_profit(id);
-        Some(BudgetData {
-            today: self.today,
-            project: project_ref(row),
+        Finance {
             currency: currency.to_string(),
-            hours: self.gauge(row, None),
             money,
             unrated: cost.and_then(|cost| some_time(cost.unrated_minutes)),
             ending,
@@ -117,10 +131,9 @@ impl View<'_> {
                 .collect(),
             categories: categories(self.model),
             rates: self.rated(id, currency),
-            can_budget: self.may(id, None, Action::ManageBudget),
             can_spend: self.may(id, None, Action::ManageCosts),
             can_rate: self.sets_rates(),
-        })
+        }
     }
 
     /// `row`'s hours, or its money in `currency`, against its budget.

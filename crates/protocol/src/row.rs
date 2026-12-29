@@ -967,6 +967,8 @@ pub struct WeekApprovalRow {
     pub note: String,
     /// Who decided it; absent while submitted or withdrawn.
     pub decided_by: Option<UserId>,
+    /// All its time, while it waits to be decided; absent then only from an older server.
+    pub minutes: Option<u32>,
 }
 
 /// How a week approval travels and is stored. The first desktop versions cannot read a row whose
@@ -983,6 +985,8 @@ struct WireWeek {
     decided_by: Option<UserId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minutes: Option<u32>,
 }
 
 impl From<WeekApprovalRow> for WireWeek {
@@ -999,6 +1003,7 @@ impl From<WeekApprovalRow> for WireWeek {
             note: row.note,
             decided_by: row.decided_by,
             withdrawn: row.status == Approval::Withdrawn,
+            minutes: row.minutes,
         }
     }
 }
@@ -1018,6 +1023,7 @@ impl From<WireWeek> for WeekApprovalRow {
             status,
             note: wire.note,
             decided_by: wire.decided_by,
+            minutes: wire.minutes,
         }
     }
 }

@@ -54,8 +54,8 @@ internal sealed interface BudgetOver {
     /** With what was typed before, when a question about it was answered with no. */
     class Budget(val money: String? = null, val hours: String? = null) : BudgetOver
 
-    /** Whether a budget whose field was left empty should go. */
-    class Clear(val money: String, val hours: String) : BudgetOver
+    /** Whether a budget whose field was emptied should go. Null for the one that was left alone. */
+    class Clear(val money: String?, val hours: String?) : BudgetOver
 
     data object Billing : BudgetOver
 
@@ -73,7 +73,11 @@ internal fun BudgetSheets(data: BudgetData, sheets: Sheets<BudgetOver>) {
         null -> Unit
         is BudgetOver.Budget -> BudgetSheet(data, over, sheets)
         is BudgetOver.Clear -> ClearSheet(data, over, sheets)
-        BudgetOver.Billing -> BillingSheet(data, sheets::closed)
+        BudgetOver.Billing -> {
+            // A newer way of billing is not this app's to change.
+            val was = remember { data.billing }
+            if (was == null) LaunchedEffect(Unit) { sheets.closed() } else BillingSheet(data, was, sheets::closed)
+        }
         is BudgetOver.Expense -> {
             // Someone else may remove it while it is open here; what is typed stays then.
             val was = remember { data.expenses.find { it.id == over.id } }
@@ -94,6 +98,12 @@ internal fun BudgetSheets(data: BudgetData, sheets: Sheets<BudgetOver>) {
     }
 }
 
+/** What was typed over [was]; null when it was left alone, so that it stays as others have made it since. */
+internal fun String.over(was: String): String? = takeIf { it != was }
+
+/** [mine] when it was changed from [was], or else what it is [now]. */
+internal fun <T : Any> kept(mine: T, was: T?, now: T?): T = if (mine == was) now ?: mine else mine
+
 /** A name over a field for an amount, and what to know about it below. */
 @Composable
 internal fun Typed(name: String, value: String, onChange: (String) -> Unit, hint: String, about: String? = null, keyboard: KeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)) =
@@ -107,31 +117,32 @@ internal fun Typed(name: String, value: String, onChange: (String) -> Unit, hint
 private fun BudgetSheet(data: BudgetData, over: BudgetOver.Budget, sheets: Sheets<BudgetOver>) {
     val sending = rememberOnce()
     val haptics = LocalHaptics.current
-    val hadMoney = data.money.budget?.typed.orEmpty()
-    val hadHours = data.hours.budget?.typed.orEmpty()
+    val hadMoney = rememberSaveable { data.money?.budget?.typed.orEmpty() }
+    val hadHours = rememberSaveable { data.hours.budget?.typed.orEmpty() }
     var money by rememberSaveable { mutableStateOf(over.money ?: hadMoney) }
     var hours by rememberSaveable { mutableStateOf(over.hours ?: hadHours) }
-    val was = remember { hadMoney to hadHours }
+    val typed = money.over(hadMoney) to hours.over(hadHours)
     var done by remember { mutableStateOf(false) }
-    Written({ !done && (money to hours) != was }, sheets::closed) { closed ->
+    Written({ !done && typed != (null to null) }, sheets::closed) { closed ->
         Sheet("Budget of ${data.project.name}", closed) { close ->
             fun save() {
-                val clears = money.isBlank() && hadMoney.isNotEmpty() || hours.isBlank() && hadHours.isNotEmpty()
-                if (clears) {
+                val (newMoney, newHours) = typed
+                if (newMoney == null && newHours == null) return close()
+                if (newMoney?.isBlank() == true || newHours?.isBlank() == true) {
                     done = true
-                    sheets.show(BudgetOver.Clear(money, hours))
+                    sheets.show(BudgetOver.Clear(newMoney, newHours))
                     return close()
                 }
-                sending.send(Call.SetBudget(data.project.id, hours, money), "Budget of ${data.project.name} saved") {
+                sending.send(Call.SetBudget(data.project.id, newHours, newMoney), "Budget of ${data.project.name} saved") {
                     haptics.confirm()
                     done = true
                     close()
                 }
             }
             Form({ MainButton("Save", ::save, enabled = !sending.busy) }) {
-                Typed("Money", money, { money = it }, "Like 5,000", "${data.money.used} spent so far, in ${data.currency}.")
+                if (data.money != null) Typed("Money", money, { money = it }, "Like 5,000", "${data.money.used} spent so far, in ${data.currency}.")
                 Typed("Hours", hours, { hours = it }, "Like 120 or 37h 30m", "${data.hours.used} logged so far.", KeyboardOptions.Default)
-                Quiet("Leave a budget empty to have none.", size = 14f)
+                Quiet("Leave ${if (data.money != null) "a budget" else "it"} empty to have none.", size = 14f)
             }
         }
     }
@@ -159,26 +170,35 @@ private fun ClearSheet(data: BudgetData, over: BudgetOver.Clear, sheets: Sheets<
 }
 
 @Composable
-private fun BillingSheet(data: BudgetData, onClosed: () -> Unit) {
+private fun BillingSheet(data: BudgetData, was: Billing, onClosed: () -> Unit) {
     val sending = rememberOnce()
     val haptics = LocalHaptics.current
-    var billing by rememberSaveable { mutableStateOf(data.billing ?: Billing.NonBillable) }
-    var fee by rememberSaveable { mutableStateOf(data.fee?.typed.orEmpty()) }
-    Sheet("How does it bill?", onClosed) { close ->
-        fun save() = sending.send(Call.SetBudget(data.project.id, billed = Billed(billing, fee)), "${data.project.name}: ${billing.title.lowercase()}") {
-            haptics.confirm()
-            close()
-        }
-        Form({ MainButton("Save", ::save, enabled = !sending.busy) }) {
-            Column(Modifier.selectableGroup().layoutOut(12.dp)) {
-                Billing.entries.forEach { each ->
-                    SheetRow(each.title, each.about, chosen = each == billing) {
-                        haptics.tick()
-                        billing = each
-                    }
+    val hadFee = rememberSaveable { data.fee?.typed.orEmpty() }
+    var billing by rememberSaveable { mutableStateOf(was) }
+    var fee by rememberSaveable { mutableStateOf(hadFee) }
+    var done by remember { mutableStateOf(false) }
+    val changed = billing != was || billing == Billing.FixedFee && fee != hadFee
+    Written({ !done && changed }, onClosed) { closed ->
+        Sheet("How does it bill?", closed) { close ->
+            fun save() {
+                if (!changed) return close()
+                sending.send(Call.SetBudget(data.project.id, billed = Billed(billing, fee)), "${data.project.name}: ${billing.title.lowercase()}") {
+                    haptics.confirm()
+                    done = true
+                    close()
                 }
             }
-            if (billing == Billing.FixedFee) Typed("Fee", fee, { fee = it }, "Like 12,000", "The whole price, in ${data.currency}.")
+            Form({ MainButton("Save", ::save, enabled = !sending.busy) }) {
+                Column(Modifier.selectableGroup().layoutOut(12.dp)) {
+                    Billing.entries.forEach { each ->
+                        SheetRow(each.title, each.about, chosen = each == billing) {
+                            haptics.tick()
+                            billing = each
+                        }
+                    }
+                }
+                if (billing == Billing.FixedFee) Typed("Fee", fee, { fee = it }, "Like 12,000", "The whole price, in ${data.currency}.")
+            }
         }
     }
 }
@@ -198,13 +218,25 @@ private fun ExpenseSheet(data: BudgetData, was: Expense?, sheets: Sheets<BudgetO
     val before = remember { listOf(amount, category, note, day, billable) }
     Written({ !done && listOf(amount, category, note, day, billable) != before }, sheets::closed) { closed ->
         Sheet(if (was == null) "New expense" else "Expense", closed) { close ->
-            fun save() = sending.send(
-                Call.SaveExpense(data.project.id, was?.id, day, amount, category, note, billable),
-                if (was == null) "Expense added" else "Expense saved",
-            ) {
-                haptics.confirm()
-                done = true
-                close()
+            fun save() {
+                // What was left alone stays as others have made it since.
+                val now = data.expenses.find { it.id == was?.id }
+                sending.send(
+                    Call.SaveExpense(
+                        data.project.id,
+                        was?.id,
+                        day,
+                        kept(amount, was?.amount?.typed, now?.amount?.typed),
+                        kept(category, was?.category, now?.category),
+                        kept(note, was?.note, now?.note),
+                        kept(billable, was?.billable, now?.billable),
+                    ),
+                    if (was == null) "Expense added" else "Expense saved",
+                ) {
+                    haptics.confirm()
+                    done = true
+                    close()
+                }
             }
             Form({ MainButton(if (was == null) "Add expense" else "Save", ::save, enabled = !sending.busy) }) {
                 Typed("Amount", amount, { amount = it }, "Like 125.50", "In ${data.currency}.")

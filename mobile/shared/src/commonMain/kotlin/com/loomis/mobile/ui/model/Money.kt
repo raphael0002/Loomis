@@ -6,14 +6,14 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Amount(val shown: String, val typed: String)
 
-/** A project's budget, what it paid for and how it bills: only for people who may see money. */
+/** A project's budget, what it paid for and how it bills. Whoever may set a budget but not see money gets the hours alone, without [money]. */
 @Serializable
 data class BudgetData(
     val today: Int,
     val project: ProjectRef,
-    val currency: String,
     val hours: Gauge,
-    val money: Gauge,
+    val currency: String = "",
+    val money: Gauge? = null,
     /** Time that no rate covers, so that its cost is missing. */
     val unrated: String? = null,
     val ending: Ending? = null,
@@ -24,17 +24,17 @@ data class BudgetData(
     /** Billable time without a billed rate, which earns nothing. */
     val unbilled: String? = null,
     /** Newest first. */
-    val expenses: List<Expense>,
+    val expenses: List<Expense> = emptyList(),
     /** What they come to. */
-    val spent: String,
+    val spent: String = "",
     /** Used before, the most used first. */
-    val categories: List<String>,
+    val categories: List<String> = emptyList(),
     /** Whose time costs something here, by name. */
-    val rates: List<Rated>,
+    val rates: List<Rated> = emptyList(),
     val canBudget: Boolean,
     /** Whether this person may change how it bills and what it paid for. */
-    val canSpend: Boolean,
-    val canRate: Boolean,
+    val canSpend: Boolean = false,
+    val canRate: Boolean = false,
 )
 
 @Serializable

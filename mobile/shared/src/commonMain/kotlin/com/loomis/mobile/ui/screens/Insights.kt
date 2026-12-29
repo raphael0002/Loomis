@@ -204,8 +204,8 @@ private fun FindingCard(finding: Finding) {
         FindingKind.SlowReviews, FindingKind.FewerFinished -> LoomisTheme.colors.warn
         FindingKind.MoreFinished -> LoomisTheme.colors.ok
     }
-    // Only a budget has a page of its own, for those who may see money.
-    val project = finding.project?.id?.takeIf { finding.kind == FindingKind.OverBudget && LocalSession.current.seesMoney }
+    // Only a budget has a page of its own.
+    val project = finding.project?.id
     Row(
         Modifier.fillMaxWidth().then(if (project != null) Modifier.press({ go.budget(project) }, Corners.Card) else Modifier.semantics(mergeDescendants = true) { })
             .background(tone.fill, Corners.Card).heightIn(min = 48.dp).padding(16.dp),

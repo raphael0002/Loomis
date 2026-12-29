@@ -8,7 +8,7 @@ use domain::{
     week_hours, week_start,
 };
 use gpui_kit::gpui::Rgba;
-use protocol::{TimeEntryRow, TimeSource};
+use protocol::{TimeEntryRow, TimeSource, WeekApprovalRow};
 
 use crate::ui;
 use crate::views::{
@@ -110,6 +110,8 @@ pub(super) struct Person {
     pub(super) slot: Option<ui::Face>,
     pub(super) monday: Day,
     pub(super) status: Option<Approval>,
+    /// All its time, while it waits.
+    pub(super) minutes: Option<u32>,
 }
 
 pub(super) struct Sheet {
@@ -384,23 +386,21 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
         return (false, Vec::new());
     };
     let slots = avatar_slots(model);
-    let person = |user: UserId, monday: Day, status| Person {
+    let person = |user: UserId, monday: Day, week: Option<&WeekApprovalRow>| Person {
         user,
         name: model
             .member(user)
             .map_or_else(|| "Someone".to_owned(), |m| m.name.clone()),
         slot: slots.get(&user).copied(),
         monday,
-        status,
+        status: week.map(|week| week.status),
+        minutes: week.and_then(|week| week.minutes),
     };
     let mut people: Vec<Person> = model
         .members()
         .filter(|m| m.status == domain::MembershipStatus::Active)
         .filter(|m| can_approve_week(&actor, m.user, model.leads(m.user)))
-        .map(|m| {
-            let status = model.week_approval(m.user, monday).map(|week| week.status);
-            person(m.user, monday, status)
-        })
+        .map(|m| person(m.user, monday, model.week_approval(m.user, monday)))
         .collect();
     people.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.user.cmp(&b.user)));
     let others = model
@@ -414,7 +414,7 @@ fn team(model: &client::Model, monday: Day) -> (bool, Vec<Person>) {
                 .iter()
                 .any(|p| (p.user, p.monday) == (week.user, week.week_start))
         })
-        .map(|week| person(week.user, week.week_start, Some(week.status)))
+        .map(|week| person(week.user, week.week_start, Some(week)))
         .collect::<Vec<_>>();
     people.extend(others);
     (!people.is_empty(), people)

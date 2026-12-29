@@ -103,6 +103,7 @@ pub struct Finding {
     pub kind: FindingKind,
     pub title: String,
     pub text: String,
+    /// Whose budget it is about, for those it opens for.
     pub project: Option<ProjectRef>,
 }
 

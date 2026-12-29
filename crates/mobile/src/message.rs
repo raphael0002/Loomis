@@ -1520,6 +1520,9 @@ pub struct ProjectCard {
     /// Up to five faces.
     pub team: Vec<Person>,
     pub people: usize,
+    /// Whether its budget opens for this person.
+    #[serde(default)]
+    pub budget: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2264,8 +2267,10 @@ pub struct ReportsData {
 pub struct SentWeek {
     pub user: Person,
     pub monday: Day,
-    /// What they wrote with it; empty for nothing. Their hours never reach this phone.
+    /// What they wrote with it; empty for nothing.
     pub note: String,
+    /// All its time; absent only from an older server.
+    pub minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

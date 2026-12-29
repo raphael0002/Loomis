@@ -15,8 +15,8 @@ use domain::{
 };
 use protocol::{
     CallNow, Change, ClientMessage, Envelope, Here, InCall, Mutation, Op, PROTOCOL_VERSION,
-    ProtocolError, RejectCode, Row, ServerMessage, StatusOf, TimeZoneRow, decode, decode_row,
-    encode, encode_row,
+    ProtocolError, RejectCode, Row, ServerMessage, StatusOf, TimeZoneRow, WeekApprovalRow, decode,
+    decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
@@ -1882,8 +1882,11 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     )
     .fetch_all(&mut **tx)
     .await?;
+    let waiting = crate::mutate::waiting_minutes(tx, None).await?;
     for record in approvals {
-        rows.extend(view.shown(Row::WeekApproval(record.try_into()?)));
+        let mut week = WeekApprovalRow::try_from(record)?;
+        week.minutes = waiting.get(&(week.user, week.week_start)).copied();
+        rows.extend(view.shown(Row::WeekApproval(week)));
     }
     let weeks = crate::notices::week_rows(tx, view.user(), None).await?;
     rows.extend(weeks.into_iter().map(Row::WeekNotice));

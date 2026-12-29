@@ -147,7 +147,9 @@ impl View<'_> {
             kind,
             title: finding.title,
             text: finding.text,
-            project: over.map(project_ref),
+            project: over
+                .filter(|row| self.opens_budget(row.id))
+                .map(project_ref),
         }
     }
 
