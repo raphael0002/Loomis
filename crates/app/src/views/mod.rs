@@ -733,7 +733,7 @@ impl Workspace {
         match menu {
             title_bar::Menu::Workspace => self.load_workspaces(window, cx),
             title_bar::Menu::Account => self.fill_status(window, cx),
-            title_bar::Menu::Sync | title_bar::Menu::Search => {}
+            title_bar::Menu::Sync => {}
         }
         cx.notify();
     }

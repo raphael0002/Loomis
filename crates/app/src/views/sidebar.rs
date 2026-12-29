@@ -637,6 +637,12 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex_col()
         .gap(px(1.))
         .children(plain_pages(this, &stops, &p));
+    // A line says that some pages are scrolled away under the fixed ones.
+    let line = if this.sidebar.scroll.offset().y < Pixels::ZERO {
+        tokens::sidebar(p.mode).ctl_bd
+    } else {
+        gpui_kit::transparent_black().into()
+    };
     let body = div()
         .id("sidebar-body")
         .debug_selector(|| "sidebar-body".to_owned())
@@ -644,6 +650,8 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&this.sidebar.scroll)
+        .border_t_1()
+        .border_color(line)
         .flex()
         .flex_col()
         .gap(px(14.))

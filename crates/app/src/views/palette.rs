@@ -1,13 +1,14 @@
-//! Ctrl+K: one field that finds commands, issues, projects and saved views, lists the
-//! project's pins while empty, and reads "move WEB-5 to done" as a move. What stands inside
+//! Ctrl+K and the title bar's search field: one field that finds commands, tasks, projects,
+//! people and saved views, lists the project's pins and the pages while empty, and reads
+//! "move WEB-5 to done" as a move. What stands inside
 //! files follows once the server answers. The workspace fills the rows; this view shows and
 //! picks them.
 use crate::scale::px;
 use client::{Hit, PinTarget};
-use domain::{AttachmentId, IssueId, ProjectId, ViewId, WorkflowStateId, file_words};
+use domain::{AttachmentId, IssueId, ProjectId, UserId, ViewId, WorkflowStateId, file_words};
 use gpui_kit::{
-    ElementId, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription,
-    Task, Window,
+    AnyElement, App, Div, ElementId, Entity, EventEmitter, FocusHandle, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
@@ -19,10 +20,14 @@ use super::{
     commands::{COMMANDS, Command},
     files,
     picker::{CONTEXT, Down, Up, Value, matches},
+    project_header::avatar_slots,
 };
 use crate::{
     components::scroller::{self, Scroller},
-    spots, theme, ui,
+    icons::Icon,
+    spots,
+    theme::{self, StatusLook},
+    ui,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,12 +38,24 @@ pub(super) enum Item {
     Issue(IssueId),
     Project(ProjectId),
     View(ViewId),
+    /// The direct conversation with them opens.
+    Person(UserId),
     /// A file with the words in it, at this page.
     InFile(AttachmentId, u32),
 }
 
+/// What stands before a row's words.
+enum Lead {
+    Icon(Icon),
+    /// Its colour.
+    Project(String),
+    Status(StatusLook),
+    Face(Option<ui::Face>),
+}
+
 pub(super) struct Row {
     pub(super) item: Item,
+    lead: Lead,
     pub(super) label: SharedString,
     /// A command's shortcut, or what kind of thing the row is.
     pub(super) detail: SharedString,
@@ -79,7 +96,8 @@ impl Palette {
     /// Opens with the field focused; the workspace sends the first rows with `set_rows`.
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Type a command, an issue or a project…")
+            InputState::new(window, cx)
+                .placeholder("Search tasks, projects and people, or type a command…")
         });
         query.update(cx, |query, cx| query.focus(window, cx));
         let events = cx.subscribe_in(&query, window, Self::query_event);
@@ -138,6 +156,77 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// One result: its mark, its words and what it is.
+    fn option(
+        &self,
+        at: usize,
+        row: &Row,
+        p: &theme::Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let selected = at == self.active;
+        let item = row.item;
+        div()
+            .id(("result", at))
+            .role(Role::ListBoxOption)
+            .aria_label(row.words())
+            .aria_selected(selected)
+            // The row the input points at: GPUI honors it once the focused input is
+            // an ancestor of it (it is a sibling today), so it is set here anyway.
+            .when(selected, gpui_kit::StatefulInteractiveElement::aria_active_descendant)
+            .when(row.line.is_empty(), |option| option.h(px(32.)))
+            .when(!row.line.is_empty(), |option| option.py(px(6.)))
+            .mx_1()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(7.))
+            .relative()
+            .when(selected, |option| option.bg(p.active))
+            .when(!selected, |option| {
+                option.child(ui::hover_fill(
+                    (ElementId::from(("result", at)), "fill"),
+                    7.,
+                    p.hover.opacity(0.),
+                    p.hover,
+                ))
+            })
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Chosen(item))))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(lead(row, at, p, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(row.label.clone()))
+                    .when(!row.line.is_empty(), |words| {
+                        words.child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(files::line(&row.line, p.text)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(p.text_muted)
+                    .child(row.detail.clone()),
+            )
+    }
+}
+
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
@@ -145,58 +234,7 @@ impl Render for Palette {
             .rows
             .iter()
             .enumerate()
-            .map(|(at, row)| {
-                let selected = at == self.active;
-                let item = row.item;
-                div()
-                    .id(("result", at))
-                    .role(Role::ListBoxOption)
-                    .aria_label(row.words())
-                    .aria_selected(selected)
-                    // The row the input points at: GPUI honors it once the focused input is
-                    // an ancestor of it (it is a sibling today), so it is set here anyway.
-                    .when(selected, gpui_kit::StatefulInteractiveElement::aria_active_descendant)
-                    .when(row.line.is_empty(), |option| option.h(px(32.)))
-                    .when(!row.line.is_empty(), |option| option.py(px(6.)))
-                    .mx_1()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(7.))
-                    .relative()
-                    .when(selected, |option| option.bg(p.active))
-                    .when(!selected, |option| {
-                        option.child(ui::hover_fill(
-                            (ElementId::from(("result", at)), "fill"),
-                            7.,
-                            p.hover.opacity(0.),
-                            p.hover,
-                        ))
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Chosen(item))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(row.label.clone()))
-                            .when(!row.line.is_empty(), |words| {
-                                words.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(p.text_muted)
-                                        .child(files::line(&row.line, p.text)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(p.text_muted)
-                            .child(row.detail.clone()),
-                    )
-            })
+            .map(|(at, row)| self.option(at, row, &p, cx))
             .collect();
         ui::popover(&p)
             .id("palette")
@@ -243,6 +281,17 @@ impl Render for Palette {
     }
 }
 
+fn lead(row: &Row, at: usize, p: &theme::Palette, cx: &App) -> AnyElement {
+    match &row.lead {
+        Lead::Icon(icon) => ui::icon(*icon, 15., p.text_muted).into_any_element(),
+        Lead::Project(color) => {
+            ui::icon(Icon::Project, 15., theme::hex(color, p.accent)).into_any_element()
+        }
+        Lead::Status(look) => theme::status_icon(("status", at), *look, cx).into_any_element(),
+        Lead::Face(face) => ui::avatar(&row.label, *face, 20., p).into_any_element(),
+    }
+}
+
 /// The open palette and where focus goes back to when it closes.
 pub(super) struct Shown {
     view: Entity<Palette>,
@@ -267,6 +316,30 @@ const RESULTS: usize = 50;
 
 /// Files shown at most; the Documents page has them all.
 const FOUND: usize = 8;
+
+/// The people with `query` in their name whom this person may write to.
+fn people_rows(model: &client::Model, query: &str) -> Vec<Row> {
+    let Some(actor) = model.actor(None).filter(|_| !query.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let mut people: Vec<_> = model
+        .members()
+        .filter(|m| domain::can_open_direct(&actor, m.user, m.status))
+        .collect();
+    people.sort_by(|a, b| (&a.name, a.user).cmp(&(&b.name, b.user)));
+    let names: Vec<&str> = people.iter().map(|m| m.name.as_str()).collect();
+    let faces = avatar_slots(model);
+    matches(&names, query)
+        .into_iter()
+        .map(|at| Row {
+            item: Item::Person(people[at].user),
+            lead: Lead::Face(faces.get(&people[at].user).copied()),
+            label: people[at].name.clone().into(),
+            detail: "Message".into(),
+            line: Vec::new(),
+        })
+        .collect()
+}
 
 impl Workspace {
     pub(super) fn open_palette(
@@ -391,6 +464,7 @@ impl Workspace {
                     PinTarget::Issue(id) => Item::Issue(id),
                     PinTarget::View(id) => Item::View(id),
                 },
+                lead: Lead::Icon(Icon::Pin),
                 label,
                 detail: "Pinned".into(),
                 line: Vec::new(),
@@ -404,6 +478,7 @@ impl Workspace {
             if let (Some(issue), Some(state)) = (issue, state) {
                 rows.push(Row {
                     item: Item::Move(issue.id, state.id),
+                    lead: Lead::Status(StatusLook::of(state)),
                     label: format!(
                         "Move {}-{} to {}",
                         key(issue.project),
@@ -416,47 +491,33 @@ impl Workspace {
                 });
             }
         }
-        let listed: Vec<(usize, &Command)> = COMMANDS
-            .iter()
-            .enumerate()
-            .filter(|(_, command)| command.listed)
-            .filter(|(_, command)| self.may_create_project() || !command.creates_project())
-            .collect();
-        let names: Vec<&str> = listed.iter().map(|(_, command)| command.name).collect();
-        rows.extend(matches(&names, query).into_iter().map(|at| {
-            let (index, command) = listed[at];
-            Row {
-                item: Item::Command(index),
-                label: command.name.into(),
-                detail: command
-                    .keys
-                    .first()
-                    .map_or_else(String::new, |k| crate::keys::label(k))
-                    .into(),
-                line: Vec::new(),
-            }
-        }));
+        rows.extend(self.command_rows(query));
+        rows.extend(people_rows(&model, query));
         rows.extend(model.search(query, RESULTS).into_iter().filter_map(|hit| {
             Some(match hit {
                 Hit::Project(id) => Row {
                     item: Item::Project(id),
+                    lead: Lead::Project(model.project(id)?.color.clone()),
                     label: model.project(id)?.name.clone().into(),
                     detail: "Project".into(),
                     line: Vec::new(),
                 },
                 Hit::View(id) => Row {
                     item: Item::View(id),
+                    lead: Lead::Icon(Icon::Lines),
                     label: model.view(id)?.name.clone().into(),
                     detail: "Saved view".into(),
                     line: Vec::new(),
                 },
                 Hit::Issue(id) => {
                     let issue = model.issue(id)?;
+                    let state = model.states().find(|state| state.id == issue.state)?;
                     Row {
                         item: Item::Issue(id),
+                        lead: Lead::Status(StatusLook::of(state)),
                         label: format!("{}-{} {}", key(issue.project), issue.number, issue.title)
                             .into(),
-                        detail: "Issue".into(),
+                        detail: "Task".into(),
                         line: Vec::new(),
                     }
                 }
@@ -467,6 +528,7 @@ impl Workspace {
             let place = files::place(&model, &hit.file);
             Row {
                 item: Item::InFile(hit.file.id, hit.page),
+                lead: Lead::Icon(Icon::Doc),
                 label: hit.file.name.clone().into(),
                 detail: if hit.page > 1 {
                     format!("Page {} · {place}", hit.page).into()
@@ -477,6 +539,41 @@ impl Workspace {
             }
         }));
         rows
+    }
+
+    /// The commands whose name has `query` in it; without one the pages lead.
+    fn command_rows(&self, query: &str) -> Vec<Row> {
+        // G then U checks for updates; every other G opens a page.
+        let page = |command: &Command| {
+            let mut keys = command.keys.iter();
+            keys.any(|keys| keys.starts_with("g ") && *keys != "g u")
+        };
+        let mut listed: Vec<(usize, &Command)> = COMMANDS
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| command.listed)
+            .filter(|(_, command)| self.may_create_project() || !command.creates_project())
+            .collect();
+        listed.sort_by_key(|(_, command)| !page(command));
+        let names: Vec<&str> = listed.iter().map(|(_, command)| command.name).collect();
+        let found = matches(&names, query).into_iter().map(|at| listed[at]);
+        found
+            .map(|(index, command)| Row {
+                item: Item::Command(index),
+                lead: Lead::Icon(if page(command) {
+                    Icon::ArrowRight
+                } else {
+                    Icon::Keyboard
+                }),
+                label: command.name.into(),
+                detail: command
+                    .keys
+                    .first()
+                    .map_or_else(String::new, |k| crate::keys::label(k))
+                    .into(),
+                line: Vec::new(),
+            })
+            .collect()
     }
 
     fn run(&mut self, item: Item, found: &[FileHit], window: &mut Window, cx: &mut Context<Self>) {
@@ -497,6 +594,7 @@ impl Workspace {
                 self.focus.focus(window, cx);
             }
             Item::View(id) => self.open_saved_view(id, window, cx),
+            Item::Person(user) => self.message_person(user, window, cx),
             Item::InFile(id, page) => {
                 let hit = found.iter().find(|hit| hit.file.id == id);
                 if let Some(hit) = hit {

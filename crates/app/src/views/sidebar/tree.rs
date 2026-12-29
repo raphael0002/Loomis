@@ -26,6 +26,9 @@ use crate::{
     },
 };
 
+/// The pages every project has.
+const PAGES: usize = 9;
+
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -141,7 +144,11 @@ pub(super) fn render(
         cx.defer(move |cx| cx.notify(workspace));
     }
     // The pages of a project are reached from here only, so the open one is always in view.
-    if let Some(here) = this.selected.zip(current_page(this))
+    let here = this.selected.zip(current_page(this));
+    if here.is_none() {
+        this.sidebar.brought = None;
+    }
+    if let Some(here) = here
         && this.sidebar.brought != Some(here)
     {
         let came = this
@@ -397,7 +404,8 @@ fn item(
     let current = if selected { current_page(this) } else { None };
     let item = item.child(pages(this, (id, &name), current, stop, p, cx));
     if selected {
-        this.sidebar.own_rows.end = this.sidebar.tree.len();
+        // Its milestones follow; they may stay below the fold.
+        this.sidebar.own_rows.end = this.sidebar.tree.len().min(first + 1 + PAGES);
     }
     item.into_any_element()
 }
@@ -427,7 +435,7 @@ fn pages(
             (m.id, m.name.clone().into(), date)
         })
         .collect();
-    let list = [
+    let list: [_; PAGES] = [
         (Page::Board, "Board"),
         (Page::Timeline, "Timeline"),
         (Page::Backlog, "Backlog"),

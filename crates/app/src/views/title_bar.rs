@@ -22,8 +22,7 @@ use gpui_kit::{
 use gpui_kit::{SharedString, component::tooltip::Tooltip};
 
 use super::{
-    CreateWorkspace, GoBack, GoForward, LogOut, OpenChat, OpenHome, OpenInbox, OpenReports,
-    OpenTimeline, OpenTimesheet, ToggleTheme, Workspace,
+    CreateWorkspace, GoBack, GoForward, LogOut, OpenInbox, OpenPalette, ToggleTheme, Workspace,
     menu::{self, Side},
     status,
 };
@@ -43,7 +42,6 @@ use crate::{
 pub(super) enum Menu {
     Sync,
     Workspace,
-    Search,
     Account,
 }
 
@@ -59,7 +57,6 @@ pub(super) fn rows(this: &Workspace, menu: Menu) -> (usize, usize) {
                 first.unwrap_or_default(),
             )
         }
-        Menu::Search => (6, 0),
         Menu::Account => (status::ROWS, status::first(this)),
     }
 }
@@ -69,7 +66,6 @@ pub(super) const fn button_of(this: &Workspace, menu: Menu) -> &FocusHandle {
     match menu {
         Menu::Sync => &this.title_focus.sync,
         Menu::Workspace => &this.title_focus.switcher,
-        Menu::Search => &this.title_focus.search,
         Menu::Account => &this.sidebar.account,
     }
 }
@@ -182,9 +178,7 @@ pub(super) fn render(
         .child(chrome::drag_area())
         .children(chrome::lights_room(window))
         .child(left)
-        .when(!smallest, |bar| {
-            bar.child(search(this, (&tokens::title_bar(p.mode), &p), width, cx))
-        })
+        .when(!smallest, |bar| bar.child(search(this, &t, width)))
         .child(div().flex_1())
         .child(right)
         .when(!MAC, |bar| {
@@ -544,23 +538,14 @@ fn arrow(
 }
 
 /// The field in the middle, centred: `min(460px, 36%)` wide, 30 px tall. In a narrow bar it moves
-/// beside the sync state, and shrinks to its icon under 720 px. Its click opens the jump list; Ctrl+K opens the command palette, which reaches anything.
-fn search(
-    this: &Workspace,
-    (t, p): (&Tokens, &Palette),
-    bar: f32,
-    cx: &mut Context<Workspace>,
-) -> Div {
+/// beside the sync state, and shrinks to its icon under 720 px. Its click opens the command palette, as Ctrl+K does.
+fn search(this: &Workspace, t: &Tokens, bar: f32) -> Div {
     let (beside, icon_only) = (bar <= 900., bar <= 720.);
-    let (focus, open) = (
-        &this.title_focus.search,
-        this.title_menu.is_open(Menu::Search),
-    );
-    // The jump list is as wide as the field; under the lone icon, wide enough to read.
-    let (side, width) = match (beside, icon_only) {
-        (_, true) => (Side::Right, 300.),
-        (true, _) => (Side::Left, (bar - 500.).min(300.)),
-        _ => (Side::Left, (bar * 0.36).min(460.)),
+    let (focus, open) = (&this.title_focus.search, this.palette.is_some());
+    let width = match (beside, icon_only) {
+        (_, true) => 30.,
+        (true, _) => (bar - 500.).min(300.),
+        _ => (bar * 0.36).min(460.),
     };
     let (field, border, hover_border, mu, kbd, tx2) = (t.field, t.bd2, t.bd3, t.mu, t.kbd, t.tx2);
     div()
@@ -572,109 +557,49 @@ fn search(
         .justify_center()
         .when(beside, |row| row.right(px(236.)).justify_end())
         .child(
-            div()
-                .relative()
-                .map(|field| match (beside, icon_only) {
-                    (_, true) => field.w(px(30.)),
-                    _ => field.w(px(width)),
-                })
-                .child(
-                    focusable(div().id("search"), focus)
-                        .debug_selector(|| "search".to_owned())
-                        .role(Role::Button)
-                        .aria_label(hint("Search tasks, projects and people, Ctrl+K"))
-                        .occlude()
-                        .w_full()
-                        .h(px(30.))
-                        .when(!icon_only, |field| field.pl(px(10.)).pr(px(5.)))
-                        .when(icon_only, gpui_kit::Styled::justify_center)
-                        .rounded(px(9.))
-                        .bg(field)
-                        .border_color(border)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_color(mu)
-                        .text_size(px(12.5))
-                        .clickable()
-                        .hover(move |style| style.border_color(hover_border))
-                        .aria_expanded(open)
-                        .on_click(opens(Menu::Search, cx))
-                        .child(ui::icon(Icon::Search, 14., mu))
-                        .when(!icon_only, |field| {
-                            field
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child("Search tasks, projects and people"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(3.))
-                                        .child(key_chip(hint("Ctrl"), kbd, border, tx2))
-                                        .child(key_chip("K", kbd, border, tx2)),
-                                )
-                        }),
-                )
-                .when(open, |wrap| {
-                    wrap.child(menu::under(30., side, search_menu(this, width, p, cx)))
-                }),
+            div().relative().w(px(width)).child(
+                focusable(div().id("search"), focus)
+                    .debug_selector(|| "search".to_owned())
+                    .role(Role::Button)
+                    .aria_label(hint("Search tasks, projects and people, Ctrl+K"))
+                    .occlude()
+                    .w_full()
+                    .h(px(30.))
+                    .when(!icon_only, |field| field.pl(px(10.)).pr(px(5.)))
+                    .when(icon_only, gpui_kit::Styled::justify_center)
+                    .rounded(px(9.))
+                    .bg(field)
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_color(mu)
+                    .text_size(px(12.5))
+                    .clickable()
+                    .hover(move |style| style.border_color(hover_border))
+                    .aria_expanded(open)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))
+                    .child(ui::icon(Icon::Search, 14., mu))
+                    .when(!icon_only, |field| {
+                        field
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child("Search tasks, projects and people"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(3.))
+                                    .child(key_chip(hint("Ctrl"), kbd, border, tx2))
+                                    .child(key_chip("K", kbd, border, tx2)),
+                            )
+                    }),
+            ),
         )
-}
-
-/// The jump list under the search field: the places the design lists. Its project and count
-/// rows are not built yet (GAPS J1 to J3).
-fn search_menu(
-    this: &Workspace,
-    width: f32,
-    p: &Palette,
-    cx: &Context<Workspace>,
-) -> Stateful<Div> {
-    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
-        menu_row(this, at, what, key, p, action, cx)
-    };
-    surface("search-menu", "Jump to", width, p, cx)
-        .child(menu::title("Jump to", &tokens::page(p.mode)))
-        .child(row(
-            0,
-            ("jump-timeline", Icon::Timeline, "Timeline"),
-            "G then A",
-            Box::new(OpenTimeline),
-        ))
-        .child(row(
-            1,
-            ("jump-home", Icon::Home, "Home"),
-            "G then H",
-            Box::new(OpenHome),
-        ))
-        .child(row(
-            2,
-            ("jump-inbox", Icon::Inbox, "Inbox"),
-            "G then I",
-            Box::new(OpenInbox),
-        ))
-        .child(row(
-            3,
-            ("jump-chat", Icon::Chat, "Chat"),
-            "G then C",
-            Box::new(OpenChat),
-        ))
-        .child(row(
-            4,
-            ("jump-timesheet", Icon::Clock, "Timesheet"),
-            "G then T",
-            Box::new(OpenTimesheet),
-        ))
-        .child(row(
-            5,
-            ("jump-reports", Icon::Reports, "Reports"),
-            "G then R",
-            Box::new(OpenReports),
-        ))
 }
 
 /// A key cap: Geist Mono 10.5 px in a 19 px box.
