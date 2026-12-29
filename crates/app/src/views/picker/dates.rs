@@ -59,7 +59,12 @@ enum Takes {
         value: fn(Option<Day>) -> Value,
     },
     /// It goes with what is typed, or picked in the list.
-    With { day: Day, join: Join },
+    With {
+        day: Day,
+        join: Join,
+        /// The day alone is an answer too.
+        bare: bool,
+    },
     /// It is the first or the last of several days.
     Span(Span),
 }
@@ -96,8 +101,27 @@ impl Picker {
         let takes = Takes::With {
             day,
             join: Rc::new(join),
+            bare: false,
         };
         self.with_month(Some(day), allowed, takes, cx)
+    }
+
+    /// As [`Self::on_day`], where the day answers with nothing typed too.
+    pub(in crate::views) fn on_moment(
+        self,
+        day: Day,
+        allowed: Allowed,
+        join: impl Fn(&str, Day) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let takes = Takes::With {
+            day,
+            join: Rc::new(join),
+            bare: true,
+        };
+        let mut picker = self.with_month(Some(day), allowed, takes, cx);
+        picker.ask_again(cx);
+        picker
     }
 
     /// Shows a month to pick a first and a last day on. They are answered as typed text, as
@@ -179,7 +203,7 @@ impl Picker {
             Some(Takes::Answer { .. }) => {
                 parse_day(text, today()).map_or_else(|_| text.to_owned(), |day| day.to_string())
             }
-            Some(Takes::With { day, join }) if !text.is_empty() => join(text, *day),
+            Some(Takes::With { day, join, bare }) if *bare || !text.is_empty() => join(text, *day),
             Some(Takes::Span(span)) if text.is_empty() => span.text().unwrap_or_default(),
             _ => text.to_owned(),
         }
@@ -188,7 +212,7 @@ impl Picker {
     /// A row of the list goes with the month's day: the two as typed text.
     pub(super) fn picked_with_day(&self, label: &str) -> Option<String> {
         match &self.dates.as_ref()?.takes {
-            Takes::With { day, join } => Some(join(label, *day)),
+            Takes::With { day, join, .. } => Some(join(label, *day)),
             _ => None,
         }
     }

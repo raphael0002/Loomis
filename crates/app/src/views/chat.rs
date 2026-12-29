@@ -47,18 +47,25 @@ mod create;
 mod decisions;
 mod details;
 mod forward;
+mod groups;
 mod habits;
 mod hunt;
+mod later;
 mod list;
 mod marks;
 mod menus;
 mod message;
 mod pins;
+mod poll;
 mod read;
 mod sheet;
 mod side;
+mod slash;
+mod spoken;
 mod talk;
 mod text;
+
+use compose::side_of;
 
 pub(super) use compose::joins;
 pub(super) use compose::{Place, may_shout, told};
@@ -66,6 +73,7 @@ pub(super) use create::Pick;
 pub(super) use list::frame;
 pub(super) use menus::popups;
 pub(super) use message::{file_tile, shout_name, summary};
+pub(super) use slash::Slash;
 
 actions!(
     chat,
@@ -241,6 +249,8 @@ pub(super) struct Chat {
     back: Option<FocusHandle>,
     dialog: Option<create::Dialog>,
     forward: Option<forward::Dialog>,
+    poll: Option<poll::Dialog>,
+    voice: spoken::Voice,
     /// The emoji of the open menu.
     emoji: Option<menus::Emoji>,
     /// The details as last read, and what they were read from.
@@ -261,9 +271,10 @@ impl Chat {
     pub(super) fn unsaved(&self, cx: &gpui_kit::App) -> Option<&'static str> {
         let channel = self.dialog.as_ref().is_some_and(|dialog| dialog.typed(cx));
         let note = self.forward.as_ref().is_some_and(|dialog| dialog.typed(cx));
+        let poll = self.poll.as_ref().is_some_and(|dialog| dialog.typed(cx));
         if self.menu.kind().is_some() {
             None
-        } else if channel {
+        } else if channel || poll {
             Some("what you filled in")
         } else {
             note.then_some("your note")
@@ -480,6 +491,8 @@ impl Chat {
             back: None,
             dialog: None,
             forward: None,
+            poll: None,
+            voice: spoken::Voice::default(),
             emoji: None,
             typing: None,
         }
@@ -628,6 +641,7 @@ impl Workspace {
             chat.menu.close();
             chat.dialog = None;
             chat.forward = None;
+            chat.poll = None;
             chat.emoji = None;
             chat.hovered = None;
             chat.wanted = None;
@@ -1138,7 +1152,8 @@ impl Workspace {
         if !self.chat_shown() {
             return false;
         }
-        if self.leave_topic(window, cx)
+        if self.leave_talk(window, cx)
+            || self.leave_topic(window, cx)
             || self.cancel_edit(window, cx)
             || self.cancel_reply_here(window, cx)
             || self.dismiss_decision_search(window, cx)

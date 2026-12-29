@@ -1,6 +1,7 @@
 //! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
 //! Some also take what was typed, such as a new label's name or a date.
 use std::collections::HashMap;
+use uuid::Uuid;
 
 use crate::scale::px;
 use domain::{
@@ -81,6 +82,8 @@ pub(super) enum Value {
     Health(Option<Health>),
     Project(ProjectId),
     Channel(ChannelId),
+    /// One's own group of channels.
+    Shelf(Option<Uuid>),
     /// Ask someone new in.
     Invite,
 }

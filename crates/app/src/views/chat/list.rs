@@ -2,15 +2,17 @@
 //! (`Inbox.dc.html:85-141`).
 use std::{collections::HashMap, rc::Rc};
 
+use client::{Shelf, shelf_of};
 use domain::{ChannelId, ChannelKind, MessageId, Shows, UserId};
 use gpui_kit::{
     AnyElement, Div, FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Window,
     component::tooltip::Tooltip, div, prelude::*, transparent_black,
 };
-use protocol::MessageRow;
+use protocol::{MessageRow, ScheduledMessageRow};
 
 use super::{
-    Room, Tab, Who, Workspace, channel_title, decisions, head, hunt,
+    Room, Tab, Who, Workspace, channel_title, decisions, groups, head, hunt,
+    later::{at_text, part_title, scheduled_row},
     menus::{Act, Kind},
     place_name,
     talk::{client_pill, kind_icon, ringed},
@@ -43,17 +45,26 @@ pub(super) enum Section {
     /// Public channels this person is not in.
     More,
     Voice,
+    /// Where this person keeps channels themself.
+    Own(Shelf),
 }
 
 impl Section {
-    const ALL: [Self; 4] = [Self::Channels, Self::Voice, Self::Directs, Self::More];
-
-    const fn name(self) -> &'static str {
+    fn key(self) -> String {
         match self {
-            Self::Channels => "Channels",
-            Self::Directs => "Direct messages",
-            Self::More => "More channels",
-            Self::Voice => "Voice",
+            Self::Channels => "0".to_owned(),
+            Self::Directs => "1".to_owned(),
+            Self::More => "2".to_owned(),
+            Self::Voice => "3".to_owned(),
+            Self::Own(Shelf::Favourites) => "favourites".to_owned(),
+            Self::Own(Shelf::Group(id)) => id.to_string(),
+        }
+    }
+
+    const fn shelf(self) -> Option<Shelf> {
+        match self {
+            Self::Own(shelf) => Some(shelf),
+            _ => None,
         }
     }
 }
@@ -137,16 +148,41 @@ pub(super) struct Listed {
     directs: Vec<Entry>,
     more: Vec<Entry>,
     voice: Vec<Entry>,
+    /// The favourites, then this person's groups, each with its name.
+    own: Vec<(Shelf, String, Vec<Entry>)>,
     /// The channel last written in: the one to open first.
     newest: Option<ChannelId>,
 }
 
 impl Listed {
     pub(super) fn first(&self) -> Option<ChannelId> {
-        let mut all = Section::ALL
-            .into_iter()
-            .flat_map(|section| self.of(section));
+        let sections = self.sections();
+        let mut all = sections.flat_map(|section| self.of(section));
         self.newest.or_else(|| all.next().map(|entry| entry.id))
+    }
+
+    /// The parts of the list from the top.
+    fn sections(&self) -> impl Iterator<Item = Section> {
+        let own = self.own.iter().map(|(shelf, ..)| Section::Own(*shelf));
+        own.chain([
+            Section::Channels,
+            Section::Voice,
+            Section::Directs,
+            Section::More,
+        ])
+    }
+
+    fn name(&self, section: Section) -> String {
+        match section {
+            Section::Channels => "Channels".to_owned(),
+            Section::Directs => "Direct messages".to_owned(),
+            Section::More => "More channels".to_owned(),
+            Section::Voice => "Voice".to_owned(),
+            Section::Own(shelf) => {
+                let own = self.own.iter().find(|(of, ..)| *of == shelf);
+                own.map_or_else(String::new, |(_, name, _)| name.clone())
+            }
+        }
     }
 
     fn of(&self, section: Section) -> &[Entry] {
@@ -155,6 +191,10 @@ impl Listed {
             Section::Directs => &self.directs,
             Section::More => &self.more,
             Section::Voice => &self.voice,
+            Section::Own(shelf) => {
+                let own = self.own.iter().find(|(of, ..)| *of == shelf);
+                own.map_or(&[], |(.., entries)| entries)
+            }
         }
     }
 }
@@ -187,7 +227,22 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, ui::Face>) -> 
         }
     };
     let mut listed = Listed::default();
+    let layout = model.channel_layout();
+    let kept = |channels: &[ChannelId]| -> Vec<Entry> {
+        let rows = channels.iter().filter_map(|id| model.channel(*id));
+        rows.filter(|row| !row.archived).map(entry).collect()
+    };
+    let favourites = kept(&layout.favourites);
+    listed.own.extend(
+        (!favourites.is_empty()).then(|| (Shelf::Favourites, "Favourites".to_owned(), favourites)),
+    );
+    let groups = layout.groups.iter();
+    let groups = groups.map(|g| (Shelf::Group(g.id), g.name.clone(), kept(&g.channels)));
+    listed.own.extend(groups);
     for row in model.channels() {
+        if shelf_of(layout, row.id).is_some() {
+            continue;
+        }
         let member = model.room(row.id).is_some_and(|room| room.member);
         let to = if row.voice {
             &mut listed.voice
@@ -199,9 +254,14 @@ pub(super) fn read(model: &client::Model, slots: &HashMap<UserId, ui::Face>) -> 
         to.push(entry(row));
     }
     let directs = model.directs().into_iter();
-    listed.directs = directs.map(|(row, _)| entry(row)).collect();
+    listed.directs = directs
+        .filter(|(row, _)| shelf_of(layout, row.id).is_none())
+        .map(|(row, _)| entry(row))
+        .collect();
     let written = model.last_written();
-    let newest = listed.channels.iter().chain(&listed.voice);
+    let own = listed.own.iter().flat_map(|(.., entries)| entries);
+    let own = own.filter(|entry| entry.kind != ChannelKind::Direct);
+    let newest = listed.channels.iter().chain(&listed.voice).chain(own);
     let newest = newest.max_by_key(|entry| written.get(&entry.id).copied());
     listed.newest = newest.map(|entry| entry.id);
     listed
@@ -332,9 +392,14 @@ fn channels(
     };
     let mut shown = Vec::new();
     let mut parts = Vec::new();
-    for section in Section::ALL {
+    let dragging = cx.has_active_drag();
+    let favourites = Section::Own(Shelf::Favourites);
+    // A first favourite needs a place to be dropped on.
+    let first = (dragging && !listed.sections().any(|s| s == favourites)).then_some(favourites);
+    for section in first.into_iter().chain(listed.sections()) {
         let entries = listed.of(section);
         let stays = match section {
+            Section::Own(_) => true,
             Section::Channels | Section::Directs => may_start,
             Section::Voice => may_start && voice,
             Section::More => false,
@@ -363,15 +428,18 @@ fn channels(
             .into_iter()
             .map(|entry| {
                 let on = Some(entry.id) == open;
-                row(this, entry, on, stop == Some(entry.id), p, cx)
+                row(this, entry, (section, on), stop == Some(entry.id), p, cx)
             })
             .collect();
-        let head = section_head(section, unfolded, may_start, p, cx);
-        div()
-            .pb(px(10.))
-            .child(head)
-            .children(rows)
-            .into_any_element()
+        let name = match section {
+            Section::Own(Shelf::Favourites) => "Favourites".to_owned(),
+            _ => listed.name(section),
+        };
+        let empty = rows.is_empty() && section.shelf().is_some() && unfolded;
+        let hint = empty.then(|| groups::hint(&tokens::page(p.mode)));
+        let head = section_head(section, name, unfolded, may_start, p, cx);
+        let part = div().pb(px(10.)).child(head).children(rows).children(hint);
+        groups::takes(part, section.key(), (section.shelf(), None), p, cx).into_any_element()
     });
     decisions
         .map(IntoElement::into_any_element)
@@ -392,14 +460,15 @@ fn tab_stop(chat: &super::Chat, window: &Window) -> Option<ChannelId> {
 
 fn section_head(
     section: Section,
+    name: String,
     open: bool,
     may_start: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let name = section.name();
-    let selector = format!("chat-section-{}", section as usize);
+    let selector = SharedString::from(format!("chat-section-{}", section.key()));
+    let (key, fold) = (selector.to_string(), format!("chat-fold-{}", section.key()));
     div()
         .h(px(30.))
         .pl(px(10.))
@@ -408,10 +477,11 @@ fn section_head(
         .items_center()
         .child(
             div()
-                .id(name)
-                .debug_selector(move || selector)
+                .id(selector)
+                .debug_selector(move || key)
                 .role(Role::Button)
-                .aria_label(name)
+                .aria_label(name.clone())
+                .min_w_0()
                 .aria_expanded(open)
                 .tab_index(0)
                 .h(px(24.))
@@ -430,45 +500,59 @@ fn section_head(
                 .hover(move |button| button.text_color(page.tx2))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, _, cx| this.fold_section(section, cx)))
-                .child(name)
-                .child(motion::fold(
-                    ("chat-fold", section as usize),
-                    open,
-                    11.,
-                    page.mu,
-                )),
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .child(motion::fold(SharedString::from(fold), open, 11., page.mu)),
         )
         .child(div().flex_1())
-        .when(may_start && section != Section::More, |head| {
-            let (id, label) = match section {
-                Section::Directs => ("chat-new-direct", "New message"),
-                Section::Voice => ("chat-new-voice", "New voice channel"),
-                Section::Channels | Section::More => ("chat-new-channel", "New channel"),
+        .when_some(section.shelf(), |head, shelf| {
+            let Shelf::Group(id) = shelf else {
+                return head;
             };
-            head.child(
-                tool(
-                    id,
-                    label,
-                    (Icon::PlusThin, 14.),
-                    p,
-                    move |this, window, cx| {
-                        if section == Section::Directs {
-                            this.new_message(window, cx);
-                        } else {
-                            this.make_channel(section == Section::Voice, window, cx);
-                        }
-                    },
-                    cx,
-                )
-                .size(px(24.)),
-            )
+            let more = tool(
+                SharedString::from(format!("chat-group-{id}")),
+                format!("Change the group {name}"),
+                (Icon::More, 14.),
+                p,
+                move |this, window, cx| {
+                    this.open_chat_menu(Kind::Group(id), None, window, cx);
+                },
+                cx,
+            );
+            head.child(more.size(px(24.)))
         })
+        .when(
+            may_start && !matches!(section, Section::More | Section::Own(_)),
+            |head| {
+                let (id, label) = match section {
+                    Section::Directs => ("chat-new-direct", "New message"),
+                    Section::Voice => ("chat-new-voice", "New voice channel"),
+                    _ => ("chat-new-channel", "New channel"),
+                };
+                head.child(
+                    tool(
+                        id,
+                        label,
+                        (Icon::PlusThin, 14.),
+                        p,
+                        move |this, window, cx| {
+                            if section == Section::Directs {
+                                this.new_message(window, cx);
+                            } else {
+                                this.make_channel(section == Section::Voice, window, cx);
+                            }
+                        },
+                        cx,
+                    )
+                    .size(px(24.)),
+                )
+            },
+        )
 }
 
 fn row(
     this: &mut Workspace,
     entry: &Entry,
-    open: bool,
+    (section, open): (Section, bool),
     stop: bool,
     p: &Palette,
     cx: &mut Context<Workspace>,
@@ -518,6 +602,17 @@ fn row(
                     row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .map(|row| with_menu(row, id, cx))
+                .on_drag(
+                    groups::Dragged {
+                        id,
+                        name: entry.name.clone(),
+                    },
+                    |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                )
+                .map(|row| match section.shelf() {
+                    Some(shelf) => groups::over(row, (shelf, id), &page, cx),
+                    None => row,
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if voice {
                         this.go_to_voice(id, window, cx);
@@ -722,21 +817,34 @@ fn brief(this: &Workspace, model: &client::Model, message: &MessageRow) -> Optio
     })
 }
 
+/// Why a message is on the list, and so what its cross takes away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Found,
+    Saved,
+    Reminder,
+}
+
 /// A message in Saved or among what a search found; pressing it goes there.
 fn brief_row(
     brief: &Brief,
-    (query, saved): (&str, bool),
+    (query, kept): (&str, Kept),
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let id = brief.id;
-    let key = SharedString::from(format!("chat-brief-{id}"));
+    let part = if kept == Kept::Reminder {
+        "reminder"
+    } else {
+        "brief"
+    };
+    let key = SharedString::from(format!("chat-{part}-{id}"));
     let page = tokens::page(p.mode);
     div()
         .child(
             div()
                 .id(key.clone())
-                .debug_selector(|| "chat-brief".to_owned())
+                .debug_selector(move || format!("chat-{part}"))
                 .group(key.clone())
                 .role(Role::ListItem)
                 .aria_label(format!("{}, {}: {}", brief.title, brief.when, brief.text))
@@ -794,7 +902,16 @@ fn brief_row(
                                 .child(hunt::line(&brief.text, query, page.tx)),
                         ),
                 )
-                .when(saved, |row| {
+                .when(kept == Kept::Reminder, |row| {
+                    let key = SharedString::from(format!("chat-unremind-{id}"));
+                    let press =
+                        move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                            this.remind(id, None, cx);
+                        };
+                    let cross = (Icon::Remove, 13.);
+                    row.child(tool(key, "Remove the reminder", cross, p, press, cx).size(px(24.)))
+                })
+                .when(kept == Kept::Saved, |row| {
                     row.child(
                         tool(
                             SharedString::from(format!("chat-unsave-{id}")),
@@ -819,8 +936,20 @@ fn saved(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
-    let (briefs, waiting) = {
+    let (later, reminders, briefs, waiting) = {
         let model = this.engine.model();
+        let words = |row: &&ScheduledMessageRow| row.text.to_lowercase().contains(query);
+        let later = model.scheduled_messages().into_iter().filter(words);
+        let later: Vec<_> = later.cloned().collect();
+        let reminders = model.reminders().into_iter().filter_map(|reminder| {
+            let brief = brief(this, &model, model.message(reminder.message)?)?;
+            Some(Brief {
+                when: at_text(reminder.at_ms),
+                ..brief
+            })
+        });
+        let reminders = reminders.filter(|brief| holds(brief, query));
+        let reminders: Vec<_> = reminders.collect();
         let all = model.saved_messages();
         let waiting = all
             .iter()
@@ -830,13 +959,13 @@ fn saved(
             .filter_map(|saved| brief(this, &model, model.message(saved.message)?))
             .filter(|brief| holds(brief, query))
             .collect();
-        (briefs, waiting)
+        (later, reminders, briefs, waiting)
     };
     if let Some(chat) = &mut this.chat {
         chat.shown.clear();
     }
-    if briefs.is_empty() {
-        let page = tokens::page(p.mode);
+    let page = tokens::page(p.mode);
+    if later.is_empty() && reminders.is_empty() && briefs.is_empty() {
         let (title, line) = if !query.is_empty() {
             ("Nothing found", "No saved message says that.")
         } else if waiting {
@@ -846,10 +975,27 @@ fn saved(
         };
         return vec![kit::nothing(title, line, &page).into_any_element()];
     }
-    briefs
-        .iter()
-        .map(|brief| brief_row(brief, (query, true), p, cx))
-        .collect()
+    let alone = later.is_empty() && reminders.is_empty();
+    let mut parts = Vec::new();
+    if !later.is_empty() {
+        parts.push(part_title("To be sent", &page).into_any_element());
+    }
+    for row in &later {
+        parts.push(scheduled_row(this, row, p, cx));
+    }
+    if !reminders.is_empty() {
+        parts.push(part_title("Reminders", &page).into_any_element());
+    }
+    for brief in &reminders {
+        parts.push(brief_row(brief, (query, Kept::Reminder), p, cx));
+    }
+    if !alone && !briefs.is_empty() {
+        parts.push(part_title("Saved", &page).into_any_element());
+    }
+    for brief in &briefs {
+        parts.push(brief_row(brief, (query, Kept::Saved), p, cx));
+    }
+    parts
 }
 
 fn holds(brief: &Brief, query: &str) -> bool {
@@ -884,7 +1030,7 @@ fn messages_with(this: &Workspace, listed: &Listed, query: &str) -> Vec<Brief> {
         let there = found.filter(|row| !row.deleted);
         return there.filter_map(|row| brief(this, &model, row)).collect();
     }
-    let all = Section::ALL.into_iter().flat_map(|s| listed.of(s));
+    let all = listed.sections().flat_map(|section| listed.of(section));
     let mut hits: Vec<_> = all
         .flat_map(|entry| model.messages(entry.id))
         .filter(|message| {
@@ -926,8 +1072,8 @@ fn found(
     };
     let (more, line) = (chat.hunt.more, chat.hunt.note());
     // A filter is about messages: channels are not looked for then.
-    let places: Vec<&Entry> = Section::ALL
-        .into_iter()
+    let places: Vec<&Entry> = listed
+        .sections()
         .filter(|_| !sought.narrow.any())
         .flat_map(|section| listed.of(section))
         .filter(|entry| entry.name.to_lowercase().contains(query))
@@ -971,7 +1117,7 @@ fn found(
             parts.push(row(
                 this,
                 entry,
-                open == Some(entry.id),
+                (Section::More, open == Some(entry.id)),
                 stop == Some(entry.id),
                 p,
                 cx,
@@ -983,7 +1129,7 @@ fn found(
         parts.extend(
             briefs
                 .iter()
-                .map(|brief| brief_row(brief, (query, false), p, cx)),
+                .map(|brief| brief_row(brief, (query, Kept::Found), p, cx)),
         );
     }
     if more && sought.look != hunt::Look::Out {

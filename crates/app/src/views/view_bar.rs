@@ -207,6 +207,7 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
             | Value::Invite => {}
         });
     }
@@ -246,6 +247,7 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
             | Value::Invite => {}
         });
     }

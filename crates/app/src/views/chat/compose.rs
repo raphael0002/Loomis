@@ -26,7 +26,7 @@ use super::{
     marks::{self, WRITES},
     menus::Kind,
     message::{self, Original},
-    tool,
+    spoken, tool,
 };
 use crate::views::unsaved;
 use crate::{
@@ -111,7 +111,7 @@ fn named(text: &str) -> Vec<String> {
         drawn.borrow_mut().push(handle.to_owned());
         None
     };
-    super::text::read(text, person, |_| None);
+    super::text::read(text, person, |_| None, |_| None);
     let drawn = drawn.into_inner();
     let handles = mention_handles(text).into_iter();
     handles.filter(|handle| drawn.contains(handle)).collect()
@@ -356,7 +356,7 @@ impl Workspace {
 
     /// The write that sends what stands in `place`; `None` when it cannot go, with the reason
     /// said.
-    fn written(&mut self, place: Place, cx: &mut Context<Self>) -> Option<Op> {
+    pub(super) fn written(&mut self, place: Place, cx: &mut Context<Self>) -> Option<Op> {
         let composer = self.chat.as_ref()?.composers.get(&place)?;
         let raw = composer.input.read(cx).value().to_string();
         let mut files = Vec::new();
@@ -441,7 +441,13 @@ impl Workspace {
     }
 
     /// Sends `op` and empties the composer it was written in.
-    fn post(&mut self, place: Place, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn post(
+        &mut self,
+        place: Place,
+        op: Op,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.mutate(op, cx) {
             return;
         }
@@ -946,6 +952,17 @@ impl Workspace {
             return Some(bar(self.cannot_write(place.0), p));
         }
         self.composer(place, window, cx);
+        if let Some(strip) = spoken::strip(self, place, p, cx) {
+            let page = tokens::page(p.mode);
+            let card = div()
+                .rounded(px(14.))
+                .border_1()
+                .border_color(page.b2)
+                .bg(page.card)
+                .child(strip);
+            let bar = div().flex_none().px(px(16.)).pb(px(16.)).child(card);
+            return Some(bar.into_any_element());
+        }
         let said = self.mention_said(window, cx);
         let composer = self.chat.as_ref()?.composers.get(&place)?;
         let card = {
@@ -981,6 +998,7 @@ impl Workspace {
         let quiet = quiet_reader(&self.engine.model(), place.0);
         let drawn = {
             let page = tokens::page(p.mode);
+            let waits = super::later::waiting_line(self, place, p, cx);
             let answers = answers
                 .map(|(reply, first, mine)| reply_bar(place, (reply, &first, mine), &holds, p, cx));
             let format = marks::bar(&input, p, window, cx);
@@ -996,6 +1014,7 @@ impl Workspace {
                 .px(px(16.))
                 .pb(px(16.))
                 .children(quiet)
+                .children(waits)
                 .child(
                     div()
                         .debug_selector(move || key.to_string())
@@ -1029,7 +1048,7 @@ impl Workspace {
     }
 }
 
-const fn side_of((_, thread): Place) -> Side {
+pub(super) const fn side_of((_, thread): Place) -> Side {
     if thread.is_some() {
         Side::Thread
     } else {
@@ -1293,6 +1312,19 @@ fn tools(place: Place, side: Side, state: &State, p: &Palette, cx: &mut Context<
                     )
                 }),
         )
+        // With nothing written there is nothing to send later, but something to say.
+        .when(state.blank, |row| row.child(spoken::begin(place, p, cx)))
+        .when(!state.blank, |row| row.child(
+            tool(
+                id("later"),
+                "Send later",
+                (Icon::Clock, 16.),
+                p,
+                move |this, window, cx| this.ask_to_send_later(place, window, cx),
+                cx,
+            )
+            .mr(px(4.)),
+        ))
         .child(send_button(place, side, state, p, cx))
 }
 

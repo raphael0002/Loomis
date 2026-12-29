@@ -27,7 +27,10 @@ impl Workspace {
         {
             let model = self.engine.model();
             ids.extend(model.members().filter_map(|member| member.picture));
-            ids.extend(model.workspace().and_then(|row| row.picture));
+            let workspace = model.workspace();
+            ids.extend(workspace.and_then(|row| row.picture));
+            let emoji = workspace.into_iter().flat_map(|row| &row.emoji);
+            ids.extend(emoji.map(|emoji| emoji.picture));
         }
         for id in ids {
             if !pictures::wanted(id) {
@@ -111,7 +114,7 @@ impl Workspace {
     }
 
     /// It is saved: `dialog` goes, unless another one is open by now.
-    fn pictured<V: 'static>(
+    pub(super) fn pictured<V: 'static>(
         &mut self,
         dialog: &Entity<V>,
         done: &'static str,
@@ -145,9 +148,9 @@ impl Workspace {
 }
 
 /// Why a picture was not saved.
-fn why(error: &AuthError) -> SharedString {
+pub(super) fn why(error: &AuthError) -> SharedString {
     match error {
-        AuthError::Server(403) => "Only owners and admins change the workspace's picture.".into(),
+        AuthError::Server(403) => "You may not change this any more.".into(),
         AuthError::Server(401) => "Your session is being renewed. Try again.".into(),
         AuthError::Server(404) => {
             "This server does not keep pictures yet. It has to be updated first.".into()

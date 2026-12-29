@@ -948,6 +948,10 @@ impl Workspace {
                 self.open_new_issue(text, None, window, cx);
                 return;
             }
+            Aim::Chat(pick) => {
+                self.close_picker(window, cx);
+                return self.chat_typed(pick, text, window, cx);
+            }
             _ => return,
         }
         self.close_picker(window, cx);
@@ -1165,6 +1169,7 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
             | Value::Invite => return None,
         };
         Some(op)

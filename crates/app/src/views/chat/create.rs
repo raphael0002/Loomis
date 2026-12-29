@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::{
     Place, Workspace, avatar_slots, conversation,
     details::settings::{self, Page},
+    later::When,
     who,
 };
 use crate::{
@@ -65,6 +66,13 @@ pub(in crate::views) enum Pick {
     Place,
     /// Before which day.
     Before,
+    /// Which of one's own groups a channel goes to.
+    Shelf(ChannelId),
+    NewGroup,
+    /// What a group is called.
+    GroupName(Uuid),
+    /// A day and a time.
+    When(When),
 }
 
 /// Somebody new in a channel is rung once the server has them there, which may take this long.
@@ -357,6 +365,24 @@ impl Workspace {
             (Pick::Writer | Pick::Place | Pick::Before, value) => {
                 self.hunt_picked(value, window, cx)
             }
+            (Pick::Shelf(channel), Value::Shelf(group)) => self.group_picked(channel, group, cx),
+            _ => {}
+        }
+    }
+
+    /// What was typed in one of them.
+    pub(in crate::views) fn chat_typed(
+        &mut self,
+        pick: Pick,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pick {
+            Pick::Shelf(channel) => self.make_group(text, Some(channel), cx),
+            Pick::NewGroup => self.make_group(text, None, cx),
+            Pick::GroupName(id) => self.name_group(id, text, cx),
+            Pick::When(when) => self.when_typed(when, text, window, cx),
             _ => {}
         }
     }

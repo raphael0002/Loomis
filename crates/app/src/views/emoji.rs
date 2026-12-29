@@ -4,6 +4,7 @@
 use std::{ops::Range, sync::OnceLock};
 
 use client::emoji::{self, Emoji, Tone};
+use domain::PictureId;
 use gpui_kit::{
     App, BoxShadow, Div, ElementId, Entity, EventEmitter, FocusHandle, MouseButton, Role,
     ScrollStrategy, SharedString, Stateful, Subscription, Toggled, UniformListScrollHandle, Window,
@@ -15,6 +16,7 @@ use gpui_kit::{
     prelude::*,
     transparent_black, uniform_list,
 };
+use protocol::WorkspaceEmoji;
 
 use super::people::kit;
 use crate::{
@@ -22,7 +24,7 @@ use crate::{
     scale::px,
     theme,
     ui::{
-        self,
+        self, pictures,
         tokens::{self, PageColors},
     },
 };
@@ -35,6 +37,7 @@ const CELL: f32 = 34.;
 const ROWS: f32 = 9.;
 const RESULTS: usize = 180;
 const OFTEN: &str = "Often used";
+const OWN: &str = "This workspace";
 
 const TONES: [&str; 6] = [
     "No skin tone",
@@ -57,19 +60,43 @@ pub(super) struct Closed;
 /// Another skin tone, to be kept for next time.
 pub(super) struct ToneSet(pub(super) Tone);
 
+/// `glyph` as it is drawn, `size` px high: one of the workspace's own is a picture.
+pub(super) fn face(glyph: SharedString, picture: Option<PictureId>, size: f32) -> Div {
+    let face = div().flex_none();
+    match picture {
+        Some(id) => (face.relative().size(px(size * 1.2))).children(pictures::picture(
+            Some(id),
+            size * 1.2,
+            0.,
+        )),
+        None => face.text_size(px(size)).child(glyph),
+    }
+}
+
 #[derive(Clone)]
 struct Shown {
     glyph: SharedString,
-    name: &'static str,
-    code: &'static str,
+    name: SharedString,
+    code: SharedString,
+    picture: Option<PictureId>,
 }
 
 impl Shown {
     fn new(of: &Emoji, tone: Tone) -> Self {
         Self {
             glyph: emoji::toned(of.glyph, tone).to_owned().into(),
-            name: of.name,
-            code: of.code,
+            name: of.name.into(),
+            code: of.code.into(),
+            picture: None,
+        }
+    }
+
+    fn own(of: &WorkspaceEmoji) -> Self {
+        Self {
+            glyph: format!(":{}:", of.name).into(),
+            name: of.name.replace('_', " ").into(),
+            code: of.name.clone().into(),
+            picture: Some(of.picture),
         }
     }
 }
@@ -144,6 +171,8 @@ pub(super) fn undrawn(window: &Window) -> &'static [&'static str] {
 }
 
 pub(super) struct EmojiPicker {
+    /// The workspace's own, where they can be used.
+    own: Vec<WorkspaceEmoji>,
     /// Without a tone, as the tone can change here.
     often: Vec<Emoji>,
     tone: Tone,
@@ -190,6 +219,7 @@ impl EmojiPicker {
             .iter()
             .filter_map(|glyph| emoji::search(glyph, 1).pop());
         let mut picker = Self {
+            own: Vec::new(),
             often: often.collect(),
             tone,
             query,
@@ -206,11 +236,21 @@ impl EmojiPicker {
         picker
     }
 
+    /// Offers the workspace's `own` too.
+    pub(super) fn with_own(mut self, own: Vec<WorkspaceEmoji>) -> Self {
+        self.own = own;
+        self.fill("");
+        self
+    }
+
     /// Shows what `query` finds, or everything without one.
     fn fill(&mut self, query: &str) {
         let (undrawn, tone) = (self.undrawn, self.tone);
         let drawn = |emoji: &&Emoji| !undrawn.contains(&emoji.glyph);
-        let mut shown = Vec::new();
+        let sought = query.trim().to_lowercase().replace(' ', "_");
+        let own = self.own.iter().filter(|own| own.name.contains(&sought));
+        let mut shown: Vec<_> = own.map(Shown::own).collect();
+        let own = (OWN, shown.len());
         let mut add = |name: &'static str, emoji: &[Emoji]| {
             let before = shown.len();
             shown.extend(emoji.iter().filter(drawn).map(|of| Shown::new(of, tone)));
@@ -219,12 +259,12 @@ impl EmojiPicker {
         let sections = if query.trim().is_empty() {
             let groups = emoji::groups().iter();
             let often = add(OFTEN, &self.often);
-            [often]
+            [own, often]
                 .into_iter()
                 .chain(groups.map(|group| add(group.name, &group.emoji)))
                 .collect()
         } else {
-            vec![add("Found", &emoji::search(query, RESULTS))]
+            vec![own, add("Found", &emoji::search(query, RESULTS))]
         };
         self.rows = rows(&sections);
         self.shown = shown;
@@ -339,7 +379,7 @@ impl EmojiPicker {
             .id(("emoji", at))
             .debug_selector(move || format!("emoji-{at}"))
             .role(Role::ListBoxOption)
-            .aria_label(emoji.name)
+            .aria_label(emoji.name.clone())
             .aria_selected(active)
             .aria_position_in_set(at + 1)
             .aria_size_of_set(self.shown.len())
@@ -366,24 +406,27 @@ impl EmojiPicker {
             .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                 this.pick(at, event.modifiers().shift, cx);
             }))
-            .child(emoji.glyph.clone())
+            .child(face(emoji.glyph.clone(), emoji.picture, 21.))
     }
 
     fn side(&self, page: &PageColors, cx: &Context<Self>) -> Div {
         let now = self.group_on_top();
-        let often = (!self.often.is_empty()).then_some((OFTEN, None));
+        let own = self.own.first().map(|own| (OWN, None, Some(own.picture)));
+        let often = (!self.often.is_empty()).then_some((OFTEN, None, None));
         let groups = emoji::groups().iter();
-        let groups = groups.map(|group| (group.name, group.emoji.first().map(|e| e.glyph)));
-        let buttons = often.into_iter().chain(groups).map(|(name, glyph)| {
+        let groups = groups.map(|group| (group.name, group.emoji.first().map(|e| e.glyph), None));
+        let buttons = own.into_iter().chain(often).chain(groups);
+        let buttons = buttons.map(|(name, glyph, picture)| {
             let on = now == Some(name);
             round(ElementId::from(SharedString::from(name)), name, page)
                 .role(Role::Button)
                 .aria_selected(on)
                 .when(on, |button| button.bg(page.sel))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_group(name, window, cx)))
-                .map(|button| match glyph {
-                    Some(glyph) => button.child(glyph),
-                    None => button.child(ui::icon(Icon::Clock, 15., page.tx3)),
+                .map(|button| match (glyph, picture) {
+                    (Some(glyph), _) => button.child(glyph),
+                    (None, Some(_)) => button.child(face(SharedString::default(), picture, 15.)),
+                    (None, None) => button.child(ui::icon(Icon::Clock, 15., page.tx3)),
                 })
         });
         div()
@@ -416,11 +459,16 @@ impl EmojiPicker {
                 .flex()
                 .items_center()
                 .gap(px(9.))
-                .child(div().text_size(px(24.)).child(emoji.glyph.clone()))
+                .child(face(emoji.glyph.clone(), emoji.picture, 24.))
                 .child(
                     div()
                         .min_w_0()
-                        .child(div().truncate().text_size(px(12.5)).child(emoji.name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .child(emoji.name.clone()),
+                        )
                         .child(
                             div()
                                 .truncate()

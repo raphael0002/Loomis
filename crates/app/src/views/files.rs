@@ -12,7 +12,9 @@ use gpui_kit::{
     MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PlatformInput, Point, SharedString,
     Task, Window, prelude::*, size,
 };
-use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, FileEntry, MessageFile, Op};
+use protocol::{
+    AttachTo, AttachmentRow, FileCopy, FileDetails, FileEntry, MessageFile, Op, VoiceNote,
+};
 use uuid::Uuid;
 
 use super::{
@@ -68,6 +70,8 @@ pub(super) struct Item {
     pub(super) home: Home,
     pub(super) by: Option<UserId>,
     pub(super) at_ms: Option<i64>,
+    /// What is shown of a spoken message.
+    pub(super) voice: Option<VoiceNote>,
 }
 
 impl Item {
@@ -81,6 +85,7 @@ impl Item {
             home: row.issue.map_or(Home::Project(row.project), Home::Task),
             by: Some(row.uploader),
             at_ms: Some(row.created_ms),
+            voice: None,
         }
     }
 
@@ -94,6 +99,7 @@ impl Item {
             home: Home::Chat(on),
             by: Some(by),
             at_ms,
+            voice: file.voice.clone(),
         }
     }
 
@@ -114,6 +120,7 @@ impl Item {
             home,
             by: Some(file.uploader),
             at_ms: Some(file.created_ms),
+            voice: None,
         })
     }
 

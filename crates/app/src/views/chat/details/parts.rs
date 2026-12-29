@@ -518,22 +518,13 @@ fn tasks(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let fold = (Panel::Chat, "Tasks");
-    let may = {
-        let model = this.engine.model();
-        let open = this.selected;
-        (menus::task_projects(&model).iter()).any(|(project, _)| Some(*project) == open)
-    };
+    let may = { this.can_make_task() };
     let new = may.then(|| {
         let focus = this.sidebar.keyed(&"chat-new-task".into(), cx);
         icon_button("chat-new-task", "New task", Icon::PlusSmall, &focus, p)
             .size(px(28.))
             .on_click(cx.listener(|this, _, window, cx| {
-                if this.can_write(cx) && !this.open_new_issue("", None, window, cx) {
-                    this.show_toast(
-                        "This project is still being set up. Try again in a moment.",
-                        cx,
-                    );
-                }
+                this.new_task_here(window, cx);
             }))
             .into_any_element()
     });

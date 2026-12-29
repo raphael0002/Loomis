@@ -30,7 +30,7 @@ use theater::Theater;
 use super::{ToggleCall, ToggleMicrophone, ToggleSound, Workspace};
 use crate::{
     keys::talk::TalkKey,
-    sound::{Ringing, Sound as Noise, Sounds, Way},
+    sound::{Recorder, Ringing, Sound as Noise, Sounds, Speaking, Way},
     ui::level::Level,
 };
 
@@ -207,6 +207,8 @@ struct Sound {
     devices: Box<dyn Fn() -> oneshot::Receiver<Option<Devices>>>,
     play: Box<dyn FnMut(Noise, Way)>,
     ring: Box<dyn FnMut(Noise, Way) -> Option<Ringing>>,
+    speak: Box<dyn FnMut(Vec<i16>, usize, Way) -> Speaking>,
+    record: Box<dyn Fn(Option<String>) -> Recorder>,
     hold: Hold,
     offers: Box<dyn Fn() -> mpsc::UnboundedReceiver<Offer>>,
     cameras: Arc<dyn Fn() -> Vec<Device> + Send + Sync>,
@@ -300,7 +302,7 @@ pub(super) struct Calls {
 impl Calls {
     pub(super) fn new() -> Self {
         let sounds = Rc::new(RefCell::new(Sounds::default()));
-        let rings = Rc::clone(&sounds);
+        let (rings, speaks) = (Rc::clone(&sounds), Rc::clone(&sounds));
         Self {
             current: None,
             ended: None,
@@ -339,6 +341,18 @@ impl Calls {
                         .then(|| rings.borrow_mut().ring(sound, way))
                         .flatten()
                 }),
+                speak: Box::new(move |samples, from, way| {
+                    if cfg!(test) {
+                        return Speaking::still(from);
+                    }
+                    speaks.borrow_mut().speak(samples, from, way)
+                }),
+                record: Box::new(|wanted| {
+                    if cfg!(test) {
+                        return Recorder::played(vec![9000; 32_000]);
+                    }
+                    Recorder::start(wanted)
+                }),
                 hold: Box::new(TalkKey::take),
                 offers: Box::new(voice::offers),
                 cameras: Arc::new(voice::cameras),
@@ -369,6 +383,10 @@ impl Calls {
 }
 
 impl Workspace {
+    pub(super) fn in_call(&self) -> bool {
+        self.calls.current.is_some()
+    }
+
     /// Whether this person is in the call of `channel`, or on the way there.
     pub(super) fn is_calling(&self, channel: ChannelId) -> bool {
         (self.calls.current.as_ref()).is_some_and(|call| call.channel == channel)
@@ -446,7 +464,7 @@ impl Workspace {
         }
     }
 
-    fn toggle_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.calls.current.is_some() {
             return self.leave_call(cx);
         }

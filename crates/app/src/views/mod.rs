@@ -24,6 +24,7 @@ mod mention;
 mod menu;
 mod milestones;
 mod mine;
+mod new_emoji;
 mod new_issue;
 mod new_project;
 mod palette;
@@ -275,6 +276,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         keys::bind("ctrl-enter", crop::SaveCrop, Some("Crop")),
         keys::bind("ctrl-enter", shapes::SaveShape, Some("Shapes")),
+        keys::bind("ctrl-enter", new_emoji::SaveEmoji, Some("NewEmoji")),
+        KeyBinding::new("tab", FocusNext, Some("NewEmoji > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewEmoji > Input")),
         KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
@@ -1870,6 +1874,14 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
+        | Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. }
         | Op::Unknown => None,
     }
 }
@@ -2018,6 +2030,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
+        | Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. }
         | Op::Unknown => true,
     }
 }

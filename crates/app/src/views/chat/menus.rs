@@ -18,6 +18,8 @@ use super::{
     Side, Spot, Workspace,
     compose::joins,
     create::Pick,
+    groups::Way,
+    later::When,
     message,
     pins::{self, PINS_WIDTH, REACTED_WIDTH},
     text::MESSAGE_LINK,
@@ -61,6 +63,8 @@ pub(super) enum Kind {
     Notify,
     /// A channel of the list, or a direct conversation.
     Row(ChannelId),
+    /// One of this person's own groups of channels.
+    Group(Uuid),
     Message,
     /// The answers to a message.
     Emoji,
@@ -90,6 +94,9 @@ pub(super) enum Act {
     Pin,
     /// The channel counts as unread from it on.
     Unread,
+    /// Tells this person of it again.
+    Remind,
+    Unremind,
     CopyLink,
     CopyText,
     OpenLink,
@@ -156,8 +163,9 @@ impl Workspace {
     ) {
         let acts = target.map_or_else(Vec::new, |(side, id)| self.acts(side, id));
         let (count, focused) = match kind {
-            Kind::New => (2 + usize::from(self.may_call_people()), 0),
-            Kind::Attach(_) => (2, 0),
+            Kind::New => (3 + usize::from(self.may_call_people()), 0),
+            Kind::Attach(_) => (3, 0),
+            Kind::Group(_) => (2, 0),
             Kind::Notify => {
                 let chat = self.chat.as_ref().and_then(|chat| chat.open);
                 let now = chat.map(|open| self.engine.model().channel_notify(open));
@@ -224,7 +232,11 @@ impl Workspace {
 
     fn open_emoji(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let (often, tone) = (self.engine.often_used(), self.engine.tone());
-        let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx));
+        let model = self.engine.model();
+        let own = model.workspace().map(|row| row.emoji.clone());
+        drop(model);
+        let own = own.unwrap_or_default();
+        let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx).with_own(own));
         let events = [
             cx.subscribe_in(
                 &picker,
@@ -297,7 +309,7 @@ impl Workspace {
         if !open && let Some(dialog) = chat.dialog.take() {
             (open, back) = (true, dialog.back);
         }
-        open = open || chat.forward.take().is_some();
+        open = open || chat.forward.take().is_some() || chat.poll.take().is_some();
         if open {
             chat.emoji = None;
             chat.target = None;
@@ -344,6 +356,8 @@ impl Workspace {
                 acts.push(Act::Task);
             }
             acts.push(Act::Save);
+            acts.push(Act::Remind);
+            acts.extend(model.reminder(id).map(|_| Act::Unremind));
             acts.push(Act::Share);
             if marks {
                 acts.extend([Act::Decide, Act::Pin]);
@@ -359,7 +373,8 @@ impl Workspace {
             }
             if !message.text.is_empty() {
                 acts.push(Act::CopyText);
-                if domain::can_edit_message(&actor, room, message.author) {
+                let edits = domain::can_edit_message(&actor, room, message.author);
+                if edits && message.poll.is_none() {
                     acts.push(Act::Edit);
                 }
             }
@@ -437,6 +452,8 @@ impl Workspace {
                 };
                 self.mark_message(Op::SaveMessage { id, on: !saved }, said, cx);
             }
+            Act::Remind => self.ask_when(When::Remind(id), window, cx),
+            Act::Unremind => self.remind(id, None, cx),
             Act::Share => self.open_forward(id, window, cx),
             Act::Decide => {
                 let said = if decided {
@@ -716,6 +733,7 @@ fn layer(
         Kind::New => (200., new_menu(&rows, &page, cx)),
         Kind::Notify => (260., notify_menu(this, &rows, &page, cx)?),
         Kind::Row(channel) => (240., row_menu(this, channel, &rows, &page, cx)),
+        Kind::Group(id) => (220., group_menu(id, &rows, &page, cx)),
         Kind::Message => (MESSAGE_WIDTH, message_menu(this, target?, &rows, &page, cx)),
         Kind::Emoji | Kind::Write(_) => return None,
         Kind::Reacted => (REACTED_WIDTH, pins::reactions(this, target?, &rows, &p, cx)),
@@ -785,7 +803,19 @@ fn new_menu(rows: &[FocusHandle], page: &PageColors, cx: &mut Context<Workspace>
                 this.pick_in_menu(Workspace::new_channel, window, cx);
             })),
         )
-        .children(rows.get(2).map(|focus| {
+        .child(
+            menu::item(
+                "chat-menu-group",
+                rows.get(2),
+                entry("New group of channels", Icon::Fold, ""),
+                false,
+                page,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.pick_in_menu(Workspace::ask_new_group, window, cx);
+            })),
+        )
+        .children(rows.get(3).map(|focus| {
             let text = entry("Call people\u{2026}", Icon::Phone, "");
             menu::item("chat-menu-call", Some(focus), text, false, page).on_click(cx.listener(
                 |this, _, window, cx| {
@@ -863,6 +893,9 @@ enum RowAct {
     Mute(&'static str, Option<i64>),
     Settings,
     CopyLink,
+    Favourite(bool),
+    Group,
+    Move(Way),
     Leave,
 }
 
@@ -878,6 +911,13 @@ impl Workspace {
         } else if room.member {
             let mutes = mutes(client::now_ms());
             acts.extend(mutes.map(|(name, until)| RowAct::Mute(name, Some(until))));
+        }
+        if room.member {
+            acts.push(RowAct::Favourite(!model.is_favourite(channel)));
+            acts.push(RowAct::Group);
+            let ways = [Way::Up, Way::Down].into_iter();
+            let ways = ways.filter(|way| self.beside_channel(channel, *way).is_some());
+            acts.extend(ways.map(RowAct::Move));
         }
         if room.kind == ChannelKind::Direct {
             return acts;
@@ -904,6 +944,14 @@ fn row_menu(
             RowAct::Mute(name, Some(_)) => (format!("mute-{at}"), name, Icon::Clock),
             RowAct::Settings => ("settings".to_owned(), "Channel settings", Icon::Settings),
             RowAct::CopyLink => ("link".to_owned(), "Copy link", Icon::Link),
+            RowAct::Favourite(true) => ("favourite".to_owned(), "Add to favourites", Icon::Star),
+            RowAct::Favourite(false) => {
+                let name = "Remove from favourites";
+                ("favourite".to_owned(), name, Icon::Star)
+            }
+            RowAct::Group => ("group".to_owned(), "Move to a group…", Icon::Fold),
+            RowAct::Move(Way::Up) => ("up".to_owned(), "Move up", Icon::ChevronUp),
+            RowAct::Move(Way::Down) => ("down".to_owned(), "Move down", Icon::ChevronDown),
             RowAct::Leave => ("leave".to_owned(), "Leave channel", Icon::LogOut),
         };
         let text = menu::Text {
@@ -916,18 +964,53 @@ fn row_menu(
                 RowAct::Mute(_, until) => this.mute_channel(channel, until, cx),
                 RowAct::Settings => this.edit_channel(channel, window, cx),
                 RowAct::CopyLink => this.copy_channel_link(channel, cx),
+                RowAct::Favourite(_) => this.turn_favourite(channel, cx),
+                RowAct::Group => this.ask_group(channel, window, cx),
+                RowAct::Move(way) => this.move_beside(channel, way, cx),
                 RowAct::Leave => this.ask_to_leave(channel, window, cx),
             };
         let id = format!("chat-row-{id}");
         panel = panel
-            .when(act == RowAct::CopyLink && at > 0, |panel| {
-                panel.child(line(page))
-            })
+            .when(
+                matches!(act, RowAct::CopyLink | RowAct::Favourite(_)) && at > 0,
+                |panel| panel.child(line(page)),
+            )
             .child(menu::item(id, rows.get(at), text, false, page).on_click(
                 cx.listener(move |this, _, window, cx| this.pick_in_menu(pick, window, cx)),
             ));
     }
     panel
+}
+
+fn group_menu(
+    id: Uuid,
+    rows: &[FocusHandle],
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Panel {
+    let rename = entry("Rename", Icon::Edit, "");
+    let remove = entry("Remove group", Icon::Remove, "");
+    surface("Group", 220., page, cx)
+        .child(
+            menu::item("chat-group-rename", rows.first(), rename, false, page).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    let pick = move |this: &mut Workspace,
+                                     window: &mut Window,
+                                     cx: &mut Context<Workspace>| {
+                        this.ask_group_name(id, window, cx);
+                    };
+                    this.pick_in_menu(pick, window, cx);
+                }),
+            ),
+        )
+        .child(
+            menu::item("chat-group-remove", rows.get(1), remove, false, page).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.close_chat_popup(window, cx);
+                    this.remove_group(id, cx);
+                }),
+            ),
+        )
 }
 
 /// Between two kinds of rows.
@@ -973,6 +1056,22 @@ fn attach_menu(
                 );
             })),
         )
+        .child(
+            menu::item(
+                "chat-attach-poll",
+                rows.get(2),
+                entry("A poll", Icon::Bars, ""),
+                false,
+                page,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick_in_menu(
+                    move |this, window, cx| this.open_poll(side, window, cx),
+                    window,
+                    cx,
+                );
+            })),
+        )
 }
 
 fn message_menu(
@@ -982,10 +1081,11 @@ fn message_menu(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Panel {
-    let (saved, pinned, decided) = {
+    let (reminded, saved, pinned, decided) = {
         let model = this.engine.model();
         let message = model.message(spot.1);
         (
+            model.reminder(spot.1).is_some(),
             model.is_saved(spot.1),
             message.is_some_and(|message| message.pinned.is_some()),
             message.is_some_and(|message| message.decided.is_some()),
@@ -1006,6 +1106,9 @@ fn message_menu(
             Act::Task => ("Make a task from this", Icon::OpenTask, "T"),
             Act::Save if saved => ("Remove from saved", Icon::Bookmark, "S"),
             Act::Save => ("Save for later", Icon::Bookmark, "S"),
+            Act::Remind if reminded => ("Change the reminder…", Icon::Clock, ""),
+            Act::Remind => ("Remind me…", Icon::Clock, ""),
+            Act::Unremind => ("Remove the reminder", Icon::Remove, ""),
             Act::Share => ("Forward…", Icon::Share, hint("Shift+S")),
             Act::Decide if decided => ("Not a decision any more", Icon::Check, "D"),
             Act::Decide => ("Mark as a decision", Icon::Check, "D"),
@@ -1040,11 +1143,12 @@ pub(in crate::views) fn popups(
     this: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> [Option<AnyElement>; 4] {
+) -> [Option<AnyElement>; 5] {
     [
         super::sheet::layer(this, window, cx),
         layer(this, window, cx),
         super::create::layer(this, window, cx),
         super::forward::layer(this, window, cx),
+        super::poll::layer(this, window, cx),
     ]
 }

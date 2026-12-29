@@ -282,6 +282,7 @@ fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
         ChatNoticeKind::Mention => format!("{actor} mentioned you {place}"),
         ChatNoticeKind::Reply => format!("{actor} replied {place}"),
         ChatNoticeKind::Shout => format!("{actor} told everyone {place}"),
+        ChatNoticeKind::Reminder => format!("You asked to be told of this {place}"),
         ChatNoticeKind::MissedCall => format!("{actor} called you {place}"),
         ChatNoticeKind::Unknown => return None,
     };

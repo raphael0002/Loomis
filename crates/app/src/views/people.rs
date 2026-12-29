@@ -7,6 +7,7 @@ mod audit;
 mod calendar;
 mod connections;
 mod email;
+mod emoji;
 pub(super) mod forms;
 mod general;
 mod invite;
@@ -156,13 +157,14 @@ pub(super) enum Section {
     Roles,
     Security,
     AuditLog,
+    Emoji,
     Files,
     Rates,
     Integrations,
 }
 
 impl Section {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Profile,
         Self::Preferences,
         Self::Voice,
@@ -173,6 +175,7 @@ impl Section {
         Self::Roles,
         Self::Security,
         Self::AuditLog,
+        Self::Emoji,
         Self::Files,
         Self::Rates,
         Self::Integrations,
@@ -198,6 +201,7 @@ impl Section {
                 Self::Roles,
                 Self::Security,
                 Self::AuditLog,
+                Self::Emoji,
                 Self::Files,
             ],
         ),
@@ -222,6 +226,7 @@ impl Section {
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
             Self::Security => ("settings-security", "Security", Icon::DatesLocked),
             Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
+            Self::Emoji => ("settings-emoji", "Emoji", Icon::Emoji),
             Self::Files => ("settings-files", "Files", Icon::Doc),
             Self::Rates => ("settings-rates", "Rates and budgets", Icon::NavRates),
             Self::Integrations => (
@@ -356,6 +361,7 @@ impl Workspace {
             Section::Members => can_invite(&actor) || roles,
             Section::Roles => roles,
             Section::Security | Section::Files => runs,
+            Section::Emoji => domain::can_add_emoji(&actor),
             Section::AuditLog => allowed(&actor, Permission::ReadAudit),
             Section::Rates => {
                 let model = self.engine.model();
@@ -664,6 +670,7 @@ pub(super) fn render(
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Security => security::render(this, &p, window, cx),
         Section::AuditLog => audit::render(this, &p, window, cx)?,
+        Section::Emoji => emoji::render(this, &p, cx),
         Section::Files => storage::render(this, &p, window, cx)?,
         Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
