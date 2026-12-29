@@ -650,8 +650,6 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(&this.sidebar.scroll)
-        .border_t_1()
-        .border_color(line)
         .flex()
         .flex_col()
         .gap(px(14.))
@@ -699,7 +697,11 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
         .child(top(this, &p))
-        .child(nav(this, *mine, &stops, &p, cx))
+        .child(
+            nav(this, *mine, &stops, &p, cx)
+                .border_b_1()
+                .border_color(line),
+        )
         .child(body)
         .child(bottom)
         .child(account(this, &p, cx))
