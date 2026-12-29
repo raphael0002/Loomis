@@ -84,6 +84,7 @@ pub trait Host: Send + Sync + 'static {
 
 mod documents;
 mod files;
+mod storage;
 
 pub struct App {
     mail: mpsc::UnboundedSender<Mail>,
@@ -1030,6 +1031,11 @@ impl Desk {
             | Call::EraseDocuments { .. }
             | Call::AddDocument { .. }
             | Call::SearchFiles { .. }) => self.of_documents(id, call),
+            call @ (Call::Storage
+            | Call::ListFiles { .. }
+            | Call::StorageRules
+            | Call::SetStorageRules { .. }
+            | Call::EmptyFileTrash) => self.of_storage(id, call),
             // Joined on the page of an invitation, this phone has not heard of it yet.
             Call::SwitchWorkspace { id: to } if self.unknown(to) => {
                 self.load_workspaces(Some((id, to)));

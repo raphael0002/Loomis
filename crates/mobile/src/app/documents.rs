@@ -52,7 +52,7 @@ impl Desk {
     }
 
     /// Answers a call once the server has, with what the rows say then.
-    fn await_worded<T: Send + 'static>(
+    pub(super) fn await_worded<T: Send + 'static>(
         &self,
         id: i64,
         asked: Asked<T>,

@@ -28,6 +28,7 @@ pub(crate) mod home;
 mod listing;
 mod plans;
 mod reports;
+mod storage;
 mod time;
 mod voice;
 
@@ -60,6 +61,7 @@ pub(crate) struct View<'a> {
 }
 
 pub(crate) use documents::passes;
+pub(crate) use storage::storage_rules;
 
 impl<'a> View<'a> {
     pub(crate) fn new(model: &'a Model) -> Self {

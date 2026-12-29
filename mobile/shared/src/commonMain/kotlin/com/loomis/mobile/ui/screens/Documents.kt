@@ -220,7 +220,7 @@ private fun Documents(data: DocumentsData) {
             DocumentsHead(data, back) { desk.show(desk.looking.copy(grid = !desk.looking.grid)) }
             OfflineBanner()
             Entering {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp + if (choosing) CHOSEN else 0.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp + if (choosing) CHOSEN_BAR else 0.dp)) {
                     item("head") { Place(data, place) { sheets.show(DocumentsOver.Add) } }
                     if (!data.bare) item("tools") { Tools(data, words, desk, sheets, place) }
                     items(data.going, key = { "going ${it.id}" }) { file ->
@@ -250,7 +250,7 @@ private fun Documents(data: DocumentsData) {
 }
 
 /** The bar with what can be done to the chosen things, and the space it needs. */
-private val CHOSEN = 84.dp
+internal val CHOSEN_BAR = 84.dp
 
 /** How wide a card is at least. */
 private val CARD = 168.dp
@@ -503,26 +503,34 @@ private fun FoundRow(hit: FoundFile, modifier: Modifier, onOpen: () -> Unit) {
 @Composable
 private fun ChosenThings(chosen: List<Document>, data: DocumentsData, sheets: Sheets<DocumentsOver>, modifier: Modifier, onDone: () -> Unit) {
     val actions = LocalActions.current
+    ChosenActions("${chosen.size} chosen", modifier, onDone) {
+        if (data.looking.trash) {
+            BarAction("Restore") { actions.restore(chosen, onDone) }
+            if (data.canErase) BarAction("Erase") { sheets.show(DocumentsOver.Erase(chosen)) }
+        } else {
+            BarAction("Move") { sheets.show(DocumentsOver.Move(chosen)) }
+            BarAction("Delete") { sheets.show(DocumentsOver.Delete(chosen)) }
+        }
+    }
+}
+
+/** The bar that floats over a list while things in it are chosen: how many, and what can be done to them. */
+@Composable
+internal fun ChosenActions(text: String, modifier: Modifier, onDone: () -> Unit, acts: @Composable () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
         modifier.fillMaxWidth().floats(Corners.Card).background(colors.main, Corners.Card).heightIn(min = 60.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Icons.Close, "Stop choosing", onDone, tint = colors.onMain)
-        Text("${chosen.size} chosen", Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, colors.onMain, style = type(15f, Strong, figures = true))
-        if (data.looking.trash) {
-            BarAction("Restore", colors.onMain) { actions.restore(chosen, onDone) }
-            if (data.canErase) BarAction("Erase", colors.onMain) { sheets.show(DocumentsOver.Erase(chosen)) }
-        } else {
-            BarAction("Move", colors.onMain) { sheets.show(DocumentsOver.Move(chosen)) }
-            BarAction("Delete", colors.onMain) { sheets.show(DocumentsOver.Delete(chosen)) }
-        }
+        Text(text, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, colors.onMain, style = type(15f, Strong, figures = true))
+        acts()
     }
 }
 
 @Composable
-private fun BarAction(text: String, color: Color, onClick: () -> Unit) = Box(Modifier.press(onClick, Corners.Control).heightIn(min = 48.dp).padding(horizontal = 12.dp), Alignment.Center) {
-    Text(text, color = color, style = type(15f, Strong), maxLines = 1)
+internal fun BarAction(text: String, onClick: () -> Unit) = Box(Modifier.press(onClick, Corners.Control).heightIn(min = 48.dp).padding(horizontal = 12.dp), Alignment.Center) {
+    Text(text, color = LoomisTheme.colors.onMain, style = type(15f, Strong), maxLines = 1)
 }
 
 /** Those that were chosen, in a few words: a name, or how many. */

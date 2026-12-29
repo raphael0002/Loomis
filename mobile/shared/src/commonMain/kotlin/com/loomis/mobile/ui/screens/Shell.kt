@@ -106,6 +106,7 @@ import com.loomis.mobile.core.Target
 import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Listing
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Status
@@ -193,6 +194,13 @@ private data class FilesRoute(val files: String, val at: String, val task: Strin
 
 @Serializable
 private data class DocumentsRoute(val project: String)
+
+@Serializable
+private data object StorageRoute
+
+/** [listing] is a [Listing] as JSON: a place in the app is made of plain values. */
+@Serializable
+private data class StoredRoute(val listing: String)
 
 /** The call, or a screen that is shared in it. */
 private val NavDestination.ofCall: Boolean get() = hasRoute<CallRoute>() || hasRoute<WatchRoute>()
@@ -386,6 +394,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun files(files: List<File>, at: String, task: String?, project: String?, page: Int) =
                 nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files), at, task, project, page)) { launchSingleTop = true }
             override fun documents(project: String) = nav.navigate(DocumentsRoute(project)) { launchSingleTop = true }
+            override fun storage() = nav.navigate(StorageRoute) { launchSingleTop = true }
+            override fun stored(listing: Listing) = nav.navigate(StoredRoute(LoomisJson.encodeToString(listing))) { launchSingleTop = true }
             override fun dial(person: Person, status: Status) =
                 if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
             override fun invite(channel: String, one: Invitee) =
@@ -611,6 +621,8 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
         composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
+        composable<StorageRoute> { StoragePage() }
+        composable<StoredRoute> { StoredPage(LoomisJson.decodeFromString(it.toRoute<StoredRoute>().listing)) }
         composable<ChatRoute> { entry ->
             val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }

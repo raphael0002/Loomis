@@ -52,6 +52,7 @@ import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Listing
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.Status as Presence
@@ -170,6 +171,10 @@ interface Go {
     /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. The one shown can open at a [page]; documents belong to a [project]. */
     fun files(files: List<File>, at: String, task: String? = null, project: String? = null, page: Int = 1)
     fun documents(project: String)
+
+    /** What the workspace keeps, for its owners and admins, and the files behind it. */
+    fun storage()
+    fun stored(listing: Listing)
 
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)

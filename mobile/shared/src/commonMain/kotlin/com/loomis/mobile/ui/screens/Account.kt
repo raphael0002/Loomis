@@ -99,6 +99,10 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     go.open(Over.Portrait(workspace = true))
                     close()
                 }
+                SheetRow("Files", "How much room they take, and what may be uploaded") {
+                    go.storage()
+                    close()
+                }
             }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace

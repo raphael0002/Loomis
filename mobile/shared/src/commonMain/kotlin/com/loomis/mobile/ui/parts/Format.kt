@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.time.Clock
 
 private val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-private val MONTHS = listOf(
+internal val MONTHS = listOf(
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 )
@@ -185,12 +185,13 @@ internal fun atMinute(minute: Int, days: Int, here: Here, now: Long = nowMs()): 
 internal fun nextTime(minute: Int, here: Here, now: Long = nowMs()): Long =
     atMinute(minute, 0, here, now).takeIf { it > now } ?: atMinute(minute, 1, here, now)
 
-/** "412 KB", "1.8 MB". */
+/** "412 KB", "1.8 MB", "2.4 GB". */
 internal fun fileSize(bytes: Long): String {
     val kb = (bytes + 1023) / 1024
     if (kb < 1000) return "$kb KB"
-    val tenths = (bytes * 10 + 524_288) / 1_048_576
-    return "${tenths / 10}.${tenths % 10} MB"
+    val unit = if (bytes < 1L shl 30) 1L shl 20 else 1L shl 30
+    val tenths = (bytes * 10 + unit / 2) / unit
+    return "${tenths / 10}.${tenths % 10} ${if (unit == 1L shl 20) "MB" else "GB"}"
 }
 
 internal fun count(n: Int, what: String): String = if (n == 1) "1 $what" else "$n ${what}s"

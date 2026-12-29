@@ -15,6 +15,7 @@ import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.ListData
+import com.loomis.mobile.ui.model.Listing
 import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.Notify
@@ -550,6 +551,31 @@ sealed interface Call {
     @Serializable
     @SerialName("SearchFiles")
     data class SearchFiles(val query: String, val project: String? = null, val kind: FileKind? = null, val person: String? = null) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Storage]. This and the next four are for owners and admins. */
+    @Serializable
+    @SerialName("Storage")
+    data object Storage : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.StoredFiles]. */
+    @Serializable
+    @SerialName("ListFiles")
+    data class ListFiles(val listing: Listing) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.StorageRules]. */
+    @Serializable
+    @SerialName("StorageRules")
+    data object StorageRules : Call
+
+    /** Takes one of the choices there. */
+    @Serializable
+    @SerialName("SetStorageRules")
+    data class SetStorageRules(val rules: JsonElement) : Call
+
+    /** Replies with how many files were erased. */
+    @Serializable
+    @SerialName("EmptyFileTrash")
+    data object EmptyFileTrash : Call
 
     /** An ending that is not typed stays. */
     @Serializable

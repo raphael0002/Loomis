@@ -203,7 +203,7 @@ impl View<'_> {
     }
 
     /// A file as the server lists it. This phone may not have its row.
-    fn listed_file(&self, entry: &FileEntry) -> TaskFile {
+    pub(super) fn listed_file(&self, entry: &FileEntry) -> TaskFile {
         let row = self.model.attachment(entry.id);
         TaskFile {
             file: file(entry.id, &entry.name, entry.size, &entry.mime),
@@ -214,7 +214,7 @@ impl View<'_> {
     }
 
     /// The task, documents or chat a file belongs to.
-    fn file_place(&self, entry: &FileEntry) -> String {
+    pub(super) fn file_place(&self, entry: &FileEntry) -> String {
         let project = |id| self.model.project(id);
         if let Some(task) = entry.issue.and_then(|id| self.model.issue(id))
             && let Some(project) = project(task.project)

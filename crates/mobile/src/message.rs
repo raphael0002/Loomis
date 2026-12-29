@@ -3,22 +3,25 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, FileKind,
-    FolderId, Health, IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId, NotificationId,
-    Notify, PictureId, Presence, Priority, ProjectId, Reach, Reaction, RingsFrom, Shout, Show,
-    Shown, StatusCategory, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, usual_look,
+    FileRules, FolderId, Health, IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId,
+    NotificationId, Notify, PictureId, Presence, Priority, ProjectId, Reach, Reaction, RingsFrom,
+    Shout, Show, Shown, StatusCategory, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+    usual_look,
 };
-use protocol::{CallAction, EmailChoices, Provider};
+use protocol::{CallAction, EmailChoices, FileListing, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod documents;
 mod files;
 mod listing;
+mod storage;
 mod voice;
 
 pub use documents::*;
 pub use files::*;
 pub use listing::*;
+pub use storage::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -630,6 +633,21 @@ pub enum Call {
         #[serde(default)]
         person: Option<UserId>,
     },
+    /// Replies with `Storage`: what the workspace keeps. This and the next four are for its owners
+    /// and admins.
+    Storage,
+    /// Replies with `StoredFiles`.
+    ListFiles {
+        listing: FileListing,
+    },
+    /// Replies with the `StorageRules`.
+    StorageRules,
+    SetStorageRules {
+        rules: FileRules,
+    },
+    /// Erases what lies in the trash of the projects this person can see. Replies with how many
+    /// files that were.
+    EmptyFileTrash,
     /// Replies with the id of the task with this key, or nothing while it may still arrive.
     FindTask {
         key: String,
