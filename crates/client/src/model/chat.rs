@@ -589,6 +589,15 @@ impl Model {
         missed.map(|n| n.id).take(READ_BATCH_MAX).collect()
     }
 
+    /// What is unread about the answers in a thread, to be marked with `Op::ReadNotifications` once
+    /// they are on screen: reading their channel does not read them.
+    pub fn unread_answers(&self, thread: MessageId) -> Vec<NotificationId> {
+        let told = self
+            .listed_notices()
+            .filter(|notice| notice.thread == Some(thread) && !self.notice_read(notice));
+        told.map(|n| n.id).take(READ_BATCH_MAX).collect()
+    }
+
     fn listed_notices(&self) -> impl Iterator<Item = &ChatNoticeRow> {
         self.shown.chat_notices.values().filter(|notice| {
             notice.kind != ChatNoticeKind::Unknown

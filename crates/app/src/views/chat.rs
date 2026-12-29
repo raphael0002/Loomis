@@ -1033,12 +1033,7 @@ impl Workspace {
             }
         }
         let thread = chat.thread.filter(|_| self.reads(Side::Thread, window))?;
-        let notices = model.chat_notices().into_iter();
-        let ids: Vec<NotificationId> = notices
-            .filter(|n| n.thread == Some(thread) && !model.notice_read(n))
-            .map(|n| n.id)
-            .take(domain::READ_BATCH_MAX)
-            .collect();
+        let ids = model.unread_answers(thread);
         (!ids.is_empty()).then_some(Op::ReadNotifications { ids, read: true })
     }
 

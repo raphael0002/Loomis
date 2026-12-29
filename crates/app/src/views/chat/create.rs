@@ -217,7 +217,7 @@ impl Workspace {
             let members: HashSet<UserId> = model.channel_members(channel).into_iter().collect();
             let people = addable(&model, room).into_iter();
             let choices: Vec<_> = people
-                .filter(|m| !members.contains(&m.user))
+                .filter(|m| !members.contains(&m.user) && !model.is_banned(channel, m.user))
                 .map(|m| plain(m.name.clone(), Value::Assignee(Some(m.user))))
                 .collect();
             (choices, avatar_slots(&model))
@@ -259,6 +259,7 @@ impl Workspace {
             let new = addable(&model, room).into_iter();
             let new = new.filter(|m| {
                 !model.may_ring(channel, m.user)
+                    && !model.is_banned(channel, m.user)
                     && !model.channel_members(channel).contains(&m.user)
             });
             let choice =
