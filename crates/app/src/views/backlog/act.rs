@@ -138,6 +138,10 @@ impl Workspace {
         }
         let text = match (&coming[..], &target.sprint) {
             ([], _) => None,
+            ([(_, one)], None) if one.sub => Some(format!(
+                "{} is out of the sprint. It stays with the task it is part of",
+                one.key
+            )),
             ([(_, one)], None) => Some(format!("{} moved back to the backlog", one.key)),
             ([(_, one)], Some(sprint)) => Some(format!("{} planned in {}", one.key, sprint.name)),
             (many, None) => Some(format!("{} tasks moved back to the backlog", many.len())),

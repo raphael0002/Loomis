@@ -154,6 +154,8 @@ struct Item {
     sort_key: SortKey,
     /// Done work stays in its sprint: it has no way back to the backlog.
     done: bool,
+    /// Whether it is part of another task.
+    sub: bool,
 }
 
 impl Item {
@@ -264,7 +266,8 @@ pub(super) fn point_count(n: u32) -> String {
 }
 
 impl Plan {
-    /// Every group in one pass over the tasks. Sub-tasks stay with their parents.
+    /// Every group in one pass over the tasks. A sprint has the sub-tasks planned into it, which its
+    /// figures count; in the backlog they stay with their parents.
     fn read(this: &Workspace, source: &Source) -> Self {
         let capacity = this.velocity_points(source.project);
         let model = this.engine.model();
@@ -303,11 +306,7 @@ impl Plan {
         let rest = groups.len() - 1;
         let places: HashMap<_, _> = open.iter().enumerate().map(|(at, c)| (c.id, at)).collect();
         for issue in model.issues() {
-            if issue.project != source.project
-                || issue.archived
-                || issue.triage
-                || issue.parent.is_some()
-            {
+            if issue.project != source.project || issue.archived || issue.triage {
                 continue;
             }
             let look = states.get(&issue.state).map(|state| StatusLook::of(state));
@@ -316,7 +315,7 @@ impl Plan {
             let at = match place {
                 // Committed work: not canceled, as on Sprints.
                 Some(at) if category != StatusCategory::Canceled => at,
-                None if in_backlog(category, true, false) => rest,
+                None if in_backlog(category, issue.parent.is_none(), false) => rest,
                 _ => continue,
             };
             let named = states.get(&issue.state).map(|state| state.name.clone());
@@ -342,6 +341,7 @@ impl Plan {
                 ),
                 sort_key: issue.sort_key.clone(),
                 done: category == StatusCategory::Done,
+                sub: issue.parent.is_some(),
             }));
         }
         for group in &mut groups {
@@ -712,10 +712,14 @@ fn toolbar(
     div()
         .flex()
         .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(10.))
-        .child(segmented::track("backlog-types", "Type", Size::Large, p.mode).children(tabs))
-        .child(div().flex_1())
+        .child(
+            segmented::track("backlog-types", "Type", Size::Large, p.mode)
+                .mr_auto()
+                .children(tabs),
+        )
         .child(search)
         .child(sort)
         .child(insights)

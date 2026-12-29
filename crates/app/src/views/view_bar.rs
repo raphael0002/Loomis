@@ -208,6 +208,7 @@ impl Workspace {
             | Value::Project(_)
             | Value::Channel(_)
             | Value::Shelf(_)
+            | Value::OpenPlan(_)
             | Value::Invite => {}
         });
     }
@@ -248,6 +249,7 @@ impl Workspace {
             | Value::Project(_)
             | Value::Channel(_)
             | Value::Shelf(_)
+            | Value::OpenPlan(_)
             | Value::Invite => {}
         });
     }

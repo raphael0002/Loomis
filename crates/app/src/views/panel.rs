@@ -645,6 +645,12 @@ impl Workspace {
             | Property::Parent => Aim::Issues(property, ids),
         };
         let slots = avatar_slots(&self.engine.model());
+        let kind = match property {
+            Property::Milestone => Some(MilestoneKind::Goal),
+            Property::Release => Some(MilestoneKind::Release),
+            _ => None,
+        };
+        let plan = kind.map(|kind| self.plan_dates(first, kind));
         let dated = (self.engine.model().issue(first)).and_then(|issue| match property {
             Property::Due => Some((issue.due, Some(issue.due_minute))),
             Property::Start => Some((issue.start, None)),
@@ -667,6 +673,9 @@ impl Workspace {
             }
             if property == Property::Assignee {
                 picker = picker.faces(slots);
+            }
+            if let Some(plan) = plan {
+                picker = picker.planned(current, plan);
             }
             match dated {
                 Some((chosen, Some(minute))) => {
@@ -764,6 +773,13 @@ impl Workspace {
         match &open.aim {
             Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                 let ids = ids.clone();
+                if let Value::OpenPlan(kind) = value {
+                    self.close_picker(window, cx);
+                    if let Some(&first) = ids.first() {
+                        self.show_plan(first, kind, window, cx);
+                    }
+                    return;
+                }
                 // Labels toggle, so their picker stays open for the next one.
                 if let Value::Label(label) = value {
                     return self.toggle_label(&ids, label, cx);
@@ -1170,6 +1186,7 @@ impl Workspace {
             | Value::Project(_)
             | Value::Channel(_)
             | Value::Shelf(_)
+            | Value::OpenPlan(_)
             | Value::Invite => return None,
         };
         Some(op)

@@ -437,6 +437,8 @@ pub(crate) struct Workspace {
     /// The dialogs that start and complete a sprint, over any page.
     starting: Option<sprints::start::Starting>,
     closing: Option<sprints::change::Closing>,
+    /// How the sprint that was just completed went.
+    finished: Option<sprints::finished::Finished>,
     /// The milestones and releases, shown instead of the issues while open.
     milestones: Option<milestones::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
@@ -639,6 +641,7 @@ impl Workspace {
             sprints: None,
             starting: None,
             closing: None,
+            finished: None,
             milestones: None,
             triage: None,
             timeline: None,
@@ -1658,6 +1661,7 @@ impl Workspace {
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
             || self.close_starting(window, cx)
+            || self.close_finished(window, cx)
         {
             return;
         }
@@ -2289,6 +2293,7 @@ impl Render for Workspace {
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(sprints::start::layer(self, window, cx))
+            .children(sprints::finished::layer(self, window, cx))
             .children(milestones::layer(self, window, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))

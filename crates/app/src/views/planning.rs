@@ -1,12 +1,12 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::scale::px;
 use domain::{
     Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, MilestoneKind,
-    SortKey, Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late,
-    issue_labels, label_name, milestone_name, parse_dates, phase,
+    Reach, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late,
+    issue_labels, label_name, milestone_name, milestone_reach, parse_dates, phase,
 };
 use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
@@ -456,6 +456,12 @@ impl Workspace {
                 .filter(|m| m.released.is_none() || current == Some(m.id))
                 .map(|m| plain(m.name.clone(), value(Some(m.id)))),
         );
+        let page = if release {
+            "Open releases"
+        } else {
+            "Open milestones"
+        };
+        choices.push(plain(page, Value::OpenPlan(kind)));
         // Only project managers create them, so only they are offered it.
         let word = if release { "release" } else { "milestone" };
         let offer = move |query: &str| {
@@ -473,6 +479,35 @@ impl Workspace {
             checked: None,
             typed: self.may(issue.id, Action::ManageProject).then_some(typed),
         }
+    }
+
+    /// The date each milestone or release of a project shows in its picker, and whether it is
+    /// late.
+    pub(super) fn plan_dates(
+        &self,
+        issue: IssueId,
+        kind: MilestoneKind,
+    ) -> HashMap<Value, (SharedString, bool)> {
+        let (model, today) = (self.engine.model(), today());
+        let Some(row) = model.issue(issue) else {
+            return HashMap::new();
+        };
+        let tasks = model.tasks_by(kind);
+        let dated = model.planned(row.project, kind).into_iter();
+        dated
+            .filter_map(|m| {
+                let target = m.target?;
+                let of = tasks.get(&m.id).map_or(&[][..], Vec::as_slice);
+                let (done, total) = model.progress_of(of);
+                let late = milestone_reach(kind, (Some(target), m.released), (done, total), today)
+                    == Reach::Late;
+                let value = match kind {
+                    MilestoneKind::Goal => Value::Milestone(Some(m.id)),
+                    MilestoneKind::Release => Value::Release(Some(m.id)),
+                };
+                Some((value, (date_text(target, today).into(), late)))
+            })
+            .collect()
     }
 
     /// The picker for labels, parent, milestone, due date or estimate of issue `id`.
