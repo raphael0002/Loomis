@@ -77,6 +77,7 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, parent: Task
                     SheetRow("Status", end = task.state.name, onClick = after { go.open(Over.Edit(task, Field.Status)) })
                     SheetRow("Due", end = task.due?.let { dueAt(it, task.dueMinute, here) } ?: "No date", onClick = after { go.open(Over.Edit(task, Field.Due)) })
                     SheetRow("Assignee", end = task.assignee?.first ?: "Nobody", onClick = after { go.open(Over.Edit(task, Field.Assignee)) })
+                    SheetRow("Sprint", onClick = after { go.open(Over.SprintOf(task)) })
                 }
                 if (task.canTrack) {
                     SheetRow(

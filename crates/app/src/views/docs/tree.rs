@@ -1,4 +1,5 @@
 //! The folders beside the list, and the way to the open folder over it.
+use crate::ui::Clickable as _;
 use domain::{Folder, FolderId, Folders, ProjectId};
 use gpui_kit::{
     AnyElement, Div, FontWeight, KeyDownEvent, Role, SharedString, Stateful, div, prelude::*,
@@ -169,7 +170,7 @@ fn line(
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .text_color(ink)
         .when(on, |row| {
@@ -287,7 +288,7 @@ pub(super) fn crumbs(
             .when(!here, |crumb| {
                 crumb
                     .tab_index(0)
-                    .cursor_pointer()
+                    .clickable()
                     .focus_visible(|crumb| crumb.border_color(tokens::FOCUS_RING))
                     .hover(move |crumb| crumb.bg(hov).text_color(tx))
             })

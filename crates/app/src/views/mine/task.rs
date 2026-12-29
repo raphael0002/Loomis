@@ -1,10 +1,11 @@
 //! A task as a row of Home's Up next and of My tasks, and what its buttons and keys change
 //! where it stands (`Dashboard.dc.html:117`, `MyTasks.dc.html:121`).
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, time::Duration};
 
 use domain::{
     Action, AutoTimer, Day, DomainError, IssueId, IssueType, Priority, ProjectId, StatusCategory,
-    TITLE_MAX, Target, UserId, WorkflowStateId, can, is_late, issue_title,
+    TITLE_MAX, Target, UserId, WorkflowStateId, can, day_clock_text, is_late, issue_title,
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Easing, FocusHandle, FontWeight, KeyboardButton,
@@ -21,7 +22,6 @@ use super::{
         PickParent, PickPriority, PickRelease, PickStart, PickStatus, ToggleDone, ToggleTimer,
         Workspace,
         panel::{Property, priority_label},
-        people::clock,
         picker::Value,
         planning::{date_text, day_and_minute, issue_key, today},
     },
@@ -148,7 +148,7 @@ pub(in crate::views) fn due_label(
         None => "No date".to_owned(),
         Some(due) if done => date_text(due, today),
         Some(due) if is_late(due, minute, now) => "Overdue".to_owned(),
-        Some(due) if due == today => minute.map_or_else(|| "Today".to_owned(), clock),
+        Some(due) if due == today => minute.map_or_else(|| "Today".to_owned(), day_clock_text),
         Some(due) if due == today.plus(1) => "Tomorrow".to_owned(),
         Some(due) => date_text(due, today),
     }
@@ -200,7 +200,7 @@ fn cell(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -422,7 +422,7 @@ fn row(
         .flex()
         .items_center()
         .gap(px(10.))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.press_task(id, event, window, cx);
         }))

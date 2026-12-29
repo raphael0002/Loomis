@@ -2,7 +2,7 @@
 //! under both.
 use std::rc::Rc;
 
-use domain::{Day, minute_of_day, parse_clock, parse_dates, parse_day};
+use domain::{Day, day_clock_text, minute_of_day, parse_clock, parse_dates, parse_day};
 use gpui_kit::{
     Div, Entity, FocusHandle, Focusable as _, Role, SharedString, Stateful, Subscription, Toggled,
     Window,
@@ -23,7 +23,7 @@ use crate::{
     ui::{self, tokens},
     views::{
         FocusNext, FocusPrevious,
-        people::{clock, kit::stay_inside},
+        people::kit::stay_inside,
         planning::{full_date, next_day_at, today},
     },
 };
@@ -237,7 +237,9 @@ impl Picker {
     ) -> Self {
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Add a time"));
         if let Some(minute) = minute {
-            field.update(cx, |field, cx| field.set_value(clock(minute), window, cx));
+            field.update(cx, |field, cx| {
+                field.set_value(day_clock_text(minute), window, cx)
+            });
         }
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
@@ -339,7 +341,7 @@ impl Picker {
             return;
         };
         time.wrong = None;
-        let text = minute.map_or_else(String::new, clock);
+        let text = minute.map_or_else(String::new, day_clock_text);
         time.field
             .update(cx, |field, cx| field.set_value(text, window, cx));
         time.minute = minute;
@@ -420,7 +422,7 @@ impl Picker {
         let hov = page.hov;
         let chips = TIMES.map(|minute| {
             let on = time.minute == Some(minute);
-            let label = clock(minute);
+            let label = day_clock_text(minute);
             div()
                 .id(("time", u32::from(minute)))
                 .debug_selector(move || format!("time-{minute}"))

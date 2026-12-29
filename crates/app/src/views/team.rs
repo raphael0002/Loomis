@@ -1,5 +1,6 @@
 //! A project's people as overlapping faces, on every page that names them: a press on a face
 //! narrows the page to that person's tasks, and the button after the faces lists everyone.
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{Layout, MembershipStatus, ProjectId, ProjectRole, UserId, can_invite};
@@ -265,7 +266,7 @@ pub(super) fn stack(
                 face.track_focus(focus).aria_label(name)
             })
             .role(Role::Button)
-            .cursor_pointer()
+            .clickable()
             // Off the pages with tasks a face is a way to them, not a switch.
             .when(chosen.is_some(), |face| {
                 face.aria_toggled(Toggled::from(on.contains(&user)))
@@ -300,7 +301,7 @@ pub(super) fn stack(
         .gap(px(3.))
         .text_size(px(12.5))
         .text_color(page.tx3)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .tooltip(|window, cx| Tooltip::new("Show everyone").build(window, cx))

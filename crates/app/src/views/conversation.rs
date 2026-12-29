@@ -1,6 +1,7 @@
 //! The Inbox's right side: the chosen notification's task as a conversation, its comments and
 //! status and assignee changes in time order, and its details in an aside
 //! (`Inbox.dc.html:79-165`).
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{IssueId, NotificationId, UserId};
@@ -21,7 +22,7 @@ use protocol::{ActivityField, ActivityRow, CommentRow};
 
 use super::{
     Workspace,
-    planning::{chat_clock_at, day_at, day_heading, today},
+    planning::{clock_at, day_at, day_heading, today},
     project_header::avatar_slots,
 };
 use crate::{
@@ -157,7 +158,7 @@ pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Optio
         let time = if sending {
             "Just now".to_owned()
         } else {
-            chat_clock_at(event.at())
+            clock_at(event.at())
         };
         lines.extend(match event {
             Happened::Comment(comment) => Some(Line::Said(Said {
@@ -362,7 +363,7 @@ fn header(
                 .border_1()
                 .border_color(page.b2)
                 .bg(if details { page.seg } else { page.card })
-                .cursor_pointer()
+                .clickable()
                 .hover(move |button| button.bg(page.hov))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .tooltip(|window, cx| Tooltip::new("Task details").build(window, cx))
@@ -388,7 +389,7 @@ fn header(
                 .text_color(page.onpri)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
+                .clickable()
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notification(notification, window, cx);

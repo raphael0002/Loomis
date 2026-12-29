@@ -1,5 +1,6 @@
 //! What Time & budget shows: the figures, the weeks against the plan, who the time is from, how
 //! the project bills, its expenses and the rates that count in it.
+use crate::ui::Clickable as _;
 use client::{Connection, Insights, InsightsOf};
 use domain::{
     Action, Billing as DomainBilling, Currency, Day, ExpenseId, Forecast, Lasts, Money, Profit,
@@ -1032,7 +1033,7 @@ fn list_row(
         .text_size(px(13.5))
         .when_some(focus, |row, focus| {
             row.track_focus(focus)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |row| row.bg(hov))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         })
@@ -1303,7 +1304,7 @@ fn rates_card(
         );
         let row = if shown.may.rates {
             row.when(focus.is_none(), |row| {
-                row.role(Role::Button).tab_index(0).cursor_pointer()
+                row.role(Role::Button).tab_index(0).clickable()
             })
             .on_click(cx.listener(move |this, _, window, cx| match id {
                 Some(id) => this.open_rate(id, window, cx),

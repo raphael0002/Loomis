@@ -1,6 +1,7 @@
 //! Changing a sprint: the menu that renames it, sets its goal and moves its days, and the dialog
 //! that completes it and asks where its unfinished tasks go (`Sprints.dc.html`, "Complete
 //! Sprint 14").
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc};
 
 use domain::{
@@ -800,7 +801,7 @@ fn choices(
             .border_1()
             .border_color(if on { page.tx } else { page.b2 })
             .bg(page.card)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(closing) = &mut this.closing {

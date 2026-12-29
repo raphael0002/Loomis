@@ -30,7 +30,7 @@ use crate::{
     icons::Icon,
     keys::hint,
     scale::px,
-    shell, theme,
+    shell, spots, theme,
     ui::{self, tokens},
 };
 
@@ -510,14 +510,18 @@ impl Development {
             .when(self.connected, |head| {
                 head.child(
                     small("git-branch", "Make a branch", p).on_click(cx.listener(
-                        move |this, _, window, cx| {
+                        move |this, event, window, cx| {
+                            spots::click(event);
                             this.open_new_branch(issue, window, cx);
                         },
                     )),
                 )
-                .child(small("git-link", "Link", p).on_click(
-                    cx.listener(move |this, _, window, cx| this.open_link_git(issue, window, cx)),
-                ))
+                .child(small("git-link", "Link", p).on_click(cx.listener(
+                    move |this, event, window, cx| {
+                        spots::click(event);
+                        this.open_link_git(issue, window, cx);
+                    },
+                )))
             });
         let project = self.project;
         let connect = (!self.connected && self.may_connect).then(|| {
@@ -583,6 +587,7 @@ fn small(id: &'static str, label: &'static str, p: &theme::Palette) -> Button {
         .px(px(10.))
         .rounded(px(8.))
         .text_size(px(12.5))
+        .child(spots::spot(None))
         .child(ui::words(label))
 }
 
@@ -694,7 +699,7 @@ fn link_card(
     .justify_center()
     .hover(move |button| button.bg(hov))
     .on_click(cx.listener(move |_, _, window, cx| Workspace::ask_unlink(id, &title, window, cx)))
-    .child(ui::icon(Icon::Close, 14., page.mu));
+    .child(ui::icon(Icon::Close, 10., page.mu));
     div()
         .flex()
         .items_center()

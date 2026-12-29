@@ -1,6 +1,7 @@
 //! The emoji picker: search on top, the groups at the side, the skin tones below. It is an entity
 //! of its own, so that moving through it redraws nothing else. Whoever opens it places it, keeps
 //! what was picked and closes it.
+use crate::ui::Clickable as _;
 use std::{ops::Range, sync::OnceLock};
 
 use client::emoji::{self, Emoji, Tone};
@@ -394,7 +395,7 @@ impl EmojiPicker {
             .justify_center()
             .rounded(px(8.))
             .text_size(px(21.))
-            .cursor_pointer()
+            .clickable()
             .when(active, |cell| cell.bg(page.sel))
             // Only a pointer that moves takes over from the keyboard, not a list that scrolls.
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -508,7 +509,7 @@ fn round(id: ElementId, name: &'static str, page: &PageColors) -> Stateful<Div> 
         .items_center()
         .justify_center()
         .text_size(px(15.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
 }

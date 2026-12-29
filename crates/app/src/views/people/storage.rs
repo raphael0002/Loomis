@@ -4,6 +4,7 @@
 mod list;
 mod rules;
 
+use crate::ui::Clickable as _;
 use std::{collections::HashSet, time::Duration};
 
 use domain::{AttachmentId, FileKind, ProjectId, UserId};
@@ -596,7 +597,7 @@ fn share_row(
         .border_color(gpui_kit::transparent_black())
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .hover(move |row| row.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .flex()
         .flex_col()
         .gap(px(6.))

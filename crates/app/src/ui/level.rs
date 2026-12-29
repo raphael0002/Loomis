@@ -1,4 +1,5 @@
 //! A slider with its value beside it, which is also the way back to the usual one.
+use crate::ui::Clickable as _;
 use gpui_kit::{
     App, Context, Div, Entity, Role, SharedString, Subscription,
     component::slider::{Slider, SliderEvent, SliderState},
@@ -69,7 +70,7 @@ impl Level {
             .text_color(page.tx2)
             .flex()
             .justify_end()
-            .cursor_pointer()
+            .clickable()
             .hover(|back| back.text_color(page.tx))
             .on_click(move |_, window, cx| {
                 state.update(cx, |state, cx| {

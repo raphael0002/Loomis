@@ -24,6 +24,17 @@ use crate::{
     theme::{self, Palette},
 };
 
+/// What answers a press by the mouse or a finger.
+pub(crate) trait Clickable: StatefulInteractiveElement + Styled {
+    /// The hand over it, and it dims while it is held down.
+    fn clickable(self) -> Self {
+        self.cursor_pointer()
+            .active(|style| style.opacity(tokens::PRESSED))
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> Clickable for E {}
+
 /// The 13 px text of a button: the kit's own button draws 12, 14 or 16 px whatever it is told.
 pub(crate) fn words(text: impl Into<SharedString>) -> Div {
     div().text_size(px(13.)).child(text.into())

@@ -1,5 +1,6 @@
 //! A sprint's tasks: grouped by status on Active, where they can be picked, dragged between
 //! groups and added from the backlog, and in one list on Upcoming (`Sprints.dc.html`).
+use crate::ui::Clickable as _;
 use domain::{
     Day, IssueId, Priority, ProjectId, StatusCategory, WorkflowStateId, backlog_rank, due_as,
     in_backlog,
@@ -434,7 +435,7 @@ fn fold_button(
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(screen) = &mut this.sprints {
                 screen.folded[at] = !folded;

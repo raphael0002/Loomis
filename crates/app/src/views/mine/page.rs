@@ -1,6 +1,7 @@
 //! My tasks as drawn: a project's page with this person's tasks from every project in it. The
 //! header, toolbar, board and table are the project page's own; the workload, the compose bar and
 //! what the bulk bar adds are here.
+use crate::ui::Clickable as _;
 use domain::{Layout, logged_text};
 use gpui_kit::{
     AnyElement, Div, Focusable, FontWeight, Role, SharedString, Stateful, Window,
@@ -60,7 +61,7 @@ fn button(
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .whitespace_nowrap()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
@@ -110,7 +111,7 @@ fn square(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .child(
             svg()

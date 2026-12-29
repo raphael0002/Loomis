@@ -1,5 +1,6 @@
 //! The left side: channels and people with what is unread, what a search finds, and Saved
 //! (`Inbox.dc.html:85-141`).
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc};
 
 use client::{Shelf, shelf_of};
@@ -30,7 +31,7 @@ use crate::{
     views::{
         call::{limited, live},
         people::kit,
-        planning::{chat_clock_at, date_text, day_at, today},
+        planning::{clock_at, date_text, day_at, today},
         status,
     },
 };
@@ -496,7 +497,7 @@ fn section_head(
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(page.mu)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |button| button.text_color(page.tx2))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, _, cx| this.fold_section(section, cx)))
@@ -594,7 +595,7 @@ fn row(
                 .flex()
                 .items_center()
                 .gap(px(9.))
-                .cursor_pointer()
+                .clickable()
                 .when(open, |row| row.bg(page.on))
                 .when(!open, |row| row.hover(move |row| row.bg(page.hov)))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
@@ -735,7 +736,7 @@ fn talker(
         .role(Role::ListItem)
         .aria_label(format!("{} in the call{state}", who.name))
         .h(px(28.))
-        .cursor_pointer()
+        .clickable()
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {
@@ -809,7 +810,7 @@ fn brief(this: &Workspace, model: &client::Model, message: &MessageRow) -> Optio
         title: format!("{} {}", who.first(), place_name(model, message.channel)),
         who,
         when: if day == today {
-            chat_clock_at(message.created_ms)
+            clock_at(message.created_ms)
         } else {
             date_text(day, today)
         },
@@ -855,7 +856,7 @@ fn brief_row(
                 .border_color(transparent_black())
                 .flex()
                 .gap(px(11.))
-                .cursor_pointer()
+                .clickable()
                 .hover(move |row| row.bg(page.hov))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {

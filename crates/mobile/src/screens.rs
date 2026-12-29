@@ -30,11 +30,13 @@ pub(crate) mod home;
 mod listing;
 mod plans;
 mod reports;
+mod sprints;
 mod storage;
 mod time;
 mod voice;
 
 pub(crate) use extras::enough;
+pub(crate) use sprints::sprint_name;
 
 /// How many finished tasks a list shows.
 const DONE_SHOWN: usize = 30;
@@ -119,6 +121,9 @@ impl<'a> View<'a> {
             Screen::Documents { id } => self
                 .documents(id)
                 .map_or(Event::Gone { screen }, Event::Documents),
+            Screen::Sprints { id, order } => self
+                .sprints(id, order)
+                .map_or(Event::Gone { screen }, Event::Sprints),
             Screen::Inbox => Event::Inbox(self.inbox()),
             Screen::Chats => Event::Chats(self.chats()),
             Screen::Chat { channel, thread } => self

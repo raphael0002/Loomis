@@ -1,5 +1,6 @@
 //! One group of the Backlog page, a sprint or what waits: its name, days, goal and size, what can
 //! be done with it, its tasks, and the field that adds one at its end.
+use crate::ui::Clickable as _;
 use domain::{CycleId, CyclePhase, IssueId, over_capacity, rounded_percent};
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Focusable as _, FontWeight, MouseButton, MouseDownEvent, Role,
@@ -207,7 +208,7 @@ fn fold_title(
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |title| title.bg(hov))
         .focus_visible(|title| title.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.fold_backlog(id, cx)))
@@ -472,7 +473,7 @@ fn add_row(
             .role(Role::Button)
             .aria_label("Add a task")
             .track_focus(&focus)
-            .cursor_pointer()
+            .clickable()
             .text_size(px(13.))
             .text_color(page.mu)
             .hover(move |row| row.bg(hov))

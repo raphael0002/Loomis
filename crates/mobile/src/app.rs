@@ -1384,7 +1384,8 @@ impl Desk {
     /// Answers with the new milestone, if the plan is one.
     fn make_plan(&mut self, ops: Vec<Op>) -> Answer {
         let made = ops.iter().find_map(|op| match op {
-            Op::CreateMilestone { id, .. } => Some(*id),
+            Op::CreateMilestone { id, .. } => Some(id.as_uuid()),
+            Op::CreateCycle { id, .. } => Some(id.as_uuid()),
             _ => None,
         });
         let Done { undo, .. } = self.edit(ops)?;
@@ -1516,7 +1517,7 @@ impl Desk {
                 self.mutate(vec![op])?;
                 done(id)
             }
-            call @ Call::MakePlan { .. } => {
+            call @ (Call::MakePlan { .. } | Call::MakeSprint { .. }) => {
                 let ops = ops(&live.engine, call)?;
                 self.make_plan(ops)
             }
@@ -1733,7 +1734,9 @@ fn insights(screens: &[Screen], live: &Live) -> Vec<InsightsOf> {
             .collect();
     }
     let projects = screens.iter().filter_map(|screen| match screen {
-        Screen::Project { id, facts: true } => Some(InsightsOf::Project(*id)),
+        Screen::Project { id, facts: true } | Screen::Sprints { id, .. } => {
+            Some(InsightsOf::Project(*id))
+        }
         _ => None,
     });
     projects.collect()

@@ -62,6 +62,7 @@ impl Write {
         if !is_voice_note(voice.ms, &voice.bars) {
             return Err(reject(RejectCode::Invalid));
         }
+        self.open_channel(channel).await?;
         // Before the message takes the file, so that its row says so from the start.
         let spoken = sqlx::query!(
             "UPDATE attachments SET voice_ms = $1, voice_bars = $2 \
@@ -380,8 +381,8 @@ impl Write {
     async fn sort_channels(&mut self, layout: ChannelLayout) -> Result<(), MutationError> {
         let mut groups = Vec::with_capacity(layout.groups.len());
         for mut group in layout.groups {
-            let name = channel_group_name(&group.name);
-            group.name = name.map_err(|_| reject(RejectCode::Invalid))?.to_owned();
+            let name = channel_group_name(&group.name).map(str::to_owned);
+            group.name = name.map_err(|_| reject(RejectCode::Invalid))?;
             groups.push(group);
         }
         // Each channel stands in one place.

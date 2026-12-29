@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id AS \"project_id!\" FROM attachments\n               WHERE archived_at IS NOT NULL AND project_id = ANY($1)\n               ORDER BY archived_at LIMIT $2 FOR UPDATE",
+  "query": "SELECT id, project_id AS \"project_id!\" FROM attachments\n           WHERE archived_at IS NOT NULL AND project_id = ANY($1)\n           ORDER BY archived_at LIMIT $2 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       true
     ]
   },
-  "hash": "95b2849afb90b9e8475f48adf3db1d7e566a397888dda60f9f9bd688c5a6a1fb"
+  "hash": "5b2d74618cd9c88a2e87f14739e3727f29ce6ad9cc852d84a720c1b1ee0808cb"
 }

@@ -291,7 +291,7 @@ private fun ChannelSheets(data: ChannelData, sheets: Sheets<ChannelOver>) {
             val name = sheet.who.person?.first ?: "this person"
             Confirm("Let $name back in?", "They are not added by this, but they can join or be added again.", "Lift the ban", {
                 actions.send(Call.LetIn(sheet.who.user, Keep.Channel(chat.id)), "The ban is lifted")
-            }, sheets::closed)
+            }, sheets::closed, needs = true)
         }
         ChannelOver.Leave -> Confirm(
             "Leave ${chat.name}?",
@@ -302,7 +302,7 @@ private fun ChannelSheets(data: ChannelData, sheets: Sheets<ChannelOver>) {
         )
         ChannelOver.Archive -> Confirm(
             "Archive ${chat.name}?",
-            "It leaves everyone's list and nobody can write in it. Its messages are kept.",
+            "It leaves everyone’s list and nobody can write in it. Its messages are kept.",
             "Archive",
             { actions.send(Call.ArchiveChannel(chat.id), "${chat.name} is archived") { go.tab(Tab.Chat) } },
             sheets::closed,

@@ -1,6 +1,7 @@
 //! One line of a conversation: a day, "New", or a message with what is on it
 //! (`Inbox.dc.html:150-183`).
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use client::{Connection, Delivery, Replied};
@@ -43,8 +44,7 @@ use crate::{
         panel::Property,
         people::kit,
         planning::{
-            chat_clock_at, date_text, day_and_minute, day_at, day_heading, issue_key, size_text,
-            today,
+            clock_at, date_text, day_and_minute, day_at, day_heading, issue_key, size_text, today,
         },
     },
 };
@@ -373,7 +373,7 @@ fn card(
 pub(super) fn when(ms: i64) -> String {
     let (day, today) = (day_at(ms), today());
     if day == today {
-        chat_clock_at(ms)
+        clock_at(ms)
     } else {
         date_text(day, today)
     }
@@ -448,7 +448,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
     Some(Shown {
         id,
         who: who(&model, slots, message.author),
-        time: chat_clock_at(message.created_ms),
+        time: clock_at(message.created_ms),
         deleted: message.deleted,
         marks: Marks {
             edited: message.edited_ms.is_some(),
@@ -736,7 +736,7 @@ fn reply_line(
             .gap(px(6.))
             .text_size(px(12.5))
             .text_color(page.mu)
-            .cursor_pointer()
+            .clickable()
             .hover(move |line| line.bg(hov).text_color(ink))
             .focus_visible(|line| line.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -826,7 +826,7 @@ fn read_event(this: &Workspace, id: MessageId) -> Option<Deed> {
         (_, Some(line)) => line,
         _ => format!("{by}: {}", summary(&model, message)),
     };
-    let time = chat_clock_at(message.created_ms);
+    let time = clock_at(message.created_ms);
     let (channel, author) = (message.channel, message.author);
     let (about, mine) = (message.reply_to, author == model.me());
     let offered = model.voice_offered();
@@ -928,7 +928,7 @@ fn event(
             text.role(Role::Button)
                 .aria_label(format!("{done}. Go to it"))
                 .tab_index(0)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |text| text.bg(hov).text_color(ink))
                 .focus_visible(|text| text.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1338,7 +1338,7 @@ fn passed_on(
             .role(Role::Button)
             .aria_label(format!("{}. Go to the message", shared.from))
             .tab_index(0)
-            .cursor_pointer()
+            .clickable()
             .hover(move |block| block.bg(hov))
             .focus_visible(|block| block.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1454,7 +1454,7 @@ fn file_button(
         .flex()
         .items_center()
         .gap(px(10.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.border_color(page.b4).shadow(shadow))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1530,7 +1530,7 @@ fn picture(
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
-        .cursor_pointer()
+        .clickable()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1607,7 +1607,7 @@ fn card_status(
         .flex()
         .items_center()
         .gap(px(6.))
-        .cursor_pointer()
+        .clickable()
         .hover(|pill| pill.opacity(0.85))
         .focus_visible(|pill| pill.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event, window, cx| {
@@ -1649,7 +1649,7 @@ fn task_card(
         .flex()
         .flex_col()
         .gap(px(9.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1758,7 +1758,7 @@ fn reactions(
             .gap(px(6.))
             .when(shown.may.answer, |pill| {
                 pill.tab_index(0)
-                    .cursor_pointer()
+                    .clickable()
                     .hover(move |pill| pill.border_color(page.b4))
                     .focus_visible(|pill| pill.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1843,7 +1843,7 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .items_center()
         .gap(px(8.))
         .text_size(px(12.5))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1887,7 +1887,7 @@ fn quick_emoji(
         .items_center()
         .justify_center()
         .text_size(px(14.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .child(emoji.clone())
         .on_click(cx.listener(move |this, _, _, cx| {

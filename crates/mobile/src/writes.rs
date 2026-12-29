@@ -24,6 +24,7 @@ mod listing;
 mod people;
 mod plans;
 mod shelves;
+mod sprints;
 mod tasks;
 mod time;
 
@@ -148,6 +149,11 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::RemovePlan { .. }
         | Call::Ship { .. }
         | Call::Unship { .. }) => plans::ops(&model, &view, call)?,
+        call @ (Call::MakeSprint { .. }
+        | Call::StartSprint { .. }
+        | Call::EditSprint { .. }
+        | Call::CompleteSprint { .. }
+        | Call::RemoveSprint { .. }) => sprints::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })
 }

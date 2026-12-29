@@ -18,7 +18,6 @@ use protocol::{MyWorkspace, Op};
 
 use super::{
     CreateWorkspace, Dismiss, FocusNext, FocusPrevious, Workspace, WorkspaceEvent,
-    chat::Tab,
     confirm::{self, Question},
     crop::{self, Crop, Cut, For, Opened},
     people::kit,
@@ -188,14 +187,8 @@ impl Workspace {
         }
         let monday = week_start(today());
         match link.to {
-            To::Inbox => {
-                self.open_inbox(window, cx);
-                self.show_chat_tab(Tab::Activity, window, cx);
-            }
-            To::Chat => {
-                self.open_inbox(window, cx);
-                self.show_chat_tab(Tab::Messages, window, cx);
-            }
+            To::Inbox => self.open_inbox(window, cx),
+            To::Chat => self.open_chat(window, cx),
             To::Timesheet => self.open_week(monday, false, window, cx),
             To::Approvals => self.open_week(monday, true, window, cx),
             To::File(id) => {

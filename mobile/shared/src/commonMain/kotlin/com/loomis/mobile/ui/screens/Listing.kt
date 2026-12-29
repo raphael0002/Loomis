@@ -103,7 +103,7 @@ import kotlinx.serialization.builtins.serializer
 
 /** How many choices narrow what shows. */
 internal val Showing.on: Int
-    get() = listOf(states, assignees, priorities, due, labels, milestones, sprints, types).sumOf { it.size } + if (archived) 1 else 0
+    get() = listOf(states, assignees, priorities, due, labels, milestones, releases, sprints, types).sumOf { it.size } + if (archived) 1 else 0
 
 private val DueGroup.title: String
     get() = when (this) {
@@ -326,6 +326,9 @@ private fun Facets(data: ListData, showing: Showing, set: (Showing) -> Unit) {
     if (options.milestones.isNotEmpty()) {
         Facet("Milestone", options.milestones + null) { ChipButton(it?.name ?: "None", it?.id in showing.milestones, { set(showing.copy(milestones = showing.milestones.toggled(it?.id))) }) }
     }
+    if (options.releases.isNotEmpty()) {
+        Facet("Release", options.releases + null) { ChipButton(it?.name ?: "None", it?.id in showing.releases, { set(showing.copy(releases = showing.releases.toggled(it?.id))) }) }
+    }
     if (options.sprints.isNotEmpty()) {
         Facet("Sprint", options.sprints + null) { ChipButton(it?.name ?: "None", it?.id in showing.sprints, { set(showing.copy(sprints = showing.sprints.toggled(it?.id))) }) }
     }
@@ -367,13 +370,11 @@ internal fun Showing.unsaved(): String? {
     val lost = listOfNotNull(
         "labels".takeIf { labels.isNotEmpty() },
         "due dates".takeIf { due.isNotEmpty() },
-        "milestones".takeIf { milestones.isNotEmpty() || group == GroupBy.Milestone },
         "sprints".takeIf { sprints.isNotEmpty() },
         "the archive".takeIf { archived },
+        "grouping by ${group.name.lowercase()}".takeIf { group == GroupBy.Milestone || group == GroupBy.Release },
     )
-    if (lost.isEmpty()) return null
-    val words = if (lost.size == 1) lost.single() else lost.dropLast(1).joinToString() + " and " + lost.last()
-    return "A view does not keep what you chose about $words."
+    return if (lost.isEmpty()) null else "Not kept in a view: ${lost.joinToString()}."
 }
 
 @Composable

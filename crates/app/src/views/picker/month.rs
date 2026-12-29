@@ -1,6 +1,7 @@
 //! One month of days to pick from: under a date field, and beside a date picker's choices. The
 //! arrow keys walk the days, and a day the rules refuse is dimmed. Its title leads to the months
 //! of the year, and theirs to the years; a pick there leads back.
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use domain::Day;
@@ -365,7 +366,7 @@ impl Month {
             .text_color(ink)
             .when(today || on, |cell| cell.font_weight(FontWeight::SEMIBOLD))
             .when(free, |cell| {
-                cell.cursor_pointer()
+                cell.clickable()
                     .active(|cell| cell.opacity(tokens::PRESSED))
                     .on_click(cx.listener(move |this, _, _, cx| this.take(day, cx)))
             })

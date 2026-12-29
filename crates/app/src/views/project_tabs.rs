@@ -1,5 +1,6 @@
 //! The tabs under a project's name, the same on each of its pages: Board, List, Timeline, Backlog,
 //! Sprints, Milestones, Documents and GitHub. The ones the page has no room for are in More.
+use crate::ui::Clickable as _;
 use domain::Layout;
 use gpui_kit::{
     ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Window, component::tooltip::Tooltip,
@@ -211,7 +212,7 @@ fn piece(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if on { page.tx } else { page.mu })
-        .cursor_pointer()
+        .clickable()
         .hover(move |tab| tab.text_color(ink).bg(hover))
         .focus_visible(|tab| tab.border_color(tokens::FOCUS_RING))
         .when(on, |tab| {

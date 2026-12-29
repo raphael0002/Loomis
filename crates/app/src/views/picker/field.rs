@@ -1,4 +1,5 @@
 //! A day in a form: the date in words, a month under it to pick another, and typing still works.
+use crate::ui::Clickable as _;
 use domain::{Day, parse_day};
 use gpui_kit::{
     App, BoxShadow, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString, Subscription,
@@ -252,7 +253,7 @@ impl Render for DayField {
             .id(id)
             .debug_selector(move || id.to_owned())
             .border_color(edge)
-            .cursor_pointer()
+            .clickable()
             .on_click(cx.listener(|this, _, window, cx| {
                 this.input.update(cx, |input, cx| input.focus(window, cx));
                 this.open(false, window, cx);

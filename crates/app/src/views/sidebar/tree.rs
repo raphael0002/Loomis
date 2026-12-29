@@ -2,6 +2,7 @@
 //! Sprints, Backlog, Milestones & releases, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
 //! a project from the keyboard, Left closes it.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use crate::ui::tokens;
 use std::collections::HashMap;
 
@@ -222,7 +223,7 @@ fn new_project(this: &Workspace, p: &Palette) -> gpui_kit::Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
         .child(ui::hover_fill(
@@ -297,7 +298,7 @@ fn item(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.show_project_pages(id, !open, cx);

@@ -1,6 +1,7 @@
 //! Settings › Rates and budgets: what an hour of each person costs and is billed at, and what each
 //! project may use. A row opens its form.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use domain::{
     Action, Currency, Day, MembershipStatus, Money, ProjectId, UserId, default_rate, rate_margin,
 };
@@ -246,7 +247,7 @@ where
     .px(px(10.))
     .rounded(px(8.))
     .child(name);
-    line.cursor_pointer()
+    line.clickable()
         .hover(move |row| row.bg(hov))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(kit::column(EDIT).justify_end().child(button))

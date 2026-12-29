@@ -1,6 +1,8 @@
 //! One person's work: the figures, when and where their time went, their tasks and the log of
 //! what they did (`People.dc.html`, the person page).
-use domain::{Day, IssueId, UsualRange, WIP_LIMIT, agreed_minutes, duration_text, percent_of};
+use domain::{
+    Day, IssueId, UsualRange, WIP_LIMIT, agreed_minutes, day_clock_text, duration_text, percent_of,
+};
 use gpui_kit::{
     AnyElement, Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div, prelude::*,
     relative,
@@ -560,14 +562,6 @@ fn hour_text(hour: usize) -> String {
     }
 }
 
-/// "9:05 am" of a minute after midnight, past the day's end too.
-pub(super) fn minute_text(minute: u16) -> String {
-    let (hour, minute) = (usize::from(minute / 60) % 24, minute % 60);
-    let half = if hour < 12 { "am" } else { "pm" };
-    let hour = if hour % 12 == 0 { 12 } else { hour % 12 };
-    format!("{hour}:{minute:02} {half}")
-}
-
 /// The hours the map shows: the working day, and any others with time in them.
 pub(super) fn hours_shown(clock: &[[u16; 24]; 7]) -> (usize, usize) {
     let used = |hour: &usize| clock.iter().any(|day| day[*hour] > 0);
@@ -582,7 +576,11 @@ fn day_facts(report: &PersonReport, page: &PageColors) -> Div {
         [
             (
                 "Usual day",
-                format!("{} – {}", minute_text(day.starts), minute_text(day.ends)),
+                format!(
+                    "{} – {}",
+                    day_clock_text(day.starts),
+                    day_clock_text(day.ends)
+                ),
             ),
             ("Start time varies by", duration_text(day.varies.into())),
         ]

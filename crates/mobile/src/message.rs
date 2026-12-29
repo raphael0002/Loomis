@@ -17,6 +17,7 @@ mod documents;
 mod extras;
 mod files;
 mod listing;
+mod sprints;
 mod storage;
 mod voice;
 
@@ -25,6 +26,7 @@ pub use documents::*;
 pub use extras::*;
 pub use files::*;
 pub use listing::*;
+pub use sprints::*;
 pub use storage::*;
 pub use voice::*;
 
@@ -237,6 +239,33 @@ pub enum Call {
     /// Its tasks stay, without it.
     RemovePlan {
         id: MilestoneId,
+    },
+    /// A new sprint, two weeks from the first free day. Replies with its id.
+    MakeSprint {
+        project: ProjectId,
+    },
+    /// It runs from today.
+    StartSprint {
+        id: CycleId,
+        name: String,
+        goal: String,
+        ends: Day,
+    },
+    EditSprint {
+        id: CycleId,
+        /// Empty when it goes by its number.
+        name: String,
+        goal: String,
+        starts: Day,
+        ends: Day,
+    },
+    CompleteSprint {
+        id: CycleId,
+        to: SprintTo,
+    },
+    /// Its tasks go back to the backlog.
+    RemoveSprint {
+        id: CycleId,
     },
     /// A release went out today. Its unfinished tasks go to `rest`: another release, this one
     /// again to stay, or none.
@@ -804,6 +833,11 @@ pub enum Screen {
     Documents {
         id: ProjectId,
     },
+    Sprints {
+        id: ProjectId,
+        #[serde(default)]
+        order: WaitingOrder,
+    },
     Inbox,
     Chats,
     /// A channel, or the answers to one message in it.
@@ -855,6 +889,7 @@ pub enum Event {
     Timeline(TimelineData),
     Plans(PlansData),
     Documents(DocumentsData),
+    Sprints(SprintsData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),

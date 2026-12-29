@@ -1,5 +1,6 @@
 //! The files of the workspace in one list: newest, largest, the trash, not sent, without a preview.
 //! Filters narrow it down; ticked files are deleted, restored or erased together.
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, time::Duration};
 
 use client::Model;
@@ -552,7 +553,7 @@ fn tick(
         .aria_label(format!("Choose {}", file.name))
         .aria_toggled(Toggled::from(on))
         .tab_index(0)
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|tick| tick.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -688,7 +689,7 @@ fn row(
         return row.into_any_element();
     };
     let all = beside.to_vec();
-    files::file_keys(row.cursor_pointer().tab_index(0), &item, cx)
+    files::file_keys(row.clickable().tab_index(0), &item, cx)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.preview_among(&item, From::Chat(all.clone()), window, cx);
         }))

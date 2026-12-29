@@ -1,4 +1,5 @@
 //! Invite people: several addresses at once, the role they get and the projects they start in.
+use crate::ui::Clickable as _;
 use domain::{
     Held, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole, RoleId,
     RoleKind, can_invite, can_invite_as, can_set_project_role, company_domain, invite_email,
@@ -615,7 +616,7 @@ fn roles(invite: &Invite, offers: &[Offer], page: &PageColors, cx: &mut Context<
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
                 .when(on, |row| row.bg(hov))
                 .hover(move |row| row.bg(hov))
-                .cursor_pointer()
+                .clickable()
                 .flex()
                 .items_center()
                 .gap(px(11.))

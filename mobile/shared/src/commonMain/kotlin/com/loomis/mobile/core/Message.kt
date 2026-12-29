@@ -35,6 +35,8 @@ import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.Same
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
+import com.loomis.mobile.ui.model.SprintTo
+import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TaskKind
@@ -47,6 +49,7 @@ import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.VoiceData
+import com.loomis.mobile.ui.model.WaitingOrder
 import com.loomis.mobile.ui.model.WorkspaceChoice
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
@@ -256,6 +259,30 @@ sealed interface Call {
     @Serializable
     @SerialName("RemovePlan")
     data class RemovePlan(val id: String) : Call
+
+    /** A new sprint, two weeks from the first free day. Replies with its id. */
+    @Serializable
+    @SerialName("MakeSprint")
+    data class MakeSprint(val project: String) : Call
+
+    /** It runs from today. */
+    @Serializable
+    @SerialName("StartSprint")
+    data class StartSprint(val id: String, val name: String, val goal: String, val ends: Int) : Call
+
+    /** An empty [name] lets it go by its number. */
+    @Serializable
+    @SerialName("EditSprint")
+    data class EditSprint(val id: String, val name: String, val goal: String, val starts: Int, val ends: Int) : Call
+
+    @Serializable
+    @SerialName("CompleteSprint")
+    data class CompleteSprint(val id: String, val to: SprintTo) : Call
+
+    /** Its tasks go back to the backlog. */
+    @Serializable
+    @SerialName("RemoveSprint")
+    data class RemoveSprint(val id: String) : Call
 
     /** Marks a release as out today. Its unfinished tasks go to the release [rest]: itself keeps them, null takes them out. */
     @Serializable
@@ -785,6 +812,11 @@ sealed interface Screen {
     @SerialName("Documents")
     data class Documents(val id: String) : Screen
 
+    /** The sprints of a project and its backlog, that one read in [order]. */
+    @Serializable
+    @SerialName("Sprints")
+    data class Sprints(val id: String, val order: WaitingOrder = WaitingOrder.Yours) : Screen
+
     @Serializable
     @SerialName("Inbox")
     data object Inbox : Screen
@@ -881,6 +913,7 @@ sealed interface Event {
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
     data class Documents(val data: DocumentsData) : Event
+    data class Sprints(val data: SprintsData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -916,6 +949,7 @@ sealed interface Event {
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
+                "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))

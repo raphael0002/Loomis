@@ -154,6 +154,7 @@ private fun ProjectPages(project: String) {
         maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 2 else 4,
     ) {
         val each = Modifier.weight(1f)
+        PageTile(Icons.Sprint, "Sprints", each) { go.sprints(project) }
         PageTile(Icons.Timeline, "Timeline", each) { go.timeline(project) }
         PageTile(Icons.Milestone, "Milestones", each, late) { go.plans(project) }
         PageTile(Icons.Folder, "Documents", each) { go.documents(project) }

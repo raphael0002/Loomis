@@ -1,6 +1,7 @@
 //! The collapsed sidebar: a 68 px rail of icons, each named in a tooltip.
 use crate::keys::hint;
 use crate::scale::px;
+use crate::ui::Clickable as _;
 use crate::ui::tokens;
 use gpui_kit::{
     Div, ElementId, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -18,8 +19,8 @@ use crate::{
     theme::{self, Palette},
     ui,
     views::{
-        ColumnLeft, ColumnRight, CreateIssue, OpenHome, OpenInbox, OpenInsights, OpenMyIssues,
-        OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, mine::Kind,
+        ColumnLeft, ColumnRight, CreateIssue, OpenChat, OpenHome, OpenInbox, OpenInsights,
+        OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, mine::Kind,
         planning::issue_key, time::Run,
     },
 };
@@ -58,7 +59,7 @@ fn button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
         .child(ui::hover_fill(
             (ElementId::from(id), "fill"),
@@ -101,7 +102,7 @@ fn create_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .child(ui::hover_fill(
@@ -134,7 +135,7 @@ fn expand_button(focus: &FocusHandle, p: &Palette) -> Stateful<Div> {
     .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
 }
 
-/// The Inbox button's unread dot, ringed in the rail's background.
+/// The unread dot of Inbox and Chat, ringed in the rail's background.
 fn unread_dot(p: &Palette) -> Div {
     div()
         .absolute()
@@ -155,7 +156,8 @@ fn pages(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let stops = page_stops(this, &this.sidebar.rail_pages, window);
-    let unread = this.waiting_counts().to_me > 0;
+    let counts = this.waiting_counts();
+    let (unread, to_me) = (counts.activity > 0, counts.to_me > 0);
     let people = this.has_work_page().then(|| {
         button(
             "rail-people",
@@ -185,18 +187,32 @@ fn pages(
                 "Inbox, G then I"
             },
             Icon::Inbox,
-            this.inbox.is_some(),
+            this.on_inbox(),
             &stops[1],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
         .when(unread, |b| b.child(unread_dot(p))),
         button(
+            "rail-chat",
+            if to_me {
+                "Chat, unread, G then C"
+            } else {
+                "Chat, G then C"
+            },
+            Icon::Chat,
+            this.on_chat(),
+            &stops[2],
+            p,
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChat), cx))
+        .when(to_me, |b| b.child(unread_dot(p))),
+        button(
             "rail-my-issues",
             "My tasks, G then M",
             Icon::Tasks,
             this.showing(Kind::MyIssues),
-            &stops[2],
+            &stops[3],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx)),
@@ -205,7 +221,7 @@ fn pages(
             "Timesheet, G then T",
             Icon::Clock,
             this.timesheet.is_some(),
-            &stops[3],
+            &stops[4],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
@@ -214,7 +230,7 @@ fn pages(
             "Reports, G then R",
             Icon::Reports,
             this.reports.is_some(),
-            &stops[4],
+            &stops[5],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
@@ -223,7 +239,7 @@ fn pages(
             hint("Insights, Ctrl+Shift+I"),
             Icon::Insights,
             this.insights.is_some(),
-            &stops[5],
+            &stops[6],
             p,
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
@@ -235,7 +251,7 @@ fn pages(
         hint("Settings, Ctrl+Shift+M"),
         Icon::Settings,
         this.people.is_some(),
-        &stops[7],
+        &stops[8],
         p,
     )
     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))]);
@@ -312,7 +328,7 @@ fn shortcuts(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .clickable()
                 .when(current, |b| b.bg(tokens::sidebar(p.mode).act))
                 .child(ui::hover_fill(
                     (
@@ -366,7 +382,7 @@ fn timer(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Stat
             .role(Role::Link)
             .aria_label(label.clone())
             .track_focus(&focus)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx))
             .flex_none()
@@ -506,7 +522,7 @@ fn account(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .rounded_full()
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .cursor_pointer()
+        .clickable()
         .focus_visible(move |style| style.border_color(ring))
         .aria_expanded(open)
         .on_click(title_bar::opens(Menu::Account, cx))

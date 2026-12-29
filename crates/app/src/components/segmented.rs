@@ -2,6 +2,7 @@
 //! (`Main.dc.html:84-86`, the `SEG` helper at `Backlog.dc.html:117`). The others are muted and
 //! turn `tx` under the pointer; nothing animates.
 use crate::scale::px;
+use crate::ui::Clickable as _;
 use gpui_kit::{
     BoxShadow, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*,
     transparent_black,
@@ -78,7 +79,7 @@ pub(crate) fn tab(
         .gap(px(6.))
         .text_size(px(text))
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
+        .clickable()
         .map(|tab| {
             if selected {
                 tab.bg(t.seg_on).text_color(t.tx).shadow(raised(mode))

@@ -1,4 +1,5 @@
 //! What on Insights is worth a look (`Insights.dc.html:145-149`).
+use crate::ui::Clickable as _;
 use std::collections::HashSet;
 
 use domain::{Money, ProjectId, review_is_slowest, stands_out};
@@ -204,7 +205,7 @@ fn dismiss_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .opacity(0.)
         .group_hover(group, |button| button.opacity(1.))
         .focus_visible(|button| button.opacity(1.).border_color(tokens::FOCUS_RING))
@@ -242,7 +243,7 @@ fn finding_row(
         .flex()
         .items_center()
         .gap(px(5.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.info_fg)

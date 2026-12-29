@@ -4,6 +4,7 @@
 //! what is worth a look; then its tasks by status and how long each took, and where the time
 //! goes. D sets the project's dates. The server works the figures out and `domain` the weekly measures; this
 //! file lays them out.
+use crate::ui::Clickable as _;
 use std::cmp::Ordering;
 
 use crate::scale::px;
@@ -1102,7 +1103,7 @@ fn strip(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .cursor_pointer()
+                .clickable()
                 .bg(if on { page.card } else { page.thead })
                 .hover(move |tile| tile.bg(page.row_hov_card))
                 .when(at > 0, |tile| {

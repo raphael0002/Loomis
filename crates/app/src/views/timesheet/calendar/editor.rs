@@ -1,6 +1,7 @@
 //! The calendar's popover: what an entry says and what can be done to it, or a new entry on the
 //! hours just drawn.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use domain::{
     NOTE_MAX, TimeEntryId, clock_text, day_clock_text, parse_clock, parse_day_time, start_fits,
     total_text,
@@ -96,7 +97,7 @@ impl Editor {
         let start = if start.trim().is_empty() {
             None
         } else {
-            Some(parse_clock(&start).ok_or("Type a start like 9:30 or 2:15 PM")?)
+            Some(parse_clock(&start).ok_or("Type a start like 9:30 or 2:15 pm")?)
         };
         let minutes = parse_day_time(&self.length.read(cx).value())
             .ok()
@@ -572,7 +573,7 @@ fn bill_box(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Stateful<Div> {
         .items_center()
         .gap(px(9.))
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(|this, _, _, cx| {
             if let Some(editor) = this.editor() {
@@ -628,7 +629,7 @@ fn task_field(scene: &Scene<'_>, cx: &mut Context<Workspace>) -> Div {
         .items_center()
         .gap(px(8.))
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(|this, _, window, cx| {

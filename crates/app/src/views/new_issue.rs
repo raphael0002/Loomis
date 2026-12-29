@@ -1,6 +1,7 @@
 //! The New task modal (`Main.dc.html:301-318`): where the task goes, its title, the status it
 //! starts in, who it is for, when it is due and the milestone and release it goes into. Enter in the title or Ctrl+Enter anywhere creates, as Create task
 //! does; Esc, Close and Cancel put it away.
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use crate::scale::px;
@@ -458,7 +459,7 @@ fn chip(
         .bg(if on { page.seg } else { page.card })
         .text_size(px(12.5))
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
 }
 

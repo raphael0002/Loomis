@@ -1,5 +1,6 @@
 //! Picking tasks on the Sprints and Backlog pages, and changing the picked ones or the focused
 //! one: the property keys, the timer, the tick boxes and the bar over the page's foot.
+use crate::ui::Clickable as _;
 use domain::{Action, IssueId, TimeEntryId};
 use gpui_kit::{
     Div, FontWeight, Role, SharedString, Stateful, Toggled, Window,
@@ -213,7 +214,7 @@ pub(in crate::views) fn check(
         .role(Role::CheckBox)
         .aria_label(format!("Select {key}"))
         .aria_toggled(Toggled::from(picked))
-        .cursor_pointer()
+        .clickable()
         .when(!picked && !focused, |check| {
             check
                 .opacity(0.55)

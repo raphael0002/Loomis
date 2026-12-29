@@ -23,6 +23,7 @@ mod sound;
 mod storage;
 pub(super) mod work;
 
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{
@@ -67,7 +68,6 @@ use connections::Connecting;
 use invite::Invite;
 use members::Listed;
 use profile::Profile;
-pub(super) use profile::clock;
 pub(super) use roles::Roles;
 use storage::Storage;
 
@@ -866,7 +866,7 @@ fn section_item(
         .flex()
         .items_center()
         .gap(px(10.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.5))
         .text_color(ink)
         .map(|item| {
