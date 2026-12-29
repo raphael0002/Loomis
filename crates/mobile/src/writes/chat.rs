@@ -139,12 +139,14 @@ pub(super) fn post(model: &Model, view: &View, call: Call) -> Result<Op, String>
     let carries = !files.is_empty() || task.is_some();
     let (text, mentions) = written(model, view, channel, &text, &mentions, None, carries)?;
     let thread = thread.map(|id| root_of(model, channel, id)).transpose()?;
-    // What it replied to may be gone by now; the words still go out.
-    let reply_to = reply_to.filter(|id| {
-        model.message(*id).is_some_and(|row| {
+    // What it replied to may be gone by now; the words still go out. One that is only not on this
+    // phone yet is for the server to judge.
+    let reply_to = reply_to.filter(|&id| match model.message(id) {
+        Some(row) => {
             let beside = can_reply(thread, row.id, row.thread);
             row.channel == channel && beside && !row.deleted && row.event.is_none()
-        })
+        }
+        None => !model.is_absent(id),
     });
     Ok(Op::PostMessage {
         id: MessageId::from_uuid(Uuid::now_v7()),
