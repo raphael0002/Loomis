@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
+import com.loomis.mobile.ui.model.Document
 import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.FileFacts
 import com.loomis.mobile.ui.model.FileKind
@@ -185,7 +186,7 @@ internal fun LazyListScope.files(data: TaskData, sheets: Sheets<FileOver>) {
 }
 
 @Composable
-private fun File.about(): String =
+internal fun File.about(): String =
     listOfNotNull(fileSize(size), by?.first, createdMs?.let { moment(it, LocalHere.current).inside }).joinToString(", ")
 
 /** The sheets about the files of a task. */
@@ -218,7 +219,7 @@ internal fun FileSheets(sheets: Sheets<FileOver>, data: TaskData) {
 
 /** What can be done to one file, wherever it is shown. */
 @Composable
-private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver) {
+private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver, onDeleted: () -> Unit = {}) {
     val actions = LocalActions.current
     val phone = LocalPhone.current
     when (sheet) {
@@ -239,7 +240,7 @@ private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver) {
             "Delete this file?",
             "“${sheet.file.name}” goes to the trash for everyone. You can restore it from there.",
             "Delete file",
-            { actions.send(Call.TrashFile(sheet.file.id, true), "Moved to the trash") },
+            { actions.send(Call.TrashFile(sheet.file.id, true), "Moved to the trash") { onDeleted() } },
             sheets::closed,
         )
         else -> {}
@@ -247,7 +248,7 @@ private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver) {
 }
 
 @Composable
-private fun RenameSheet(file: File, onClosed: () -> Unit) {
+internal fun RenameSheet(file: File, onClosed: () -> Unit) {
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
     val focus = remember { FocusRequester() }
@@ -285,27 +286,31 @@ private fun TrashSheet(files: List<File>, onClosed: () -> Unit) {
     }
 }
 
-private fun Actions.download(file: File, phone: Phone) {
+internal fun Actions.download(file: File, phone: Phone) {
     say("Downloading ${file.name}")
     save(file, phone, outside = false) { path ->
         phone.keep(path) { kept -> if (kept) say("Downloaded ${file.name}") else refuse("This phone could not keep the file") }
     }
 }
 
-private fun Actions.openOutside(file: File, phone: Phone) =
+internal fun Actions.openOutside(file: File, phone: Phone) =
     save(file, phone, outside = true) { path -> if (!phone.open(path)) refuse("No app on this phone opens that") }
 
 private fun Actions.save(file: File, phone: Phone, outside: Boolean, then: (String) -> Unit) =
     send(Call.SaveFile(file.id, file.name, phone.outbox(file.id), outside)) { reply: Reply -> reply.read(String.serializer())?.let(then) }
 
-/** Files on the whole phone, one beside the other. Those of a [task] are what it has now, [sent] stands in until it is here. */
+/** Files on the whole phone, one beside the other. Those of a [task] are what it has now, [sent] stands in until it is here. The documents of a [project] have the names they have now. The first one shown opens [atPage]. */
 @Composable
-internal fun FilesPage(sent: List<File>, at: String, task: String?) {
+internal fun FilesPage(sent: List<File>, at: String, task: String?, project: String?, atPage: Int) {
     if (task != null) Watch(Screen.Task(task))
+    if (project != null) Watch(Screen.Documents(project))
     val go = LocalGo.current
     val phone = LocalPhone.current
-    val open by LocalActions.current.loomis.openTasks.collectAsStateWithLifecycle()
-    val files = task?.let(open::get)?.files ?: sent
+    val loomis = LocalActions.current.loomis
+    val open by loomis.openTasks.collectAsStateWithLifecycle()
+    val documents by loomis.openDocuments.collectAsStateWithLifecycle()
+    val named = project?.let(documents::get)?.items.orEmpty().filterIsInstance<Document.Paper>().associate { it.id to it.file }
+    val files = task?.let(open::get)?.files ?: sent.map { named[it.id] ?: it }
     LaunchedEffect(files.isEmpty()) { if (files.isEmpty()) go.back() }
     DisposableEffect(phone) {
         phone.lightBars(true)
@@ -316,7 +321,7 @@ internal fun FilesPage(sent: List<File>, at: String, task: String?) {
     var bar by rememberSaveable { mutableStateOf(true) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pages, key = { files.getOrNull(it)?.id ?: it }) { page ->
-            files.getOrNull(page)?.let { FilePage(it) { bar = !bar } }
+            files.getOrNull(page)?.let { FilePage(it, if (it.id == at) atPage else 1) { bar = !bar } }
         }
         val file = files.getOrNull(pages.currentPage)
         if (bar && file != null) {
@@ -333,26 +338,26 @@ internal fun FilesPage(sent: List<File>, at: String, task: String?) {
             }
         }
     }
-    sheets.open?.let { AboutFile(sheets, it) }
+    sheets.open?.let { AboutFile(sheets, it) { if (task == null) go.back() } }
 }
 
 private val BAR = 56.dp
 
 @Composable
-private fun FilePage(file: File, onTap: () -> Unit) = when {
-    file.kind == FileKind.Pdf -> Pages(file, onTap)
+private fun FilePage(file: File, page: Int, onTap: () -> Unit) = when {
+    file.kind == FileKind.Pdf -> Pages(file, page, onTap)
     file.pictured -> Picture(file, null, onTap)
     file.kind == FileKind.Text -> Words(file)
     else -> NoPicture(file)
 }
 
 @Composable
-private fun Pages(file: File, onTap: () -> Unit) {
+private fun Pages(file: File, start: Int, onTap: () -> Unit) {
     val loomis = LocalActions.current.loomis
-    // Until the server has counted them there is a first one.
-    var count by rememberSaveable { mutableIntStateOf(1) }
+    // Until the server has counted them there are those up to the one it opens at.
+    var count by rememberSaveable { mutableIntStateOf(start) }
     LaunchedEffect(file.id) { loomis.call(Call.AboutFile(file.id)).read(FileFacts.serializer())?.pages?.let { count = it } }
-    val pages = rememberPagerState { count }
+    val pages = rememberPagerState(start - 1) { count }
     Box(Modifier.fillMaxSize()) {
         VerticalPager(pages) { Picture(file, it + 1, onTap) }
         if (count > 1) FilmName("Page ${pages.currentPage + 1} of $count", Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))

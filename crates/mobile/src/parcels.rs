@@ -1,11 +1,11 @@
-//! Files on their way into a chat or onto a task. Each waits on this phone with where it goes, also
-//! while the app is closed, until it is there.
+//! Files on their way into a chat, onto a task or among a project's documents. Each waits on this
+//! phone with where it goes, also while the app is closed, until it is there.
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
-use domain::{ChannelId, IssueId, MessageId};
+use domain::{AttachmentId, ChannelId, FolderId, IssueId, MessageId, ProjectId};
 use protocol::AttachTo;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -47,6 +47,12 @@ pub(crate) enum To {
         reply_to: Option<MessageId>,
         quiet: bool,
     },
+    Document {
+        project: ProjectId,
+        folder: Option<FolderId>,
+        /// The file whose place it takes.
+        replaces: Option<AttachmentId>,
+    },
 }
 
 impl To {
@@ -54,6 +60,11 @@ impl To {
         match self {
             Self::Task { task } => AttachTo::Issue(task),
             Self::Chat { channel, .. } => AttachTo::Channel(channel),
+            Self::Document {
+                folder: Some(folder),
+                ..
+            } => AttachTo::Folder(folder),
+            Self::Document { project, .. } => AttachTo::Project(project),
         }
     }
 }
@@ -201,6 +212,25 @@ impl Parcels {
 
     pub(crate) fn onto_task(&self, id: IssueId) -> Vec<Going> {
         self.going(|to| matches!(to, To::Task { task } if task == id))
+    }
+
+    pub(crate) fn among_documents(&self, of: ProjectId) -> Vec<Going> {
+        self.going(|to| matches!(to, To::Document { project, .. } if project == of))
+    }
+
+    /// The names of the files on their way into one folder of a project.
+    pub(crate) fn names_into(&self, of: ProjectId, into: Option<FolderId>) -> Vec<&str> {
+        let here = |to| matches!(to, To::Document { project, folder, .. } if project == of && folder == into);
+        let going = self.all.iter().filter(|one| here(one.to));
+        going.map(|one| one.name.as_str()).collect()
+    }
+
+    /// The files that take the place of another, each with that one.
+    pub(crate) fn replaced(&self) -> impl Iterator<Item = (Uuid, AttachmentId)> {
+        self.all.iter().filter_map(|one| match one.to {
+            To::Document { replaces, .. } => Some((one.id, replaces?)),
+            To::Task { .. } | To::Chat { .. } => None,
+        })
     }
 
     fn going(&self, here: impl Fn(To) -> bool) -> Vec<Going> {

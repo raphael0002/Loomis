@@ -189,7 +189,10 @@ private data class WatchRoute(val user: String)
 
 /** [files] as JSON: a page can only be asked for with plain words. */
 @Serializable
-private data class FilesRoute(val files: String, val at: String, val task: String?)
+private data class FilesRoute(val files: String, val at: String, val task: String?, val project: String?, val page: Int)
+
+@Serializable
+private data class DocumentsRoute(val project: String)
 
 /** The call, or a screen that is shared in it. */
 private val NavDestination.ofCall: Boolean get() = hasRoute<CallRoute>() || hasRoute<WatchRoute>()
@@ -380,8 +383,9 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun leaveWatch() {
                 if (nav.currentBackStackEntry?.destination?.hasRoute<WatchRoute>() == true) nav.popBackStack()
             }
-            override fun files(files: List<File>, at: String, task: String?) =
-                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files), at, task)) { launchSingleTop = true }
+            override fun files(files: List<File>, at: String, task: String?, project: String?, page: Int) =
+                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files), at, task, project, page)) { launchSingleTop = true }
+            override fun documents(project: String) = nav.navigate(DocumentsRoute(project)) { launchSingleTop = true }
             override fun dial(person: Person, status: Status) =
                 if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
             override fun invite(channel: String, one: Invitee) =
@@ -396,6 +400,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Task -> "That task is no longer here".takeIf { entry.taskId == screen.id }
                 is Screen.Chat -> "That chat is no longer here".takeIf { entry.chat == screen }
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
+                is Screen.Documents -> "That project is no longer here".takeIf { entry.documents == screen.id }
                 is Screen.Project, is Screen.Timeline -> {
                     val id = (screen as? Screen.Project)?.id ?: (screen as Screen.Timeline).id
                     if (place.project == id) place.project = null
@@ -579,6 +584,7 @@ internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat
 
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
+private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
 private val NavBackStackEntry.chat: Screen.Chat? get() = if (destination.hasRoute<ChatRoute>()) toRoute<ChatRoute>().let { Screen.Chat(it.channel, it.thread) } else null
 
 /** Pages slide over the tabs from the side and back out. The timer opens out of its place above the bar. */
@@ -604,6 +610,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<MainRoute> { Main(place) }
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
+        composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
         composable<ChatRoute> { entry ->
             val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }
@@ -612,7 +619,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TimerRoute> { TimerPage(transition) }
         composable<CallRoute> { CallPage() }
         composable<WatchRoute> { WatchPage(it.toRoute<WatchRoute>().user) }
-        composable<FilesRoute> { entry -> entry.toRoute<FilesRoute>().let { FilesPage(LoomisJson.decodeFromString(FileList, it.files), it.at, it.task) } }
+        composable<FilesRoute> { entry -> entry.toRoute<FilesRoute>().let { FilesPage(LoomisJson.decodeFromString(FileList, it.files), it.at, it.task, it.project, it.page) } }
     }
 }
 

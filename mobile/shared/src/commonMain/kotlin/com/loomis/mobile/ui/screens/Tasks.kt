@@ -72,6 +72,7 @@ internal fun TasksScreen(place: Place) {
         if (projects != null && chosen != null) {
             item("projects") { ProjectChips(projects, chosen.id) { place.project = it } }
             item("plans") { PlansEntry(chosen.id) }
+            item("documents") { DocumentsEntry(chosen.id) }
         }
     }
     val fresh = place.view to chosen?.id

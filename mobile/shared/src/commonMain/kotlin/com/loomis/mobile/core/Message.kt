@@ -5,7 +5,9 @@ import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmailChoices
+import com.loomis.mobile.ui.model.FileKind
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Keep
@@ -13,6 +15,7 @@ import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.ListData
+import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
@@ -26,6 +29,7 @@ import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
+import com.loomis.mobile.ui.model.Same
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.StatusTexts
@@ -33,6 +37,7 @@ import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TasksTo
+import com.loomis.mobile.ui.model.Thing
 import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
@@ -504,6 +509,48 @@ sealed interface Call {
     @SerialName("AddFile")
     data class AddFile(val task: String, val name: String, val path: String) : Call
 
+    /** The documents of a project show like this from now on. */
+    @Serializable
+    @SerialName("ShowDocuments")
+    data class ShowDocuments(val project: String, val looking: Looking) : Call
+
+    @Serializable
+    @SerialName("MakeFolder")
+    data class MakeFolder(val project: String, val parent: String?, val name: String) : Call
+
+    @Serializable
+    @SerialName("RenameFolder")
+    data class RenameFolder(val id: String, val name: String) : Call
+
+    /** Replies with a list of [com.loomis.mobile.ui.model.FolderPlace]: the tree, with where all of these can go. */
+    @Serializable
+    @SerialName("PlacesFor")
+    data class PlacesFor(val things: List<Thing>) : Call
+
+    /** With no [folder] they go to the top of the project. */
+    @Serializable
+    @SerialName("MoveDocuments")
+    data class MoveDocuments(val things: List<Thing>, val folder: String?) : Call
+
+    /** Moves them to the trash, or brings them back. */
+    @Serializable
+    @SerialName("TrashDocuments")
+    data class TrashDocuments(val things: List<Thing>, val on: Boolean) : Call
+
+    @Serializable
+    @SerialName("EraseDocuments")
+    data class EraseDocuments(val things: List<Thing>) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Taken] and adds nothing when the name is taken and [same] does not say what then. */
+    @Serializable
+    @SerialName("AddDocument")
+    data class AddDocument(val project: String, val folder: String?, val name: String, val path: String, val same: Same? = null) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.FoundFiles], of one project or of all. */
+    @Serializable
+    @SerialName("SearchFiles")
+    data class SearchFiles(val query: String, val project: String? = null, val kind: FileKind? = null, val person: String? = null) : Call
+
     /** An ending that is not typed stays. */
     @Serializable
     @SerialName("RenameFile")
@@ -676,6 +723,11 @@ sealed interface Screen {
     @SerialName("Plans")
     data class Plans(val id: String) : Screen
 
+    /** A project's documents, shown as [Call.ShowDocuments] says. */
+    @Serializable
+    @SerialName("Documents")
+    data class Documents(val id: String) : Screen
+
     @Serializable
     @SerialName("Inbox")
     data object Inbox : Screen
@@ -767,6 +819,7 @@ sealed interface Event {
     data class List(val data: ListData) : Event
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
+    data class Documents(val data: DocumentsData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -799,6 +852,7 @@ sealed interface Event {
                 "List" -> List(read(ListData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
+                "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))

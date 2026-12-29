@@ -13,15 +13,17 @@ use protocol::{AttachmentRow, IssueRow, LabelRow, MessageRow, ProjectRow, StateR
 
 use crate::{
     message::{
-        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Options,
-        Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData, ReactionCount,
-        Screen, SearchHits, Showing, State, Task, TaskData, TaskFile, TaskGroup, TasksData,
+        Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Looking,
+        Options, Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData,
+        ReactionCount, Screen, SearchHits, Showing, State, Task, TaskData, TaskFile, TaskGroup,
+        TasksData,
     },
     rich::Texts,
 };
 
 mod calls;
 mod chat;
+mod documents;
 pub(crate) mod home;
 mod listing;
 mod plans;
@@ -54,7 +56,10 @@ pub(crate) struct View<'a> {
     handles: OnceCell<HashMap<String, UserId>>,
     pub(crate) texts: Texts,
     pub(crate) showings: HashMap<ProjectId, Showing>,
+    pub(crate) lookings: HashMap<ProjectId, Looking>,
 }
+
+pub(crate) use documents::passes;
 
 impl<'a> View<'a> {
     pub(crate) fn new(model: &'a Model) -> Self {
@@ -85,6 +90,7 @@ impl<'a> View<'a> {
             handles: OnceCell::new(),
             texts: Texts::default(),
             showings: HashMap::new(),
+            lookings: HashMap::new(),
         }
     }
 
@@ -104,6 +110,9 @@ impl<'a> View<'a> {
                 .timeline(id)
                 .map_or(Event::Gone { screen }, Event::Timeline),
             Screen::Plans { id } => self.plans(id).map_or(Event::Gone { screen }, Event::Plans),
+            Screen::Documents { id } => self
+                .documents(id)
+                .map_or(Event::Gone { screen }, Event::Documents),
             Screen::Inbox => Event::Inbox(self.inbox()),
             Screen::Chats => Event::Chats(self.chats()),
             Screen::Chat { channel, thread } => self
@@ -185,13 +194,16 @@ impl<'a> View<'a> {
     }
 
     fn task_files(&self, files: Vec<&AttachmentRow>) -> Vec<TaskFile> {
-        let one = |row: &AttachmentRow| TaskFile {
+        files.into_iter().map(|row| self.task_file(row)).collect()
+    }
+
+    fn task_file(&self, row: &AttachmentRow) -> TaskFile {
+        TaskFile {
             file: file(row.id, &row.name, row.size, &row.mime),
             by: self.person(row.uploader),
             created_ms: row.created_ms,
             can_change: self.may_change(row),
-        };
-        files.into_iter().map(one).collect()
+        }
     }
 
     pub(crate) fn tracks(&self) -> bool {

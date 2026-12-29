@@ -167,8 +167,9 @@ interface Go {
     fun watch(user: String)
     fun leaveWatch()
 
-    /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. */
-    fun files(files: List<File>, at: String, task: String? = null)
+    /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. The one shown can open at a [page]; documents belong to a [project]. */
+    fun files(files: List<File>, at: String, task: String? = null, project: String? = null, page: Int = 1)
+    fun documents(project: String)
 
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)

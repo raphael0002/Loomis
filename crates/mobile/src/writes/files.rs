@@ -3,7 +3,7 @@ use client::{Engine, Model};
 use domain::{Action, AttachmentId, IssueId, MessageId, can_post, file_rename};
 use protocol::{AttachmentRow, Op};
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, chat, permit};
+use super::{GONE, NOT_ALLOWED, UNEXPECTED, chat, documents::may_add, permit};
 use crate::{
     message::Call,
     parcels::{Parcel, To},
@@ -29,7 +29,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     }])
 }
 
-fn change<'a>(
+pub(super) fn change<'a>(
     model: &'a Model,
     view: &View,
     id: AttachmentId,
@@ -48,6 +48,9 @@ pub(crate) fn may_upload(engine: &Engine, to: &To) -> Result<(), &'static str> {
     match *to {
         To::Chat { channel, .. } => chat::open_room(&model, channel, can_post),
         To::Task { task } => writes_on(&model, task),
+        To::Document {
+            project, folder, ..
+        } => may_add(&model, project, folder),
     }
 }
 

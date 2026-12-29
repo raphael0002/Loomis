@@ -34,8 +34,8 @@ use uuid::Uuid;
 use crate::{
     mentions::first_name,
     message::{
-        Call, Called, Door, Emoji, EmojiBook, Event, Link, LookShape, Looked, Mark, Newer, NotRung,
-        OwnStatus, Person, QuickText, Reply, Screen, Session, Showing, StatusTexts,
+        Call, Called, Door, Emoji, EmojiBook, Event, Link, LookShape, Looked, Looking, Mark, Newer,
+        NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, Showing, StatusTexts,
         WorkspaceChoice,
     },
     parcels::{Parcel, Parcels},
@@ -82,6 +82,7 @@ pub trait Host: Send + Sync + 'static {
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
 }
 
+mod documents;
 mod files;
 
 pub struct App {
@@ -192,6 +193,8 @@ enum Mail {
     Answer(i64, Answer),
     /// A file on this phone that can be sent.
     File(i64, Box<Parcel>, PathBuf),
+    /// What the server answered, to be put into words.
+    Worded(i64, documents::Worded),
     /// There is no smaller picture of a file; it goes there itself.
     Uncopied(i64, AttachmentId, PathBuf),
     /// How many percent of a file are sent, and what came of it.
@@ -259,6 +262,8 @@ struct Live {
     texts: Texts,
     /// How this person has the tasks of a project shown, until the app ends.
     showings: HashMap<ProjectId, Showing>,
+    /// How each project's documents show.
+    lookings: HashMap<ProjectId, Looking>,
     /// The call this phone is in, as the engine was told.
     in_call: Option<ChannelId>,
 }
@@ -418,6 +423,10 @@ impl Desk {
             Mail::Answer(id, answer) => self.answer(id, answer),
             Mail::File(id, parcel, path) => {
                 let answer = self.add_file(*parcel, &path);
+                self.answer(id, answer);
+            }
+            Mail::Worded(id, answer) => {
+                let answer = self.word(answer);
                 self.answer(id, answer);
             }
             Mail::Uncopied(id, file, path) => {
@@ -686,6 +695,7 @@ impl Desk {
             sending: None,
             texts: Texts::default(),
             showings: HashMap::new(),
+            lookings: HashMap::new(),
             in_call: None,
         });
         self.reason = None;
@@ -835,6 +845,7 @@ impl Desk {
                 let mut view = View::new(&model);
                 view.texts = texts;
                 view.showings = showings;
+                view.lookings.clone_from(&live.lookings);
                 let session = Event::Session(session(live, account, &view));
                 let screens = self.screens.iter();
                 let screens = screens.map(|&screen| {
@@ -844,6 +855,9 @@ impl Desk {
                             chat.going = live.parcels.into_chat(chat.chat.id, chat.thread);
                         }
                         Event::Task(task) => task.going = live.parcels.onto_task(task.task.id),
+                        Event::Documents(data) => {
+                            data.going = live.parcels.among_documents(data.project.id);
+                        }
                         _ => {}
                     }
                     (Some(screen), event)
@@ -1010,6 +1024,12 @@ impl Desk {
             | Call::ReadFile { .. }
             | Call::AboutFile { .. }
             | Call::SaveFile { .. }) => self.of_files(id, call),
+            call @ (Call::ShowDocuments { .. }
+            | Call::PlacesFor { .. }
+            | Call::MakeFolder { .. }
+            | Call::EraseDocuments { .. }
+            | Call::AddDocument { .. }
+            | Call::SearchFiles { .. }) => self.of_documents(id, call),
             // Joined on the page of an invitation, this phone has not heard of it yet.
             Call::SwitchWorkspace { id: to } if self.unknown(to) => {
                 self.load_workspaces(Some((id, to)));

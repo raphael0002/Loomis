@@ -2,19 +2,21 @@
 //! arrive on their own. A day is its number since 1970-01-01, times are milliseconds since then,
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, Health,
-    IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId, NotificationId, Notify, PictureId,
-    Presence, Priority, ProjectId, Reach, Reaction, RingsFrom, Shout, Show, Shown, StatusCategory,
-    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, usual_look,
+    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, FileKind,
+    FolderId, Health, IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId, NotificationId,
+    Notify, PictureId, Presence, Priority, ProjectId, Reach, Reaction, RingsFrom, Shout, Show,
+    Shown, StatusCategory, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, usual_look,
 };
 use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod documents;
 mod files;
 mod listing;
 mod voice;
 
+pub use documents::*;
 pub use files::*;
 pub use listing::*;
 pub use voice::*;
@@ -570,6 +572,64 @@ pub enum Call {
         folder: String,
         outside: bool,
     },
+    /// The documents of `project` show like this from now on.
+    ShowDocuments {
+        project: ProjectId,
+        looking: Looking,
+    },
+    /// A folder among the documents of a project, in `parent` or at the top. Replies with its id.
+    MakeFolder {
+        project: ProjectId,
+        #[serde(default)]
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    /// Replies with a list of `FolderPlace`: the tree, with where all of `things` can go.
+    PlacesFor {
+        things: Vec<Thing>,
+    },
+    /// Into a folder of the same project, or to its top.
+    MoveDocuments {
+        things: Vec<Thing>,
+        #[serde(default)]
+        folder: Option<FolderId>,
+    },
+    /// Moves them to the trash, or brings them back.
+    TrashDocuments {
+        things: Vec<Thing>,
+        on: bool,
+    },
+    /// They leave the server for good.
+    EraseDocuments {
+        things: Vec<Thing>,
+    },
+    /// Puts the file at `path` among the documents of a project, as `AddFile` does. Replies with
+    /// `Taken`, and adds nothing, when the folder has that name already and `same` does not say
+    /// what then.
+    AddDocument {
+        project: ProjectId,
+        #[serde(default)]
+        folder: Option<FolderId>,
+        name: String,
+        path: String,
+        #[serde(default)]
+        same: Option<Same>,
+    },
+    /// Replies with `FoundFiles`: those with the words of `query` in them that pass the filters, in
+    /// one project or all over the workspace. Without a connection there are none.
+    SearchFiles {
+        query: String,
+        #[serde(default)]
+        project: Option<ProjectId>,
+        #[serde(default)]
+        kind: Option<FileKind>,
+        #[serde(default)]
+        person: Option<UserId>,
+    },
     /// Replies with the id of the task with this key, or nothing while it may still arrive.
     FindTask {
         key: String,
@@ -699,6 +759,10 @@ pub enum Screen {
     Plans {
         id: ProjectId,
     },
+    /// A project's documents, shown as `ShowDocuments` says.
+    Documents {
+        id: ProjectId,
+    },
     Inbox,
     Chats,
     /// A channel, or the answers to one message in it.
@@ -743,6 +807,7 @@ pub enum Event {
     Task(Box<TaskData>),
     Timeline(TimelineData),
     Plans(PlansData),
+    Documents(DocumentsData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),

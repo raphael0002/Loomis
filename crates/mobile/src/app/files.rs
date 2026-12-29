@@ -88,7 +88,7 @@ impl Desk {
     }
 
     /// Checks a file beside this thread; `add_file` takes it from there.
-    fn check_file(&self, id: i64, parcel: Parcel, path: PathBuf) -> Result<(), String> {
+    pub(super) fn check_file(&self, id: i64, parcel: Parcel, path: PathBuf) -> Result<(), String> {
         may_upload(&self.live.as_ref().ok_or(SIGN_IN)?.engine, &parcel.to)?;
         let mail = self.mail.clone();
         self.runtime.spawn_blocking(move || {
@@ -136,20 +136,23 @@ impl Desk {
                 quiet,
                 ..Draft::default()
             },
-            To::Task { .. } => Draft::default(),
+            To::Task { .. } | To::Document { .. } => Draft::default(),
         })
     }
 
     /// Starts on the next file once there is a connection.
     pub(super) fn next_file(&mut self) {
+        self.replace_old();
         let Some(live) = &mut self.live else {
             return;
         };
         {
             let model = live.engine.model();
-            // A file stays among those on their way until its task has it, or its message is out.
+            // A file stays among those on their way until its place has it, or its message is out.
             live.parcels.arrived(|one| match one.to {
-                To::Task { .. } => model.attachment(AttachmentId::from_uuid(one.id)).is_some(),
+                To::Task { .. } | To::Document { .. } => {
+                    model.attachment(AttachmentId::from_uuid(one.id)).is_some()
+                }
                 To::Chat { .. } => model.message(MessageId::from_uuid(one.id)).is_some(),
             });
         }
@@ -187,7 +190,7 @@ impl Desk {
             let network = matches!(error, UploadError::Unreachable | UploadError::SignedOut);
             return self.not_sent(id, &not_sent(&parcel.name, &error.to_string()), network);
         }
-        if matches!(parcel.to, To::Task { .. }) {
+        if !matches!(parcel.to, To::Chat { .. }) {
             return self.landed(id);
         }
         let posted = file_message(&live.engine, &parcel).and_then(|ops| self.mutate(ops));
@@ -219,6 +222,9 @@ impl Desk {
                 channel, thread, ..
             } => open == Some((channel, thread)),
             To::Task { task } => self.screens.contains(&Screen::Task { id: task }),
+            To::Document { project, .. } => {
+                self.screens.contains(&Screen::Documents { id: project })
+            }
         });
         live.parcels.fail(id, why.to_owned(), network);
         if !shown {

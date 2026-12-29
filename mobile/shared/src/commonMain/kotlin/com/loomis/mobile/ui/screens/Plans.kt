@@ -108,17 +108,23 @@ internal fun PlansEntry(project: String) {
     val data = open[project]
     val next = data?.run { milestones + releases }?.filter { it.day != null && it.reach != Reach.Reached }?.minByOrNull { it.day ?: 0 }
     val detail = if (next != null) "${next.name}, ${next.whenWords(data.today)}" else "Goals to reach and versions to ship"
+    ProjectEntry(Icons.Milestone, "Milestones & releases", detail, { go.plans(project) }, if (next?.reach == Reach.Late) next.ink() else LoomisTheme.colors.quiet)
+}
+
+/** The way from a project's tasks to another of its pages. */
+@Composable
+internal fun ProjectEntry(icon: ImageVector, title: String, detail: String, onClick: () -> Unit, color: Color = LoomisTheme.colors.quiet) {
     val colors = LoomisTheme.colors
     Row(
-        Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp).fillMaxWidth().press({ go.plans(project) }, Corners.Control)
+        Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp).fillMaxWidth().press(onClick, Corners.Control)
             .background(colors.soft, Corners.Control).heightIn(min = 62.dp).padding(start = 16.dp, top = 9.dp, end = 14.dp, bottom = 9.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
-        Icon(Icons.Milestone, null, Modifier.size(21.dp), tint = colors.text2)
+        Icon(icon, null, Modifier.size(21.dp), tint = colors.text2)
         Column(Modifier.weight(1f)) {
-            Text("Milestones & releases", style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = if (next?.reach == Reach.Late) next.ink() else colors.quiet, style = type(13f, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = color, style = type(13f, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Next, null, Modifier.size(18.dp), tint = colors.quiet)
     }
