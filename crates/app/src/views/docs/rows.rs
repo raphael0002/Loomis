@@ -2,6 +2,7 @@
 use crate::ui::Clickable as _;
 use std::rc::Rc;
 
+use domain::ProjectId;
 use gpui_kit::{
     AnyElement, Div, FontWeight, Role, SharedString, Stateful, Toggled, div, prelude::*, relative,
     transparent_black,
@@ -37,6 +38,8 @@ const GAP: f32 = 14.;
 const CARD_HEIGHT: f32 = 180.;
 /// Type, Owner and Size leave a list narrower than this.
 const WIDE: f32 = 640.;
+/// How many documents Recently added shows, in one row.
+const RECENT: u16 = 4;
 /// The boxes to tick, before the columns.
 const BOXES: f32 = 34.;
 
@@ -88,7 +91,7 @@ pub(super) fn body(
             ),
             _ => (
                 "No documents yet",
-                "Members who edit this project's issues add them.",
+                "Members who edit this project's tasks add them.",
             ),
         };
         return kit::card(&page)
@@ -109,6 +112,45 @@ fn across(width: f32) -> u16 {
         .rev()
         .find(|n| f32::from(*n) * (CARD + GAP) - GAP <= width)
         .unwrap_or(1)
+}
+
+/// The newest documents as cards, whichever folder they are in.
+pub(super) fn recent(
+    this: &mut Workspace,
+    project: ProjectId,
+    (may, width): (bool, f32),
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let columns = across(width).min(RECENT);
+    let newest = this.newest_docs(project, columns.into());
+    if newest.is_empty() {
+        return None;
+    }
+    let shown = Shown {
+        may,
+        trash: false,
+        width,
+    };
+    let cards: Vec<_> = (newest.iter())
+        .map(|entry| card(this, entry, shown, p, cx))
+        .collect();
+    let section = div()
+        .id("docs-recent")
+        .role(Role::Group)
+        .aria_label("Recently added")
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens::page(p.mode).tx3)
+                .child("Recently added"),
+        )
+        .child(div().grid().grid_cols(columns).gap(px(GAP)).children(cards));
+    Some(rise("docs-recent-in", section, 0).into_any_element())
 }
 
 /// Everything as cards, the rows in view drawn.

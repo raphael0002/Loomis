@@ -2,7 +2,12 @@
 //! (`Documents.dc.html`, the library). Everyone who sees the project opens them; members who may
 //! edit its issues add, sort and remove them. Files and folders dropped from Explorer onto the page
 //! or one of its folders upload there.
-use std::{cell::RefCell, cmp::Ordering, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use domain::{
     Action, AttachmentId, Day, FileKind, Folder, FolderId, ProjectId, Target, UserId, can,
@@ -496,11 +501,7 @@ impl Workspace {
             documents
         };
         entries.extend(files.into_iter().filter(shown_file).map(|file| {
-            let owner = model.member(file.uploader).map(|member| Person {
-                user: member.user,
-                name: member.name.clone(),
-                slot: slots.get(&member.user).copied(),
-            });
+            let owner = owner(&model, &slots, file);
             Entry::file(file, owner, within(file.folder))
         }));
         let (column, down) = screen.look.sort;
@@ -513,6 +514,24 @@ impl Workspace {
                 .then_with(|| a.plain.cmp(&b.plain))
         });
         entries
+    }
+
+    /// The newest documents of all folders, over the list of the topmost one.
+    fn newest_docs(&self, project: ProjectId, most: usize) -> Vec<Entry> {
+        let top = self.docs.as_ref().is_some_and(|screen| {
+            screen.place == Place::In(None) && !screen.look.grid && !screen.searches()
+        });
+        if !top {
+            return Vec::new();
+        }
+        let model = self.engine.model();
+        let files = model.documents(project);
+        let slots = avatar_slots(&model);
+        let entries = files.into_iter().take(most).map(|file| {
+            let owner = owner(&model, &slots, file);
+            Entry::file(file, owner, None)
+        });
+        entries.collect()
     }
 
     fn pick_all_docs(&mut self, cx: &mut Context<Self>) {
@@ -552,6 +571,20 @@ impl Workspace {
     }
 }
 
+/// Who added a file.
+fn owner(
+    model: &client::Model,
+    slots: &HashMap<UserId, ui::Face>,
+    file: &AttachmentRow,
+) -> Option<Person> {
+    let member = model.member(file.uploader)?;
+    Some(Person {
+        user: member.user,
+        name: member.name.clone(),
+        slot: slots.get(&member.user).copied(),
+    })
+}
+
 /// The Docs page in place of the issues, when open.
 pub(super) fn render(
     this: &mut Workspace,
@@ -567,7 +600,7 @@ pub(super) fn render(
     let entries = this.entries(project);
     let width = this.page_width(window) - 56.;
     let main = may.then(|| tools::main(this, &p, cx)).flatten();
-    let header = project_header::top(this, project, ("docs-team", main), &p, cx);
+    let header = project_header::top(this, project, ("docs-team", main), window, &p, cx);
     let filled = this.docs_are_filled(project);
     let tree = (filled && width >= tree::FROM).then(|| tree::render(this, project, may, &page, cx));
     let trash = this.docs.as_ref()?.place == Place::Trash;
@@ -582,6 +615,7 @@ pub(super) fn render(
     let inside = inside::render(this, &page, cx);
     // Nothing has that name, and that is no news beside what was found inside.
     let named = !entries.is_empty() || inside.is_none();
+    let recent = rows::recent(this, project, (may, across), &p, cx);
     let body = named.then(|| rows::body(this, entries, (filled, may, across), &p, cx));
     let under = arriving(this, project, &p, cx);
     let under = (!under.is_empty()).then(|| kit::card(&page).p(px(6.)).children(under));
@@ -592,6 +626,7 @@ pub(super) fn render(
         .flex_col()
         .gap(px(14.))
         .children(under)
+        .children(recent)
         .children(body)
         .children(inside);
     let into = this.docs_folder();
