@@ -49,6 +49,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import com.loomis.mobile.ui.model.OwnEmoji
 
 val LoomisJson = Json {
     classDiscriminator = "t"
@@ -742,6 +743,10 @@ sealed interface Session {
         val mark: Mark = Mark(),
         /** Whether this person may change that mark. */
         val dresses: Boolean = false,
+        /** The workspace's own emoji, by name. */
+        val emoji: List<OwnEmoji> = emptyList(),
+        /** Whether this person may add and remove them. */
+        val addsEmoji: Boolean = false,
         val me: Person,
         val status: OwnStatus = OwnStatus(),
         val statusTexts: StatusTexts,

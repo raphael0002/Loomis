@@ -82,6 +82,7 @@ pub trait Host: Send + Sync + 'static {
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
 }
 
+mod emoji;
 mod extras;
 mod files;
 mod voice;
@@ -1616,6 +1617,8 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         dresses: model
             .actor(None)
             .is_some_and(|actor| can_run_workspace(&actor)),
+        emoji: emoji::own_emoji(model),
+        adds_emoji: emoji::adds_emoji(model),
         me: Box::new(view.person(model.me()).unwrap_or(Person {
             id: live.last.user,
             name: live.last.user_name.clone(),
@@ -1830,13 +1833,10 @@ fn in_chat(engine: &Engine, call: Call) -> Answer {
         }
         Call::FindEmoji { query } => {
             let tone = engine.tone();
-            let found = client::emoji::search(&query, EMOJI_FOUND);
-            done(
-                found
-                    .iter()
-                    .map(|one| Emoji::of(one, tone))
-                    .collect::<Vec<_>>(),
-            )
+            let mut found = emoji::found_emoji(&engine.model(), &query);
+            let usual = client::emoji::search(&query, EMOJI_FOUND);
+            found.extend(usual.iter().map(|one| Emoji::of(one, tone)));
+            done(found)
         }
         Call::OftenUsed => done(engine.often_used()),
         Call::UsedEmoji { emoji } => {

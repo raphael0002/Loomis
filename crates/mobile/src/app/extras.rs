@@ -43,6 +43,7 @@ impl Desk {
                 path,
             } => self.send_voice(id, channel, thread, path.into()),
             Extra::HearVoice { id: file } => self.hear_voice(id, file),
+            Extra::AddEmoji { .. } | Extra::RemoveEmoji { .. } => self.change_emoji(id, call),
             other => return Some(self.extra_write(other)),
         }
         .err()

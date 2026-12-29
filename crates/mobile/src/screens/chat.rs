@@ -319,7 +319,7 @@ impl View<'_> {
             mentions,
             body: self.text(row).blocks.clone(),
             said: self.said(row),
-            large: format::only_emoji(&row.text),
+            large: format::only_emoji(&self.smiling(&row.text)),
             event: row.event.map(|event| self.happened(row, event)),
             call: self.call_line(row),
             reply: self.reply(row),

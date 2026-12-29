@@ -805,6 +805,12 @@ pub enum Session {
         mark: Mark,
         /// Whether this person may change that mark.
         dresses: bool,
+        /// The workspace's own emoji, by name.
+        #[serde(default)]
+        emoji: Vec<OwnEmoji>,
+        /// Whether this person may add and remove them.
+        #[serde(default)]
+        adds_emoji: bool,
         me: Box<Person>,
         /// What they set their status to.
         status: OwnStatus,

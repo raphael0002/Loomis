@@ -95,6 +95,7 @@ sealed interface Over {
     data object Email : Over
 
     /** This person's picture, or what stands for the [workspace]. */
+    data object OwnEmoji : Over
     data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over

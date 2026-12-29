@@ -81,6 +81,7 @@ import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import com.loomis.mobile.ui.model.Unsent
+import com.loomis.mobile.ui.parts.PicturedText
 
 /** How many places a message goes to at once; the core checks it too. */
 private const val FORWARD_MAX = 5
@@ -196,7 +197,7 @@ internal fun WhoSheet(message: Message, onClosed: () -> Unit) {
         LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 22.dp)) {
             all.forEach { one ->
                 item(one.emoji) {
-                    Text("${one.emoji} ${one.people.size}", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp).semantics { heading() }, style = type(17f, Strong))
+                    PicturedText("${one.emoji} ${one.people.size}", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp).semantics { heading() }, style = type(17f, Strong))
                 }
                 items(one.people, key = { one.emoji + it.id }) { person -> SheetRow(person.name, mark = { Avatar(person, size = 34.dp) }, onClick = null) }
             }

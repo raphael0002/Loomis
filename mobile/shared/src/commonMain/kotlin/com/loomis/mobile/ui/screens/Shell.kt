@@ -162,6 +162,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
+import com.loomis.mobile.ui.parts.LocalOwnEmoji
 
 @Serializable
 private data object MainRoute
@@ -485,7 +486,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
         sheets.show(Over.Update(found))
     }
 
-    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices()) {
+    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices(), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
         // What sheets and tabs open with is there before they do, so none of them starts empty and jumps.
@@ -513,6 +514,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 Over.Account -> AccountSheet(prefs, closed)
                 Over.Email -> EmailSheet(closed)
                 is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
+                Over.OwnEmoji -> OwnEmojiSheet(closed)
                 Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, sheet.parent, closed)

@@ -1,5 +1,5 @@
 //! What was found in the chats.
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use domain::{Actor, ChannelId, MessageId, Room, UserId, can_close_poll, can_vote, poll_open};
 use protocol::{MessageRow, MessageSearch, MessagesFound};
@@ -84,6 +84,26 @@ impl View<'_> {
             ends_ms: poll.ends_ms,
             can_vote: open && me.is_some_and(|(me, room)| can_vote(me, room)),
             can_end: open && me.is_some_and(|(me, room)| can_close_poll(me, room, row.author)),
+        })
+    }
+
+    /// `text` with a usual emoji for each of the workspace's own.
+    pub(super) fn smiling<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        if !text.contains(':') {
+            return text.into();
+        }
+        let own = self
+            .model
+            .workspace()
+            .into_iter()
+            .flat_map(|row| &row.emoji);
+        own.fold(text.into(), |text, emoji| {
+            let written = format!(":{}:", emoji.name);
+            if text.contains(&written) {
+                text.replace(&written, "\u{1f600}").into()
+            } else {
+                text
+            }
         })
     }
 

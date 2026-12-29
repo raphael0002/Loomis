@@ -86,7 +86,9 @@ import com.loomis.mobile.ui.parts.EmojiPill
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.LocalOwnEmoji
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.PicturedText
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Swipe
 import com.loomis.mobile.ui.parts.Swiped
@@ -95,6 +97,8 @@ import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.moment
+import com.loomis.mobile.ui.parts.ownPictures
+import com.loomis.mobile.ui.parts.pictured
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.tap
@@ -192,7 +196,7 @@ private fun Said(message: Message, talk: Talk) {
     val colors = LoomisTheme.colors
     val touch = remember(message.body, message.shared) { Touch() }
     if (message.large && message.shared == null) {
-        Box(Modifier.message(message, talk, touch)) { Text(message.text, style = type(38f, line = 1.25f)) }
+        Box(Modifier.message(message, talk, touch)) { PicturedText(message.text, style = type(38f, line = 1.25f)) }
     } else if (message.text.isNotEmpty() || message.shared != null) {
         val shape = if (message.mine) OwnShape else TheirShape
         Column(
@@ -465,15 +469,17 @@ private fun Passed(quote: Quote, ink: Color, own: Boolean, talk: Talk, touch: To
 private fun Words(body: List<Block>, ink: Color, own: Boolean, touch: Touch, onFollow: (Follow) -> Unit, name: String = "", edited: Boolean = false) {
     val style = type(15.5f).copy(textDirection = TextDirection.Content)
     val look = look(ink, own)
+    val faces = LocalOwnEmoji.current
+    val pictures = ownPictures()
     val line: @Composable (List<Span>, String, Modifier) -> Unit = { spans, at, modifier ->
         val run = remember { Line() }
-        val (text, leads) = look.text(spans, name + at, touch, onFollow)
+        val (text, leads) = look.text(spans, name + at, touch, onFollow, faces)
         run.leads = leads
         DisposableEffect(touch, run) {
             touch.lines += run
             onDispose { touch.lines -= run }
         }
-        Text(text, modifier.onGloballyPositioned { run.place = it }, ink, style = style, onTextLayout = { run.layout = it })
+        Text(text, modifier.onGloballyPositioned { run.place = it }, ink, style = style, inlineContent = pictures, onTextLayout = { run.layout = it })
     }
     body.forEachIndexed { i, block ->
         when (block) {
@@ -513,13 +519,13 @@ private fun look(ink: Color, own: Boolean): Look {
     }
 }
 
-private fun Look.text(spans: List<Span>, at: String, touch: Touch, onFollow: (Follow) -> Unit): Pair<AnnotatedString, List<Lead>> {
+private fun Look.text(spans: List<Span>, at: String, touch: Touch, onFollow: (Follow) -> Unit, faces: Map<String, String>): Pair<AnnotatedString, List<Lead>> {
     val all = mutableListOf<Lead>()
-    val text = buildAnnotatedString { put(this@text, spans, at, touch, onFollow, all) }
+    val text = buildAnnotatedString { put(this@text, spans, at, touch, onFollow, all, faces) }
     return text to all
 }
 
-private fun AnnotatedString.Builder.put(look: Look, spans: List<Span>, at: String, touch: Touch, onFollow: (Follow) -> Unit, all: MutableList<Lead>) = with(look) {
+private fun AnnotatedString.Builder.put(look: Look, spans: List<Span>, at: String, touch: Touch, onFollow: (Follow) -> Unit, all: MutableList<Lead>, faces: Map<String, String>) = with(look) {
     spans.forEachIndexed { i, span ->
         val place = "$at/$i"
         val from = length
@@ -539,7 +545,7 @@ private fun AnnotatedString.Builder.put(look: Look, spans: List<Span>, at: Strin
             fontSize = if (span.code) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
             textDecoration = if (lines.isEmpty()) null else TextDecoration.combine(lines),
         )
-        withStyle(style) { append(span.text) }
+        withStyle(style) { if (span.code) append(span.text) else pictured(span.text, faces) }
         if (leads != null) all += Lead(from, length) { onFollow(leads) }
     }
 }

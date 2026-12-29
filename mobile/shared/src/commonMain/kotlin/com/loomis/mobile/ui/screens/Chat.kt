@@ -139,6 +139,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
+import com.loomis.mobile.ui.parts.PicturedText
 
 /** The same person within this time stands under one name. */
 private const val GROUPED_MS = 7 * 60_000L
@@ -670,12 +671,12 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             is ChatOver.React -> EmojiSheet("React", { emoji ->
                 val on = sheet.message.reactions.none { it.emoji == emoji && it.mine }
                 actions.send(Call.ReactMessage(sheet.message.id, emoji, on))
-            }, sheets::closed)
+            }, own = true, sheets::closed)
             ChatOver.Smile -> EmojiSheet("Emoji", { emoji ->
                 words.put(emoji)
                 write.value = true
                 scope.launch { loomis.call(Call.UsedEmoji(emoji)) }
-            }, sheets::closed)
+            }, own = true, sheets::closed)
             is ChatOver.Tell -> Confirm(
                 "This tells ${sheet.people} people",
                 "Everyone it names gets a notification, also those who only hear about mentions.",
@@ -1010,7 +1011,7 @@ private fun Suggestions(words: TextFieldState, data: ChatData?, onPerson: (Perso
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val pill: @Composable (String, () -> Unit) -> Unit = { text, act ->
             Box(Modifier.press(act, CircleShape).background(colors.info.fill, CircleShape).heightIn(min = 48.dp).widthIn(max = 280.dp).padding(horizontal = 15.dp), Alignment.Center) {
-                Text(text, color = colors.info.text, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                PicturedText(text, color = colors.info.text, style = type(14f, Medium), maxLines = 1)
             }
         }
         items(named, key = { it.id }) { person ->

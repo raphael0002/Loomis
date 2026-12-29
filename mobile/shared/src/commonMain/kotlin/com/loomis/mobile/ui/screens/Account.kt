@@ -100,6 +100,12 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     close()
                 }
             }
+            if (session.addsEmoji) {
+                SheetRow("Emoji", "Your workspace’s own emoji") {
+                    go.open(Over.OwnEmoji)
+                    close()
+                }
+            }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace
                 SheetRow(workspace.name, chosen = here, mark = {

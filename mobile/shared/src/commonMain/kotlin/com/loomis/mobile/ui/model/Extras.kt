@@ -21,6 +21,11 @@ data class FoundMessage(val place: Place, val author: Person? = null, val text: 
 @Serializable
 data class Piece(val text: String, val hit: Boolean = false)
 
+/** One of the workspace's own emoji, which a text carries as ":name:". [by] is who added it, unless they left. */
+@Immutable
+@Serializable
+data class OwnEmoji(val name: String, val picture: String, val by: String? = null)
+
 /** Chats that this person keeps together, by their ids: in a group, or without an [id] as favourites. */
 @Serializable
 data class Kin(val id: String? = null, val name: String, val chats: List<String>)

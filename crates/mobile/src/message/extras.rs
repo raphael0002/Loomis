@@ -1,5 +1,5 @@
 //! What came to the chats later: searching them, and more.
-use domain::{AttachmentId, ChannelId, MessageId, UserId};
+use domain::{AttachmentId, ChannelId, MessageId, PictureId, UserId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -112,6 +112,23 @@ pub enum Extra {
     RemoveGroup {
         id: Uuid,
     },
+    /// Adds an emoji of the workspace's own: the picture in the file at `path`.
+    AddEmoji {
+        name: String,
+        path: String,
+    },
+    RemoveEmoji {
+        name: String,
+    },
+}
+
+/// One of the workspace's own emoji, which a text carries as ":name:".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnEmoji {
+    pub name: String,
+    pub picture: PictureId,
+    /// Who added it, unless they left.
+    pub by: Option<String>,
 }
 
 /// Chats that this person keeps together: in a group, or without an `id` as favourites.

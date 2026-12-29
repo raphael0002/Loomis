@@ -7,8 +7,8 @@ use domain::{
     MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX,
     READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel,
     can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_mute,
-    can_open_direct, can_post, can_reply, can_shout, channel_name, direct_channel, mention_handles,
-    message_emoji, message_text,
+    can_open_direct, can_post, can_reply, can_shout, channel_name, custom_emoji, direct_channel,
+    mention_handles, message_emoji, message_text,
 };
 use protocol::{MessageRow, Op};
 use uuid::Uuid;
@@ -50,7 +50,13 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         }
         Call::ReactMessage { id, emoji, on } => {
             let row = message(model, id, |me, room, _| can_post(me, room))?;
-            let emoji = message_emoji(&emoji).ok_or("Loomis does not have that emoji.")?;
+            // One that was removed can still be taken off.
+            let own = custom_emoji(&emoji)
+                .filter(|name| !on || model.emoji_picture(name).is_some())
+                .map(|_| emoji.as_str());
+            let emoji = own
+                .or_else(|| message_emoji(&emoji))
+                .ok_or("Loomis does not have that emoji.")?;
             let known = row.reactions.iter().any(|one| one.emoji == emoji);
             if on && !known && row.reactions.len() >= REACTIONS_PER_MESSAGE_MAX {
                 return Err(format!(

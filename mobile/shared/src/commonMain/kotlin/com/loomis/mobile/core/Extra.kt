@@ -109,4 +109,13 @@ sealed interface Extra : Call {
     @Serializable
     @SerialName("RemoveGroup")
     data class RemoveGroup(val id: String) : Extra
+
+    /** Adds an emoji of the workspace's own: the picture in the file at [path]. */
+    @Serializable
+    @SerialName("AddEmoji")
+    data class AddEmoji(val name: String, val path: String) : Extra
+
+    @Serializable
+    @SerialName("RemoveEmoji")
+    data class RemoveEmoji(val name: String) : Extra
 }
