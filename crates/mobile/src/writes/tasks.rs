@@ -7,7 +7,9 @@ use domain::{
 use protocol::{CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, end_of, patch, permit, sentence};
+use super::{
+    GONE, NO_DATES, NOT_ALLOWED, UNEXPECTED, dates_allowed, end_of, patch, permit, sentence,
+};
 use crate::{
     message::{Call, Task, TaskChange, Tie},
     screens::View,
@@ -124,17 +126,18 @@ pub(super) fn edited(
     id: IssueId,
     change: TaskChange,
 ) -> Result<Vec<Op>, String> {
-    permit(model, view, id, Action::EditIssue)?;
+    let row = permit(model, view, id, Action::EditIssue)?;
     if let TaskChange::Parent {
         value: Some(parent),
     } = change
     {
         check_parent(model, id, parent)?;
     }
-    Ok(vec![Op::UpdateIssue {
-        id,
-        patch: patch(change)?,
-    }])
+    let patch = patch(change)?;
+    if !dates_allowed(view, row.project, &patch) {
+        return Err(NO_DATES.into());
+    }
+    Ok(vec![Op::UpdateIssue { id, patch }])
 }
 
 /// Checks that `task` can be a step of `parent`.

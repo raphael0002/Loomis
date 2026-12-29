@@ -1479,9 +1479,7 @@ impl Desk {
                 drop(model);
                 self.act(Call::ReadInbox { ids, read: true })
             }
-            Call::ReadChat { channel } => {
-                let open = self.open_chat().filter(|(open, _)| *open == channel);
-                let thread = open.and_then(|(_, thread)| thread);
+            Call::ReadChat { channel, thread } => {
                 let ops = read_chat(&live.engine, channel, thread);
                 self.edit(ops)
             }
@@ -1587,6 +1585,15 @@ impl Desk {
             call @ (Call::MakePlan { .. } | Call::MakeSprint { .. }) => {
                 let ops = ops(&live.engine, call)?;
                 self.make_plan(ops)
+            }
+            call @ (Call::EditTasks { .. } | Call::MoveTasks { .. }) => {
+                let ops = ops(&live.engine, call)?;
+                let changed = ops.len();
+                let Done { undo, .. } = self.edit(ops)?;
+                Ok(Done {
+                    undo,
+                    ..done(changed)?
+                })
             }
             other => {
                 let ops = ops(&live.engine, other)?;

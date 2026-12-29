@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use client::{Engine, Model};
 use domain::{
     Actor, CHANNEL_START_MAX, ChannelId, ChannelKind, FILES_PER_MESSAGE_MAX, FORWARD_MAX, IssueId,
-    MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX,
-    READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel,
-    can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_mute,
-    can_open_direct, can_post, can_reply, can_shout, channel_name, channel_topic, custom_emoji,
-    direct_channel, mention_handles, message_emoji, message_text,
+    MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX, Room,
+    TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel, can_delete_message,
+    can_edit_message, can_manage_channel, can_mark_message, can_mute, can_open_direct, can_post,
+    can_reply, can_shout, channel_name, channel_topic, custom_emoji, direct_channel,
+    mention_handles, message_emoji, message_text,
 };
 use protocol::{MessageRow, Op};
 use uuid::Uuid;
@@ -84,8 +84,9 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             Op::PinMessage { id, on }
         }
         Call::SaveMessage { id, on } => {
-            if on {
-                message(model, id, |_, _, _| true)?;
+            // Also in an archived channel: it is kept for this person alone.
+            if on && readable(model, id)?.event.is_some() {
+                return Err(NOT_ALLOWED.into());
             }
             Op::SaveMessage { id, on }
         }
@@ -524,26 +525,14 @@ pub(crate) fn belong(engine: &Engine, channel: ChannelId) -> Option<Op> {
     joins.then_some(op)
 }
 
-/// Marks a channel read, and with the answers to `thread` on screen, what told of them.
+/// Marks a channel read, or what told of the answers to `thread`: what is new in the channel
+/// itself is not on screen with them.
 pub(crate) fn read_chat(engine: &Engine, channel: ChannelId, thread: Option<MessageId>) -> Vec<Op> {
     let model = engine.model();
-    let told: Vec<_> = model
-        .chat_notices()
-        .into_iter()
-        .filter(|notice| thread.is_some() && notice.thread == thread)
-        .filter(|notice| !model.notice_read(notice))
-        .map(|notice| notice.id)
-        .chain(model.missed_calls(channel))
-        .collect();
-    let told = told
-        .chunks(READ_BATCH_MAX)
-        .map(|ids| Op::ReadNotifications {
-            ids: ids.to_vec(),
-            read: true,
-        });
-    model
-        .read_channel(channel)
-        .into_iter()
-        .chain(told)
-        .collect()
+    let (all, ids) = match thread {
+        Some(thread) => (None, model.unread_answers(thread)),
+        None => (model.read_channel(channel), model.missed_calls(channel)),
+    };
+    let told = (!ids.is_empty()).then_some(Op::ReadNotifications { ids, read: true });
+    all.into_iter().chain(told).collect()
 }

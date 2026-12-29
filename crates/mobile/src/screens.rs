@@ -335,6 +335,7 @@ impl<'a> View<'a> {
             estimate: issue.estimate,
             subtasks: progress(done, total),
             can_edit,
+            can_plan: can_edit && self.may(issue.project, None, Action::PlanTimeline),
             can_track: can_edit && self.tracks(),
             timing: self.timing == Some(issue.id),
         })
@@ -504,6 +505,7 @@ impl<'a> View<'a> {
             releases: self.plan_refs(project, MilestoneKind::Release),
             sprints: self.sprint_refs(project),
             can_label: self.may(project, None, Action::CreateIssue),
+            can_plan: self.may(project, None, Action::PlanTimeline),
         }
     }
 

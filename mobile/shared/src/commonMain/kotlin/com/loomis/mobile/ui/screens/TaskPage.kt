@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
@@ -100,6 +104,7 @@ import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.Tie
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.AboutBar
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
@@ -179,13 +184,15 @@ internal fun TaskPage(id: String) {
     val data = open[id]
     val list = rememberLazyListState()
     val unsent = LocalUnsent.current
-    val writing = rememberWriting(unsent[id].orEmpty())
+    val writing = rememberWriting(unsent[id] ?: Unsent())
     val words = writing.words
     DisposableEffect(id) { onDispose { unsent[id] = writing.own } }
     val focus = remember { FocusRequester() }
     val sending = rememberOnce()
     var about by remember { mutableStateOf<Comment?>(null) }
-    var stopping by remember { mutableStateOf(false) }
+    // What goes on once a change to a comment may be dropped.
+    var stopping by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val changed by remember(writing) { derivedStateOf { writing.changed } }
     var sent by remember { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
     var smile by remember { mutableStateOf(false) }
@@ -209,8 +216,17 @@ internal fun TaskPage(id: String) {
         if (sent) list.animateScrollToItem(list.layoutInfo.totalItemsCount)
         sent = false
     }
+    val stop = { then: () -> Unit ->
+        if (writing.changed) {
+            stopping = then
+        } else {
+            writing.resume()
+            then()
+        }
+    }
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = changed) { stop(go::back) }
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
-        PageHead(end = {
+        PageHead(onBack = { stop(go::back) }, end = {
             if (data != null) IconAction(Icons.More, "More actions", { go.open(Over.Menu(data.task, page = true, data.archived, data.parent)) })
         }) { Text(data?.task?.key.orEmpty(), Modifier.weight(1f), LoomisTheme.colors.quiet, fontFamily = mono, style = type(14f)) }
         OfflineBanner()
@@ -221,8 +237,7 @@ internal fun TaskPage(id: String) {
         Details(data, list, Modifier.weight(1f), files) { if (data.canComment) about = it }
         if (!data.canComment) return@Column Spacer(Modifier.navigationBarsPadding())
         val changing = data.comments.find { it.id == writing.edits }
-        val stop = { if (changing != null && words.text.trim().toString() != changing.body.trim()) stopping = true else writing.resume() }
-        if (changing != null) AboutBar("Edit your comment", changing.body, "Stop editing", onCancel = stop)
+        if (changing != null) AboutBar("Edit your comment", changing.body, "Stop editing") { stop { } }
         else data.comments.find { it.id == writing.reply }?.let { AboutBar("Reply to ${it.author?.first ?: "a former member"}", it.body, "Cancel reply") { writing.reply = null } }
         WriteBar(
             words,
@@ -249,41 +264,55 @@ internal fun TaskPage(id: String) {
     }
     about?.let { comment ->
         CommentSheet(comment, {
-            writing.reply(comment)
-            write.value = true
+            stop {
+                writing.reply(comment)
+                write.value = true
+            }
         }, {
-            writing.edit(comment)
-            write.value = true
+            stop {
+                writing.edit(comment)
+                write.value = true
+            }
         }) { about = null }
     }
     if (data != null) FileSheets(files, data)
-    if (stopping) Confirm("Discard your change?", "The comment stays as it was, and what you wrote is lost.", "Discard", writing::resume, { stopping = false }, no = "Keep writing")
+    // The sheet it was asked for from goes first.
+    stopping?.takeIf { about == null }?.let { then ->
+        Confirm("Discard your change?", "The comment stays as it was, and what you wrote is lost.", "Discard", { writing.resume(); then() }, { stopping = null }, no = "Keep writing")
+    }
 }
 
 /** What is written under a task: something new, or a comment that is changed while the new one waits [aside]. */
 @Stable
-private class Writing(val words: TextFieldState, reply: MutableState<String?>, edits: MutableState<String?>, aside: MutableState<String>) {
+private class Writing(val words: TextFieldState, reply: MutableState<String?>, edits: MutableState<String?>, was: MutableState<String>, aside: MutableState<String>) {
     var reply by reply
     var edits by edits
         private set
+
+    /** What the comment that is changed said before. */
+    private var was by was
     private var aside by aside
+    private val text: String get() = if (edits != null) aside else words.text.toString()
 
     /** What this person has of their own that is not sent. */
-    val own: String get() = if (edits != null) aside else words.text.toString()
+    val own: Unsent get() = text.let { Unsent(it, replyTo = if (it.isBlank()) null else reply) }
     val isNew: Boolean get() = edits == null && reply == null
+    val changed: Boolean get() = edits != null && words.text.trim().toString() != was
 
     fun reply(comment: Comment) {
-        if (edits != null) resume()
         reply = comment.parent ?: comment.id
     }
 
     fun edit(comment: Comment) {
-        aside = own
+        aside = text
         edits = comment.id
+        was = comment.body.trim()
         words.setTextAndPlaceCursorAtEnd(comment.body)
     }
 
+    /** Leaves the comment that is changed, if one is, and brings back what waited. */
     fun resume() {
+        if (edits == null) return
         words.setTextAndPlaceCursorAtEnd(aside)
         aside = ""
         edits = null
@@ -296,9 +325,9 @@ private class Writing(val words: TextFieldState, reply: MutableState<String?>, e
         val parent = reply
         if (changed != null) {
             resume()
-            val waits = own
+            val waits = this.text
             return Call.EditComment(changed, text) to {
-                if (edits == null && own == waits) {
+                if (edits == null && this.text == waits) {
                     aside = waits
                     edits = changed
                     words.setTextAndPlaceCursorAtEnd(text)
@@ -317,12 +346,13 @@ private class Writing(val words: TextFieldState, reply: MutableState<String?>, e
 }
 
 @Composable
-private fun rememberWriting(start: String): Writing {
-    val words = rememberTextFieldState(start)
-    val reply = rememberSaveable { mutableStateOf<String?>(null) }
+private fun rememberWriting(start: Unsent): Writing {
+    val words = rememberTextFieldState(start.text)
+    val reply = rememberSaveable { mutableStateOf(start.replyTo) }
     val edits = rememberSaveable { mutableStateOf<String?>(null) }
+    val was = rememberSaveable { mutableStateOf("") }
     val aside = rememberSaveable { mutableStateOf("") }
-    return remember { Writing(words, reply, edits, aside) }
+    return remember { Writing(words, reply, edits, was, aside) }
 }
 
 @Composable
@@ -364,7 +394,9 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
         linked(Tie.Parent, listOfNotNull(data.parent), go, cut(Tie.Parent))
         linked(Tie.WaitsFor, data.blockedBy, go, cut(Tie.WaitsFor))
         linked(Tie.Blocks, data.blocking, go, cut(Tie.Blocks))
-        if (data.subtasks.isNotEmpty() || task.canEdit) {
+        // A step is a new task.
+        val adds = data.options.canLabel && !data.archived
+        if (data.subtasks.isNotEmpty() || adds) {
             item("steps") {
                 Row(Modifier.padding(top = 24.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Heading("Steps")
@@ -379,7 +411,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
                 }
             }
             items(data.subtasks, key = { "step ${it.id}" }) { StepRow(it, moves()) }
-            if (task.canEdit && !data.archived) item("add") { AddStep(task) }
+            if (adds) item("add") { AddStep(task) }
         }
         git(git, task, go)
         files(data, sheets)
@@ -482,16 +514,17 @@ private fun Facts(data: TaskData) {
     val colors = LoomisTheme.colors
     val task = data.task
     val edit = { field: Field -> if (task.canEdit) ({ go.open(Over.Edit(task, field)) }) else null }
+    val dates = { field: Field -> if (task.canPlan) edit(field) else null }
     val plan = { kind: PlanKind -> if (task.canEdit) ({ go.open(Over.PlanOf(task, kind)) }) else null }
     val (due, tint) = task.dueWord(data.today, false)
     val facts = listOf(
         Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
-        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, edit(Field.Due)),
+        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, dates(Field.Due)),
         Fact("Time logged", hm(data.loggedMinutes), colors.text, if (task.canTrack) ({ go.logTime(task.id) }) else null),
         Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
         Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
         Fact("Estimate", points(task.estimate), colors.text, edit(Field.Points)),
-        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, edit(Field.Start)),
+        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, dates(Field.Start)),
         Fact("Milestone", data.milestone?.name ?: "None", colors.text, plan(PlanKind.Milestone)),
         Fact("Release", data.release?.name ?: "None", colors.text, plan(PlanKind.Release)),
         Fact("Sprint", data.sprint?.name ?: "None", colors.text, if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null),

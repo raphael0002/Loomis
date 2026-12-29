@@ -1,5 +1,7 @@
 //! The tasks of a project as a list: which show, how they group and in what order.
-use domain::{CycleId, Day, Filter, LabelId, Layout, Order, Priority, ViewId, WorkflowStateId};
+use domain::{
+    CycleId, Day, Filter, LabelId, Layout, MilestoneId, Order, Priority, ViewId, WorkflowStateId,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{DueGroup, Options, Person, ProjectRef, State, Task};
@@ -54,6 +56,8 @@ pub struct ListGroup {
     pub state: Option<State>,
     pub person: Option<Person>,
     pub priority: Option<Priority>,
+    /// The milestone or release: two of them can have one name.
+    pub plan: Option<MilestoneId>,
     pub tasks: Vec<Task>,
 }
 

@@ -603,7 +603,7 @@ sealed interface Call {
 
     @Serializable
     @SerialName("ReadChat")
-    data class ReadChat(val channel: String) : Call
+    data class ReadChat(val channel: String, val thread: String? = null) : Call
 
     @Serializable
     @SerialName("Typing")

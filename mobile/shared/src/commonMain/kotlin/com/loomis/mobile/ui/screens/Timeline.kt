@@ -96,6 +96,9 @@ internal fun span(data: TimelineData): IntRange {
     return first..max(data.today + 33, (ends.maxOrNull() ?: data.today) + 10).coerceAtMost(data.today + 400)
 }
 
+/** How many of the days from [start] to [end] the timeline draws, at least one: a mistyped year is wider than a screen can hold. */
+internal fun shown(start: Int, end: Int, days: IntRange): Int = (min(end, days.last) - max(start, days.first) + 1).coerceAtLeast(1)
+
 /** A line down the timeline: today, or a milestone with its name. */
 private class Mark(val at: () -> Float, val color: Color, val name: String?)
 
@@ -253,13 +256,13 @@ private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, ma
                 softWrap = false,
             )
             Box(
-                Modifier.padding(top = 4.dp).offset(x = DayWidth * (start - days.first)).width(DayWidth * (bar.end - start + 1).coerceAtLeast(1))
+                Modifier.padding(top = 4.dp).offset(x = DayWidth * (start - days.first)).width(DayWidth * shown(bar.start, bar.end, days))
                     .height(18.dp).fills().clip(round(7)).background(colors.ground).background(tone.fill),
             ) { Box(Modifier.fillMaxHeight().fillMaxWidth(bar.percent / 100f).background(tone.mark)) }
             // Where it was first planned, as a thin bar under it.
             if (was != null && was.end >= days.first) {
                 val from = max(was.start, days.first)
-                Box(Modifier.padding(top = 3.dp).offset(x = DayWidth * (from - days.first)).width(DayWidth * (was.end - from + 1)).height(4.dp).background(colors.quiet, round(2)))
+                Box(Modifier.padding(top = 3.dp).offset(x = DayWidth * (from - days.first)).width(DayWidth * shown(was.start, was.end, days)).height(4.dp).background(colors.quiet, round(2)))
             }
         }
     }

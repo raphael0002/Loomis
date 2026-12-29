@@ -7,21 +7,30 @@ use domain::{
 use protocol::{IssueRow, Op};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, patch, permit, sentence};
+use super::{GONE, NO_DATES, NOT_ALLOWED, UNEXPECTED, dates_allowed, patch, permit, sentence};
 use crate::{
-    message::{Call, GroupBy, TasksTo},
+    message::{Call, GroupBy, TaskChange, TasksTo},
     screens::View,
 };
 
 pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, String> {
     Ok(match call {
         Call::EditTasks { ids, change } => {
+            let mut rows = editable(model, view, &ids)?;
+            rows.retain(|row| !is_so(row, &change));
+            if rows.is_empty() {
+                return Err("They are already like that.".into());
+            }
             let patch = patch(change)?;
+            rows.retain(|row| dates_allowed(view, row.project, &patch));
+            if rows.is_empty() {
+                return Err(NO_DATES.into());
+            }
             let one = |row: &IssueRow| Op::UpdateIssue {
                 id: row.id,
                 patch: patch.clone(),
             };
-            editable(model, view, &ids)?.into_iter().map(one).collect()
+            rows.into_iter().map(one).collect()
         }
         Call::MoveTasks { ids, to } => moves(model, view, &ids, to)?,
         Call::RemoveView { id } => {
@@ -30,6 +39,19 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         }
         _ => return Err(UNEXPECTED.into()),
     })
+}
+
+/// Whether `change` would leave a task as it is, of what is changed for several at once.
+fn is_so(row: &IssueRow, change: &TaskChange) -> bool {
+    match change {
+        TaskChange::Priority { value } => row.priority == *value,
+        TaskChange::Assignee { value } => row.assignee == *value,
+        TaskChange::Due { value } => row.due == *value,
+        TaskChange::Milestone { value } => row.milestone == *value,
+        TaskChange::Sprint { value } => row.cycle == *value,
+        TaskChange::Archived { value } => row.archived == *value,
+        _ => false,
+    }
 }
 
 /// Those of `ids` that this person may change; without any there is nothing to do.

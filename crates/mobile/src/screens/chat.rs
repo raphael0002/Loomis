@@ -187,7 +187,10 @@ impl View<'_> {
             chosen: row.writers == Writers::Chosen,
             writers: self.who_writes(row, place),
             pins: self.model.pins(channel).len(),
-            news: new.map_or(0, |first| self.new_since(first)),
+            news: match thread {
+                Some(thread) => self.model.unread_answers(thread).len(),
+                None => new.map_or(0, |first| self.new_since(first)),
+            },
             first_new: new.map(|first| first.id),
             shout: me
                 .as_ref()

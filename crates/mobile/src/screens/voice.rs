@@ -95,6 +95,7 @@ impl View<'_> {
                 let kind = self.model.held(member).kind;
                 let joins = !rings
                     && !members.contains(&member.user)
+                    && !self.model.is_banned(row.id, member.user)
                     && can_add_to_channel(me, room, kind, member.status);
                 (rings || joins).then_some((member.user, joins))
             })

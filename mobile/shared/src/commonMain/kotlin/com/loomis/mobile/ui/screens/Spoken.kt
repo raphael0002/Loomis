@@ -56,6 +56,8 @@ import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Loomis
 import com.loomis.mobile.core.Stage
 import com.loomis.mobile.ui.model.File
+import com.loomis.mobile.ui.model.KeptVoice
+import com.loomis.mobile.ui.model.KeptVoices
 import com.loomis.mobile.ui.model.VoiceMade
 import com.loomis.mobile.ui.parts.Clear
 import com.loomis.mobile.ui.parts.Confirm
@@ -63,6 +65,7 @@ import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Speech
 import com.loomis.mobile.ui.parts.callClock
@@ -92,15 +95,22 @@ private val Speeds = listOf(100, 150, 200)
 /** How long a spoken message is, for a screen: "0:07". */
 internal fun voiceClock(ms: Int): String = callClock(ms / 1000L)
 
-/** The one spoken message that plays, and the ones being made: each chat keeps its own until it is sent. */
+/** The one spoken message that plays, and the ones being made: each chat keeps its own until it is sent. Those of [before] wait again, and [keep] is told whenever others do. */
 @Stable
-internal class Voices(private val speech: Speech, private val loomis: Loomis, private val scope: CoroutineScope, private val refuse: (String) -> Unit) {
+internal class Voices(
+    private val speech: Speech,
+    private val loomis: Loomis,
+    private val scope: CoroutineScope,
+    before: List<KeptVoice> = emptyList(),
+    private val keep: (List<KeptVoice>) -> Unit = {},
+    private val refuse: (String) -> Unit,
+) {
     var playing by mutableStateOf<String?>(null)
         private set
     var speed by mutableIntStateOf(Speeds.first())
         private set
     private val left = mutableStateMapOf<String, Int>()
-    private val tapes = mutableMapOf<Pair<String, String?>, Tape>()
+    private val tapes = mutableMapOf<Pair<String, String?>, Tape>().apply { before.forEach { put(it.channel to it.thread, tape(it.made)) } }
     private var path = ""
     private var plays = 0
 
@@ -155,15 +165,27 @@ internal class Voices(private val speech: Speech, private val loomis: Loomis, pr
         tapes.values.forEach { it.finish() }
     }
 
-    fun tape(channel: String, thread: String?): Tape = tapes.getOrPut(channel to thread) { Tape(speech, loomis, scope, refuse) { quiet() } }
+    fun tape(channel: String, thread: String?): Tape = tapes.getOrPut(channel to thread) { tape(null) }
+
+    private fun tape(made: VoiceMade?): Tape = Tape(made, speech, loomis, scope, refuse, ::quiet) {
+        keep(tapes.mapNotNull { (place, tape) -> tape.made?.let { KeptVoice(place.first, place.second, it) } })
+    }
 }
 
 /** A spoken message while it is made. */
 @Stable
-internal class Tape(private val speech: Speech, private val loomis: Loomis, private val scope: CoroutineScope, private val refuse: (String) -> Unit, private val hush: () -> Unit) {
+internal class Tape(
+    made: VoiceMade?,
+    private val speech: Speech,
+    private val loomis: Loomis,
+    private val scope: CoroutineScope,
+    private val refuse: (String) -> Unit,
+    private val hush: () -> Unit,
+    private val changed: () -> Unit,
+) {
     var records by mutableStateOf(false)
         private set
-    var made by mutableStateOf<VoiceMade?>(null)
+    var made by mutableStateOf(made)
         private set
 
     /** It becomes a file, or goes out. */
@@ -202,6 +224,7 @@ internal class Tape(private val speech: Speech, private val loomis: Loomis, priv
             val reply = raw?.let { loomis.call(Extra.FinishVoice(it)) }
             busy = false
             made = reply?.read(VoiceMade.serializer())
+            changed()
             made?.let(then) ?: refuse(reply?.error ?: "There is no room on this phone for a voice message.")
         }
     }
@@ -216,13 +239,17 @@ internal class Tape(private val speech: Speech, private val loomis: Loomis, priv
             busy = false
             if (error != null) return@launch refuse(error)
             made = null
+            changed()
             sent()
         }
     }
 
     fun drop() {
-        made?.let { speech.forget(it.path) }
-        made = null
+        made?.let {
+            speech.forget(it.path)
+            made = null
+            changed()
+        }
         if (!records) return
         records = false
         busy = true
@@ -237,11 +264,20 @@ internal val LocalVoices = staticCompositionLocalOf<Voices> { error("no Voices")
 
 /** What plays and records in this workspace. It stops when the app is left or a call begins. */
 @Composable
-internal fun rememberVoices(): Voices {
+internal fun rememberVoices(me: String): Voices {
     val phone = LocalPhone.current
     val actions = LocalActions.current
+    val prefs = LocalPrefs.current
     val scope = rememberCoroutineScope()
-    val voices = remember(phone, actions) { Voices(phone.speech, actions.loomis, scope, actions::refuse) }
+    val voices = remember(phone, actions, me) {
+        val before = prefs.voices
+        // Whoever was signed in here before does not leave their voice to the next one.
+        if (before.user != me) {
+            before.voices.forEach { phone.speech.forget(it.made.path) }
+            prefs.voices = KeptVoices(me)
+        }
+        Voices(phone.speech, actions.loomis, scope, prefs.voices.voices, { prefs.voices = KeptVoices(me, it) }, actions::refuse)
+    }
     val own by LocalCalling.current.own.collectAsStateWithLifecycle()
     val calls = own.let { it != null && it.stage != Stage.Over }
     LaunchedEffect(calls) { if (calls) voices.quiet() }

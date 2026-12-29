@@ -552,7 +552,7 @@ internal fun ShareSheet(task: Task, onClosed: () -> Unit) {
     Watch(Screen.Chats)
     val actions = LocalActions.current
     val data by actions.loomis.chats.collectAsStateWithLifecycle()
-    val chats = data?.chats.orEmpty()
+    val chats = data?.chats.orEmpty().filter { it.canPost }
     Picker(
         "Share with",
         chats.map { Option(it.id, it.name, if (it.kind == ChannelKind.Client) "A client can see this" else null) { ChatMark(it, 36.dp) } },

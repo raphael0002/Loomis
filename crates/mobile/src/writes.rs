@@ -54,6 +54,7 @@ pub(crate) use team::save_role;
 pub(crate) use triage::triage_ops;
 
 pub(crate) const NOT_ALLOWED: &str = "You're not allowed to do that here.";
+const NO_DATES: &str = "You can't change dates in this project.";
 pub(crate) const GONE: &str = "That item no longer exists.";
 pub(crate) const UNEXPECTED: &str = "Loomis did not expect that here.";
 
@@ -192,6 +193,12 @@ fn move_milestone(model: &Model, view: &View, id: MilestoneId, day: Day) -> Resu
     })
 }
 
+/// Whether this person may make the change `patch` as far as dates go, as the server has it.
+fn dates_allowed(view: &View, project: ProjectId, patch: &IssuePatch) -> bool {
+    let dates = patch.due.is_some() || patch.due_minute.is_some() || patch.start.is_some();
+    !dates || view.may(project, None, Action::PlanTimeline)
+}
+
 fn patch(change: TaskChange) -> Result<IssuePatch, String> {
     let mut patch = IssuePatch::default();
     match change {
@@ -255,18 +262,19 @@ pub(crate) fn create_task(engine: &Engine, call: Call) -> Result<(IssueId, Vec<O
         *urgency = priority.unwrap_or(Priority::None);
         *worker = assignee;
     }
+    let patch = IssuePatch {
+        labels: (!labels.is_empty()).then_some(labels),
+        due: due.map(Set::To),
+        due_minute: due.and(due_minute).map(Set::To),
+        parent: parent.map(Set::To),
+        ..IssuePatch::default()
+    };
+    if !dates_allowed(&view, project, &patch) {
+        return Err(NO_DATES.into());
+    }
     let mut ops = vec![op];
-    if !labels.is_empty() || due.is_some() || parent.is_some() {
-        ops.push(Op::UpdateIssue {
-            id,
-            patch: IssuePatch {
-                labels: (!labels.is_empty()).then_some(labels),
-                due: due.map(Set::To),
-                due_minute: due.and(due_minute).map(Set::To),
-                parent: parent.map(Set::To),
-                ..IssuePatch::default()
-            },
-        });
+    if patch != IssuePatch::default() {
+        ops.push(Op::UpdateIssue { id, patch });
     }
     Ok((id, ops))
 }

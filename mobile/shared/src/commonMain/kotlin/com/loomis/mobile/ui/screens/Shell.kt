@@ -111,6 +111,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Status
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ClockText
 import com.loomis.mobile.ui.parts.Dot
@@ -381,7 +382,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
     val sheets = remember { Sheets<Over>() }
     val recent = remember { mutableStateListOf<Task>() }
     val entered = remember { arrayOfNulls<Any>(1) }
-    val unsent = remember { mutableMapOf<String, String>() }
+    val unsent = remember { mutableMapOf<String, Unsent>() }
     val here by rememberUpdatedState(LocalHere.current)
     val me = session.me.id
     val taskDraft = rememberSaveable(stateSaver = jsonSaver(TaskDraft.serializer())) { mutableStateOf(TaskDraft()) }
@@ -608,7 +609,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
         sheets.show(Over.Update(found))
     }
 
-    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices(), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
+    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices(me), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
         // What sheets and tabs open with is there before they do, so none of them starts empty and jumps.

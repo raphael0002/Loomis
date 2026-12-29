@@ -70,6 +70,7 @@ impl View<'_> {
             state: None,
             person: None,
             priority: None,
+            plan: None,
             tasks: issues
                 .iter()
                 .filter(|issue| holds(issue))
@@ -92,8 +93,9 @@ impl View<'_> {
                     (MilestoneKind::Goal, "No milestone", |issue| issue.milestone)
                 };
                 let named = self.model.planned(id, kind);
-                let one = |row: &&protocol::MilestoneRow| {
-                    group(&row.name, &|issue| of(issue) == Some(row.id))
+                let one = |row: &&protocol::MilestoneRow| ListGroup {
+                    plan: Some(row.id),
+                    ..group(&row.name, &|issue| of(issue) == Some(row.id))
                 };
                 let mut groups: Vec<_> = named.iter().map(one).collect();
                 let rest = |issue: &IssueRow| !named.iter().any(|row| of(issue) == Some(row.id));

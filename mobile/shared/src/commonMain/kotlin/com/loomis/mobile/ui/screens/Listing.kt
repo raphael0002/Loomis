@@ -213,8 +213,6 @@ internal fun SprintPicker(task: Task, onClosed: () -> Unit) {
     )
 }
 
-private val ListGroup.key: String get() = state?.id ?: person?.id ?: priority?.name ?: name
-
 @Composable
 private fun GroupHead(group: ListGroup, by: GroupBy, modifier: Modifier) {
     if (by == GroupBy.None) return
@@ -422,12 +420,18 @@ private fun ChosenBar(chosen: List<Task>, sheets: Sheets<ListOver>, onDone: () -
 }
 
 /** Changes the chosen tasks in one step, and ends the choosing once that went through. */
-private class Several(private val tasks: List<Task>, private val actions: Actions, private val onDone: () -> Unit) {
+private class Several(tasks: List<Task>, private val actions: Actions, private val onDone: () -> Unit) {
     private val ids = tasks.map { it.id }
 
-    fun change(change: TaskChange, said: String) = actions.send(Call.EditTasks(ids, change), "${count(tasks.size, "task")} $said") { onDone() }
+    fun change(change: TaskChange, said: String) = send(Call.EditTasks(ids, change), said)
 
-    fun move(to: TasksTo, said: String) = actions.send(Call.MoveTasks(ids, to), "${count(tasks.size, "task")} $said") { onDone() }
+    fun move(to: TasksTo, said: String) = send(Call.MoveTasks(ids, to), said)
+
+    /** Says how many changed: some may be like that already, or not this person's to change. */
+    private fun send(call: Call, said: String) = actions.send(call) { reply ->
+        actions.say("${count(reply.read(Int.serializer()) ?: ids.size, "task")} $said", reply.undo)
+        onDone()
+    }
 }
 
 @Composable
@@ -473,7 +477,7 @@ private fun SeveralSheet(size: Int, data: ListData, several: Several, sheets: Sh
         SheetRow("Status", onClick = then(ListOver.Status))
         SheetRow("Assignee", onClick = then(ListOver.Assignee))
         SheetRow("Priority", onClick = then(ListOver.Priority))
-        SheetRow("Due", onClick = then(ListOver.Due))
+        if (data.options.canPlan) SheetRow("Due", onClick = then(ListOver.Due))
         if (data.options.milestones.isNotEmpty()) SheetRow("Milestone", onClick = then(ListOver.Milestone))
         if (data.options.sprints.isNotEmpty()) SheetRow("Sprint", onClick = then(ListOver.Sprint))
         SheetRow("Archive", color = LoomisTheme.colors.bad.text, onClick = then(ListOver.Archive))

@@ -319,13 +319,15 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
             if (data.waiting.isNotEmpty()) item("waiting") { Quiet("To be sent", Modifier.padding(top = 6.dp).semantics { heading() }, 13.5f) }
             items(data.waiting, key = { "waiting ${it.id}" }) { one ->
-                WaitingRow(one, where = true) { old ->
-                    close()
-                    // It goes on where it was written, under what stands there.
-                    actions.send(Call.Draft(one.place.channel, one.place.thread)) { reply ->
-                        val draft = reply.read(Unsent.serializer()) ?: Unsent()
-                        val text = listOf(draft.text, old.text).filter { it.isNotBlank() }.joinToString("\n")
-                        actions.send(Call.SaveDraft(one.place.channel, one.place.thread, draft.copy(text = text, mentions = draft.mentions + old.mentions))) { go.chat(one.place.channel, one.place.thread) }
+                WaitingRow(one, where = true) {
+                    actions.takeBack(one) { old ->
+                        close()
+                        // It goes on where it was written, under what stands there.
+                        actions.send(Call.Draft(one.place.channel, one.place.thread)) { reply ->
+                            val draft = reply.read(Unsent.serializer()) ?: Unsent()
+                            val text = listOf(draft.text, old.text).filter { it.isNotBlank() }.joinToString("\n")
+                            actions.send(Call.SaveDraft(one.place.channel, one.place.thread, draft.copy(text = text, mentions = draft.mentions + old.mentions))) { go.chat(one.place.channel, one.place.thread) }
+                        }
                     }
                 }
             }

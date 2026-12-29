@@ -37,6 +37,9 @@ fn member(model: &Model, channel: ChannelId, user: UserId, on: bool) -> Result<(
     let room = row.and_then(|row| model.room(row.id)).ok_or(GONE)?;
     let me = model.actor(None).ok_or(NOT_ALLOWED)?;
     let other = model.member(user).ok_or(GONE)?;
+    if on && model.is_banned(channel, user) {
+        return Err("They are banned from this channel. Lift the ban first.");
+    }
     let may = if on {
         can_add_to_channel(&me, room, model.held(other).kind, other.status)
     } else if user == me.user {
