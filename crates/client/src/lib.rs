@@ -28,7 +28,7 @@ pub use files::{
     FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES,
     UploadError,
 };
-pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll};
+pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll, local_address};
 pub use http::{HOSTED_SERVER, address};
 pub use model::{
     Delivery, History, Hit, Insights, InsightsOf, Model, Moved, Replied, Shelf, Unread, shelf_of,
