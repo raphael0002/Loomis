@@ -5,7 +5,7 @@ use std::{
     mem,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -210,6 +210,8 @@ impl Pictures {
 /// Where a screen or camera of this computer leaves its pictures. It ends with the first `false`.
 pub(crate) struct Feed {
     stopped: AtomicBool,
+    /// Counts what filled it: another screen takes over from the one before.
+    turn: AtomicU32,
     /// Sends them into the call, once that takes them.
     to: OnceLock<NativeVideoSource>,
     /// Shows this person what they send: themselves as in a mirror, a screen as it is.
@@ -226,6 +228,7 @@ impl Feed {
         let (ended, told) = watch::channel(None);
         let feed = Self {
             stopped: AtomicBool::new(false),
+            turn: AtomicU32::new(0),
             to: OnceLock::new(),
             mirror,
             size: watch::Sender::new(None),
@@ -237,6 +240,16 @@ impl Feed {
     pub(crate) fn send_to(&self, source: NativeVideoSource) {
         // There is one source for each feed.
         let _ = self.to.set(source);
+    }
+
+    /// The next one that fills it begins; the one before is over.
+    pub(crate) fn begin(&self) -> u32 {
+        self.turn.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Whether the one that began as `turn` still fills it.
+    pub(crate) fn is_turn(&self, turn: u32) -> bool {
+        !self.is_stopped() && self.turn.load(Ordering::Acquire) == turn
     }
 
     /// Whether to go on.

@@ -28,9 +28,12 @@ pub use files::{
     FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES,
     UploadError,
 };
-pub use github::{Device, GitHub, GitHubError, GitHubRepo, Poll};
+pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll};
 pub use http::{HOSTED_SERVER, address};
-pub use model::{Delivery, History, Hit, Insights, InsightsOf, Model, Moved, Replied, Unread};
+pub use model::{
+    Delivery, History, Hit, Insights, InsightsOf, Model, Moved, Replied, Shelf, Unread, shelf_of,
+    shelve,
+};
 pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};
 pub use token_store::{StoreError, TokenStore, forget_sign_ins};

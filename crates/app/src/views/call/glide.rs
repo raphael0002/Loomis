@@ -115,9 +115,11 @@ impl<K: Ord + Copy, T: Clone> Glide<K, T> {
         }
     }
 
+    /// The tiles as they are drawn now, each over those before it: on the way the larger one is on
+    /// top, so that nobody shows through whoever fills the room.
     pub(super) fn shown(&self, now: Instant) -> Vec<Shown<T>> {
         let tiles = self.tiles.values();
-        tiles
+        let mut shown: Vec<_> = tiles
             .map(|tile| Shown {
                 what: tile.what.clone(),
                 place: tile.place(now),
@@ -128,7 +130,12 @@ impl<K: Ord + Copy, T: Clone> Glide<K, T> {
                 },
                 left: tile.left,
             })
-            .collect()
+            .collect();
+        if self.moves(now) {
+            let area = |tile: &Shown<T>| tile.place[2] * tile.place[3];
+            shown.sort_by(|one, other| area(one).total_cmp(&area(other)));
+        }
+        shown
     }
 
     pub(super) fn moves(&self, now: Instant) -> bool {

@@ -1,12 +1,13 @@
 //! One line of a conversation: a day, "New", or a message with what is on it
 //! (`Inbox.dc.html:150-183`).
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use client::{Connection, Delivery, Replied};
 use domain::{
-    AttachmentId, ChannelId, Day, FileKind, IssueId, MessageId, REACTIONS_PER_MESSAGE_MAX, Shout,
-    StatusCategory, UserId,
+    AttachmentId, ChannelId, Day, FileKind, IssueId, MessageId, PictureId,
+    REACTIONS_PER_MESSAGE_MAX, Shout, StatusCategory, UserId,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Corners, Div, Entity, FontWeight, Image,
@@ -20,8 +21,9 @@ use super::{
     compose::joins,
     conversation,
     menus::{Act, Kind},
+    poll,
     read::Line,
-    talk,
+    spoken, talk,
     text::{self, Drawn, Said},
     tool, who,
 };
@@ -42,8 +44,7 @@ use crate::{
         panel::Property,
         people::kit,
         planning::{
-            chat_clock_at, date_text, day_and_minute, day_at, day_heading, issue_key, size_text,
-            today,
+            clock_at, date_text, day_and_minute, day_at, day_heading, issue_key, size_text, today,
         },
     },
 };
@@ -65,6 +66,8 @@ struct Card {
 
 struct Reaction {
     emoji: String,
+    /// Of one of the workspace's own.
+    picture: Option<PictureId>,
     count: usize,
     mine: bool,
     names: String,
@@ -138,6 +141,7 @@ struct Shown {
     shared: Option<Shared>,
     files: Vec<Item>,
     card: Option<Card>,
+    poll: Option<poll::Shown>,
     /// It has a card this person cannot see.
     hidden_card: bool,
     reactions: Vec<Reaction>,
@@ -166,7 +170,12 @@ pub(super) fn rich(
         let first = super::conversation::first_name(&found.name).to_owned();
         Some((first, found.user == model.me()))
     };
-    text::read(raw, person, |key| task_named(model, key))
+    text::read(
+        raw,
+        person,
+        |key| task_named(model, key),
+        |name| model.emoji_picture(name),
+    )
 }
 
 /// What tells a whole channel, written after `@`.
@@ -225,6 +234,7 @@ pub(in crate::views) fn summary(model: &client::Model, message: &MessageRow) -> 
     let files = shared.map_or(&[][..], |shared| &shared.files);
     if let [file, rest @ ..] = [&message.files, files].concat().as_slice() {
         return match rest.len() {
+            0 if file.voice.is_some() => "Voice message".to_owned(),
             0 => file.name.clone(),
             more => format!("{} and {more} more", file.name),
         };
@@ -267,6 +277,7 @@ fn quoted(
         who: who(model, slots, first.author),
         text: match first.files.first() {
             Some(file) if first.text.is_empty() && is_picture(file) => "photo".to_owned(),
+            Some(file) if file.voice.is_some() => "voice message".to_owned(),
             Some(_) if first.text.is_empty() => "file".to_owned(),
             _ => summary(model, first),
         },
@@ -326,7 +337,7 @@ impl Chat {
 }
 
 /// "Asha, Ravi and 3 more".
-fn names_of(names: Vec<String>) -> String {
+pub(super) fn names_of(names: Vec<String>) -> String {
     let more = names.len().saturating_sub(NAMES);
     let text = names.into_iter().take(NAMES).collect::<Vec<_>>().join(", ");
     match more {
@@ -362,7 +373,7 @@ fn card(
 pub(super) fn when(ms: i64) -> String {
     let (day, today) = (day_at(ms), today());
     if day == today {
-        chat_clock_at(ms)
+        clock_at(ms)
     } else {
         date_text(day, today)
     }
@@ -407,6 +418,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
     };
     let reactions = message.reactions.iter().map(|reaction| Reaction {
         emoji: reaction.emoji.clone(),
+        picture: domain::custom_emoji(&reaction.emoji).and_then(|name| model.emoji_picture(name)),
         count: reaction.users.len(),
         mine: reaction.users.contains(&me),
         names: names_of(reaction.users.iter().map(name).collect()),
@@ -436,7 +448,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
     Some(Shown {
         id,
         who: who(&model, slots, message.author),
-        time: chat_clock_at(message.created_ms),
+        time: clock_at(message.created_ms),
         deleted: message.deleted,
         marks: Marks {
             edited: message.edited_ms.is_some(),
@@ -449,6 +461,7 @@ fn read(this: &mut Workspace, (side, id): Spot, last: bool) -> Option<Shown> {
         files: items(&message.files, id, message.author, Some(message.created_ms)),
         hidden_card: message.card.is_some() && card.is_none(),
         card,
+        poll: poll::read(&model, slots, message),
         reactions: reactions.collect(),
         replies: if in_thread { 0 } else { message.replies },
         repliers: message
@@ -505,10 +518,16 @@ impl Shown {
             }
         }
         for file in &self.files {
-            label.extend([". File ", &file.name]);
+            match &file.voice {
+                Some(voice) => label.extend([". Voice message, ", &spoken::clock(voice.ms)]),
+                None => label.extend([". File ", &file.name]),
+            }
         }
         if let Some(card) = &self.card {
             label.extend([". Task ", &card.key, ", ", &card.title, ", ", &card.status]);
+        }
+        if let Some(poll) = &self.poll {
+            label.extend([". ", &poll.label()]);
         }
         for reaction in &self.reactions {
             label.extend([". ", &reaction.emoji, " ", &reaction.names]);
@@ -717,7 +736,7 @@ fn reply_line(
             .gap(px(6.))
             .text_size(px(12.5))
             .text_color(page.mu)
-            .cursor_pointer()
+            .clickable()
             .hover(move |line| line.bg(hov).text_color(ink))
             .focus_visible(|line| line.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -807,7 +826,7 @@ fn read_event(this: &Workspace, id: MessageId) -> Option<Deed> {
         (_, Some(line)) => line,
         _ => format!("{by}: {}", summary(&model, message)),
     };
-    let time = chat_clock_at(message.created_ms);
+    let time = clock_at(message.created_ms);
     let (channel, author) = (message.channel, message.author);
     let (about, mine) = (message.reply_to, author == model.me());
     let offered = model.voice_offered();
@@ -909,7 +928,7 @@ fn event(
             text.role(Role::Button)
                 .aria_label(format!("{done}. Go to it"))
                 .tab_index(0)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |text| text.bg(hov).text_color(ink))
                 .focus_visible(|text| text.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1012,11 +1031,16 @@ fn message(
     let rises = chat.log(side).rises(id, cx.background_executor().now());
     let editor = chat.editing.get(&spot).map(|edit| edit.input.clone());
     let forwarded = shown.shared.iter().flat_map(|shared| &shared.files);
-    let mut pictures: HashMap<AttachmentId, Vec<Arc<Image>>> = HashMap::new();
+    let mut media = Media::default();
     for file in shown.files.iter().chain(forwarded) {
         let here = this.message_art(file, cx);
         if !here.is_empty() {
-            pictures.insert(file.id, here);
+            media.pictures.insert(file.id, here);
+        }
+        if let (Some(note), Some(chat)) = (&file.voice, &this.chat) {
+            media
+                .spoken
+                .insert(file.id, chat.voice.shown(file.id, note));
         }
     }
     let key = SharedString::from(format!("chat-{}-{id}", side.name()));
@@ -1025,16 +1049,7 @@ fn message(
         let page = tokens::page(p.mode);
         let above = shown.said.original.as_ref().filter(|_| !shown.deleted);
         let above = above.map(|first| reply_line(first, spot, p, cx));
-        let body = body(
-            &shown,
-            spot,
-            (head, active),
-            editor,
-            &pictures,
-            p,
-            window,
-            cx,
-        );
+        let body = body(&shown, spot, (head, active), editor, &media, p, window, cx);
         let row = div()
             .id(key.clone())
             .debug_selector(|| format!("message-{}-{id}", side.name()))
@@ -1097,7 +1112,7 @@ fn body(
     spot: Spot,
     (head, active): (bool, bool),
     editor: Option<Entity<TextareaState>>,
-    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
+    media: &Media,
     p: &Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -1155,7 +1170,7 @@ fn body(
                 .into_any_element()
         }),
     };
-    let (images, files) = attached(&shown.files, pictures, spot.0, p, cx);
+    let (images, files) = attached(&shown.files, media, spot.0, p, cx);
     let column = column
         .children(text)
         .when(shown.marks.edited && !head, |column| {
@@ -1165,10 +1180,16 @@ fn body(
             shown
                 .shared
                 .as_ref()
-                .map(|shared| passed_on(shown, shared, spot, pictures, p, cx)),
+                .map(|shared| passed_on(shown, shared, spot, media, p, cx)),
         )
         .children(images)
         .children(files)
+        .children(
+            shown
+                .poll
+                .as_ref()
+                .map(|poll| poll::card(poll, spot, p, cx)),
+        )
         .children(shown.card.as_ref().map(|card| task_card(card, spot, p, cx)))
         .when(shown.hidden_card, |column| {
             column.child(small("It links a task you cannot see.", &page))
@@ -1188,20 +1209,31 @@ fn body(
 }
 
 /// Pictures under each other, then the other files side by side.
+/// What of a message's files is ready to be drawn.
+#[derive(Default)]
+struct Media {
+    pictures: HashMap<AttachmentId, Vec<Arc<Image>>>,
+    spoken: HashMap<AttachmentId, spoken::Shown>,
+}
+
 fn attached(
     files: &[Item],
-    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
+    media: &Media,
     side: Side,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> (Vec<Stateful<Div>>, Option<Div>) {
     let seen = |file: &&Item| file.kind == FileKind::Picture && file.has_art();
     let images = files.iter().filter(seen);
-    let images = images.map(|file| picture((file, files), pictures.get(&file.id), side, p, cx));
+    let images =
+        images.map(|file| picture((file, files), media.pictures.get(&file.id), side, p, cx));
     let images = images.collect();
     let others: Vec<_> = (files.iter())
         .filter(|file| !seen(file))
-        .map(|file| file_button((file, files), pictures.get(&file.id), side, p, cx))
+        .map(|file| match media.spoken.get(&file.id) {
+            Some(shown) => spoken::card(shown, side, p, cx),
+            None => file_button((file, files), media.pictures.get(&file.id), side, p, cx),
+        })
         .collect();
     let others =
         (!others.is_empty()).then(|| div().flex().flex_wrap().gap(px(8.)).children(others));
@@ -1261,7 +1293,7 @@ fn passed_on(
     shown: &Shown,
     shared: &Shared,
     (side, within): Spot,
-    pictures: &HashMap<AttachmentId, Vec<Arc<Image>>>,
+    media: &Media,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -1285,7 +1317,7 @@ fn passed_on(
             .line_height(relative(1.5))
             .text_color(page.tx2)
     });
-    let (images, files) = attached(&shared.files, pictures, side, p, cx);
+    let (images, files) = attached(&shared.files, media, side, p, cx);
     let block = div()
         .id(name("shared"))
         .debug_selector(|| "chat-forwarded".to_owned())
@@ -1306,7 +1338,7 @@ fn passed_on(
             .role(Role::Button)
             .aria_label(format!("{}. Go to the message", shared.from))
             .tab_index(0)
-            .cursor_pointer()
+            .clickable()
             .hover(move |block| block.bg(hov))
             .focus_visible(|block| block.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1422,7 +1454,7 @@ fn file_button(
         .flex()
         .items_center()
         .gap(px(10.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.border_color(page.b4).shadow(shadow))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1498,7 +1530,7 @@ fn picture(
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
-        .cursor_pointer()
+        .clickable()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1575,7 +1607,7 @@ fn card_status(
         .flex()
         .items_center()
         .gap(px(6.))
-        .cursor_pointer()
+        .clickable()
         .hover(|pill| pill.opacity(0.85))
         .focus_visible(|pill| pill.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event, window, cx| {
@@ -1617,7 +1649,7 @@ fn task_card(
         .flex()
         .flex_col()
         .gap(px(9.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |card| card.border_color(page.b4).shadow(shadow))
         .focus_visible(|card| card.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1726,7 +1758,7 @@ fn reactions(
             .gap(px(6.))
             .when(shown.may.answer, |pill| {
                 pill.tab_index(0)
-                    .cursor_pointer()
+                    .clickable()
                     .hover(move |pill| pill.border_color(page.b4))
                     .focus_visible(|pill| pill.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1734,7 +1766,11 @@ fn reactions(
                         this.toggle_emoji(id, emoji.clone(), cx);
                     }))
             })
-            .child(div().text_size(px(13.)).child(reaction.emoji.clone()))
+            .child(crate::views::emoji::face(
+                reaction.emoji.clone().into(),
+                reaction.picture,
+                13.,
+            ))
             .child(reaction.count.to_string())
     });
     let pills: Vec<_> = pills.collect();
@@ -1807,7 +1843,7 @@ fn answers(shown: &Shown, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .items_center()
         .gap(px(8.))
         .text_size(px(12.5))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1851,7 +1887,7 @@ fn quick_emoji(
         .items_center()
         .justify_center()
         .text_size(px(14.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .child(emoji.clone())
         .on_click(cx.listener(move |this, _, _, cx| {

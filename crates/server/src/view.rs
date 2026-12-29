@@ -98,7 +98,8 @@ impl View {
     }
 
     /// `row` as this member may read it, or `None`: guests get colleagues' rows without email and
-    /// hours, and a message from elsewhere does not say where to who does not read there.
+    /// hours, a message from elsewhere does not say where to who does not read there, and a secret
+    /// poll names nobody else.
     pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
         if !self.sees(&row) {
             return None;
@@ -116,6 +117,14 @@ impl View {
             && !self.sees_channel(shared.channel)
         {
             shared.channel = ChannelId::from_uuid(Uuid::nil());
+        }
+        if let Row::Message(message) = &mut row
+            && let Some(poll) = &mut message.poll
+            && poll.secret
+        {
+            for option in &mut poll.options {
+                option.users.retain(|user| *user == self.actor.user);
+            }
         }
         Some(row)
     }
@@ -136,6 +145,8 @@ impl View {
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
             Row::FilePurged(file) => self.sees_project(file.project),
+            Row::Folder(folder) => self.sees_project(folder.project),
+            Row::FolderPurged(folder) => self.sees_project(folder.project),
             Row::Repo(repo) => self.sees_project(repo.project),
             Row::GitLink(link) => self.sees_project(link.project),
             Row::Cycle(cycle) => self.sees_project(cycle.project),
@@ -185,6 +196,9 @@ impl View {
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
             Row::WeekNotice(notice) => notice.user == self.actor.user,
             Row::RingsFrom(row) => row.user == self.actor.user,
+            Row::ScheduledMessage(row) => self.owns_in(row.user, row.channel),
+            Row::Reminder(row) => self.owns_in(row.user, row.channel),
+            Row::ChannelLayout(row) => row.user == self.actor.user,
             // The person it is about, and whoever can end it.
             Row::TimeOut(out) => out.user == self.actor.user || can_time_out(&self.actor),
             Row::ChannelBan(ban) => ban.user == self.actor.user || self.moderates(ban.channel),
@@ -282,6 +296,8 @@ impl View {
             | Row::Attachment(_)
             | Row::Purged(_)
             | Row::FilePurged(_)
+            | Row::Folder(_)
+            | Row::FolderPurged(_)
             | Row::TimeEntry(_)
             | Row::Rate(_)
             | Row::Budget(_)
@@ -309,6 +325,9 @@ impl View {
             | Row::ChatNotice(_)
             | Row::WeekNotice(_)
             | Row::RingsFrom(_)
+            | Row::ScheduledMessage(_)
+            | Row::Reminder(_)
+            | Row::ChannelLayout(_)
             | Row::WorkspaceBan(_)
             | Row::Unknown => false,
         })

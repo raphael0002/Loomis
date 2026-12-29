@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use domain::{AttachmentId, ProjectId, WorkspaceId, file_type};
-use protocol::{Change, FilePurgedRow, Row};
+use domain::{AttachmentId, FolderId, ProjectId, UserId, WorkspaceId, file_type};
+use protocol::{Change, FilePurgedRow, FolderPurgedRow, Row};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use super::{
     store::{FileStore, Folder, Held, Sha, StoreError, age, hash_of, mark, remove_folder, unhex},
 };
 use crate::{
-    db::{self, DbError},
+    db::{self, DbError, Tx},
     sync::Hub,
 };
 
@@ -34,7 +34,7 @@ const CHUNK: i32 = 1024 * 1024;
 /// seen: it may belong to a newer copy of the database, still to be restored.
 const UNKNOWN_KEPT: Duration = Duration::from_hours(7 * 24);
 /// Most rows one transaction erases.
-const BATCH: i64 = 500;
+pub(super) const BATCH: i64 = 500;
 
 /// Works on the folder for as long as the server runs.
 pub(crate) async fn work(store: FileStore, pool: PgPool) -> Infallible {
@@ -371,8 +371,8 @@ async fn contents(dir: &Path) -> std::io::Result<Vec<(Sha, Duration)>> {
     Ok(found)
 }
 
-/// Erases for good the files that were removed longer ago than the workspace keeps them, and tells
-/// the apps. Their contents go with the next tidying, unless another file has the same.
+/// Erases for good the files and folders that were removed longer ago than the workspace keeps
+/// them, and tells the apps.
 pub(crate) async fn erase_trash(
     pool: &PgPool,
     workspace: WorkspaceId,
@@ -385,48 +385,11 @@ pub(crate) async fn erase_trash(
         };
         let mut tx = db::begin_write(pool, workspace).await?;
         let days = rules::rules(&mut tx).await?.trash_days;
-        let old = sqlx::query!(
-            r#"SELECT id, project_id AS "project_id!" FROM attachments
-               WHERE archived_at < now() - make_interval(days => $1)
-                 AND kept_from < now() - make_interval(days => $1) AND project_id IS NOT NULL
-               ORDER BY archived_at LIMIT $2"#,
-            days,
-            BATCH
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        if old.is_empty() {
+        let old = old_trash(&mut tx, days).await?;
+        if old.files.is_empty() && old.folders.is_empty() {
             return Ok(());
         }
-        let ids: Vec<Uuid> = old.iter().map(|file| file.id).collect();
-        sqlx::query!(
-            "DELETE FROM attachment_blobs WHERE attachment_id = ANY($1)",
-            &ids
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!("DELETE FROM attachments WHERE id = ANY($1)", &ids)
-            .execute(&mut *tx)
-            .await?;
-        let mut changes = Vec::with_capacity(old.len());
-        for file in old {
-            let project = ProjectId::from_uuid(file.project_id);
-            let row = Row::FilePurged(FilePurgedRow {
-                id: AttachmentId::from_uuid(file.id),
-                project,
-            });
-            let sync_id = db::log_change(
-                &mut tx,
-                workspace,
-                Some(project),
-                None,
-                &row,
-                file.id,
-                "insert",
-            )
-            .await?;
-            changes.push(Change { sync_id, row });
-        }
+        let changes = erase(&mut tx, workspace, None, &old).await?;
         let committed = tx.commit().await;
         if let Some(writer) = writer {
             if committed.is_ok() {
@@ -437,4 +400,122 @@ pub(crate) async fn erase_trash(
         }
         committed?;
     }
+}
+
+/// The next files whose time in the trash is over, or else a folder with all that lies in it.
+async fn old_trash(tx: &mut Tx, days: i32) -> Result<Gone, DbError> {
+    let old = sqlx::query!(
+        r#"SELECT id, project_id AS "project_id!" FROM attachments
+           WHERE archived_at < now() - make_interval(days => $1)
+             AND kept_from < now() - make_interval(days => $1) AND project_id IS NOT NULL
+           ORDER BY archived_at LIMIT $2"#,
+        days,
+        BATCH
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    if !old.is_empty() {
+        return Ok(Gone {
+            files: old
+                .iter()
+                .map(|file| (file.id, ProjectId::from_uuid(file.project_id)))
+                .collect(),
+            ..Gone::default()
+        });
+    }
+    let folder = sqlx::query_scalar!(
+        "SELECT id FROM folders WHERE archived_at < now() - make_interval(days => $1) \
+         ORDER BY archived_at LIMIT 1",
+        days
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    match folder {
+        Some(folder) => Gone::with_folder(tx, FolderId::from_uuid(folder)).await,
+        None => Ok(Gone::default()),
+    }
+}
+
+/// What is to be erased for good.
+#[derive(Default)]
+pub(crate) struct Gone {
+    pub(crate) files: Vec<(Uuid, ProjectId)>,
+    pub(crate) folders: Vec<(Uuid, ProjectId)>,
+}
+
+impl Gone {
+    /// A folder and everything in it, at any depth.
+    pub(crate) async fn with_folder(tx: &mut Tx, folder: FolderId) -> Result<Self, DbError> {
+        let folders = sqlx::query!(
+            r#"WITH RECURSIVE inside AS (
+                   SELECT id, project_id FROM folders WHERE id = $1
+                   UNION
+                   SELECT f.id, f.project_id FROM folders f JOIN inside i ON f.parent_id = i.id
+               )
+               SELECT id AS "id!", project_id AS "project_id!" FROM inside"#,
+            folder.as_uuid()
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        let ids: Vec<Uuid> = folders.iter().map(|folder| folder.id).collect();
+        let files = sqlx::query!(
+            r#"SELECT id, project_id AS "project_id!" FROM attachments
+               WHERE folder_id = ANY($1)"#,
+            &ids
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        let of = ProjectId::from_uuid;
+        Ok(Self {
+            files: files.iter().map(|f| (f.id, of(f.project_id))).collect(),
+            folders: folders.iter().map(|f| (f.id, of(f.project_id))).collect(),
+        })
+    }
+}
+
+/// Erases files and folders. The contents go with the next tidying, unless another file has the
+/// same.
+pub(crate) async fn erase(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    actor: Option<UserId>,
+    gone: &Gone,
+) -> Result<Vec<Change>, DbError> {
+    let ids = |of: &[(Uuid, ProjectId)]| of.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let (files, folders) = (ids(&gone.files), ids(&gone.folders));
+    sqlx::query!(
+        "DELETE FROM attachment_blobs WHERE attachment_id = ANY($1)",
+        &files
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!("DELETE FROM attachments WHERE id = ANY($1)", &files)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query!("DELETE FROM folders WHERE id = ANY($1)", &folders)
+        .execute(&mut **tx)
+        .await?;
+    let files = gone.files.iter().map(|&(id, project)| {
+        let file = AttachmentId::from_uuid(id);
+        (
+            id,
+            project,
+            Row::FilePurged(FilePurgedRow { id: file, project }),
+        )
+    });
+    let folders = gone.folders.iter().map(|&(id, project)| {
+        let folder = FolderId::from_uuid(id);
+        let row = FolderPurgedRow {
+            id: folder,
+            project,
+        };
+        (id, project, Row::FolderPurged(row))
+    });
+    let mut changes = Vec::with_capacity(gone.files.len() + gone.folders.len());
+    for (id, project, row) in files.chain(folders) {
+        let sync_id =
+            db::log_change(tx, workspace, Some(project), actor, &row, id, "insert").await?;
+        changes.push(Change { sync_id, row });
+    }
+    Ok(changes)
 }

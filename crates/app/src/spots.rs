@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use gpui_kit::{
     Anchor, Bounds, ClickEvent, DispatchPhase, FocusHandle, HitboxBehavior, MouseDownEvent, Pixels,
-    Point, Window, anchored, canvas, div, point, prelude::*, size,
+    SharedString, Window, anchored, canvas, div, point, prelude::*, size,
 };
 
 use crate::{motion, scale::px};
@@ -19,7 +19,7 @@ struct Spots {
     pressed: Option<Bounds<Pixels>>,
     /// The control Enter or Space has just pressed.
     keyed: Option<Bounds<Pixels>>,
-    named: Vec<(&'static str, Bounds<Pixels>)>,
+    named: Vec<(SharedString, Bounds<Pixels>)>,
     held: Vec<(FocusHandle, Bounds<Pixels>)>,
 }
 
@@ -37,10 +37,21 @@ pub(crate) fn redraw() {
     });
 }
 
-/// A press anywhere; the window sees it before the control under it does.
-pub(crate) fn press(at: Point<Pixels>) {
-    let here = Bounds::new(at, size(px(0.), px(0.)));
-    SPOTS.with_borrow_mut(|spots| spots.pressed = Some(here));
+/// The window's first child: hears every press before the control under it does, one in a sheet
+/// that covers the page too.
+pub(crate) fn presses() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, (), window, _| {
+            window.on_mouse_event(|event: &MouseDownEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture {
+                    let here = Bounds::new(event.position, size(px(0.), px(0.)));
+                    SPOTS.with_borrow_mut(|spots| spots.pressed = Some(here));
+                }
+            });
+        },
+    )
+    .absolute()
 }
 
 /// Enter or Space on a control that has no handle of its own to be found by.
@@ -73,13 +84,14 @@ pub(crate) fn held(focus: &FocusHandle) -> Option<Bounds<Pixels>> {
 
 pub(crate) fn named(name: &str) -> Option<Bounds<Pixels>> {
     SPOTS.with_borrow(|spots| {
-        let spot = spots.named.iter().find(|(known, _)| *known == name);
+        let spot = spots.named.iter().find(|(known, _)| known == name);
         spot.map(|(_, bounds)| *bounds)
     })
 }
 
 /// A child that marks its parent under `name`.
-pub(crate) fn name(name: &'static str) -> impl IntoElement {
+pub(crate) fn name(name: impl Into<SharedString>) -> impl IntoElement {
+    let name = name.into();
     canvas(
         move |bounds, _, _| SPOTS.with_borrow_mut(|spots| spots.named.push((name, bounds))),
         |_, (), _, _| {},

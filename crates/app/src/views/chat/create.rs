@@ -1,5 +1,6 @@
 //! Making a channel or changing its name and topic, starting a direct conversation, and what the
 //! chat's pickers do with a pick (`Inbox.dc.html:236-240`).
+use crate::ui::Clickable as _;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use super::{
     Place, Workspace, avatar_slots, conversation,
     details::settings::{self, Page},
+    later::When,
     who,
 };
 use crate::{
@@ -59,6 +61,19 @@ pub(in crate::views) enum Pick {
     AddTo(ChannelId),
     /// Who is rung into its call.
     Ring(ChannelId),
+    /// Whose messages a search looks for.
+    Writer,
+    /// Where it looks.
+    Place,
+    /// Before which day.
+    Before,
+    /// Which of one's own groups a channel goes to.
+    Shelf(ChannelId),
+    NewGroup,
+    /// What a group is called.
+    GroupName(Uuid),
+    /// A day and a time.
+    When(When),
 }
 
 /// Somebody new in a channel is rung once the server has them there, which may take this long.
@@ -348,6 +363,27 @@ impl Workspace {
             (Pick::Card(place), Value::Parent(Some(issue))) => {
                 self.attach_card(place, Some(issue), window, cx);
             }
+            (Pick::Writer | Pick::Place | Pick::Before, value) => {
+                self.hunt_picked(value, window, cx)
+            }
+            (Pick::Shelf(channel), Value::Shelf(group)) => self.group_picked(channel, group, cx),
+            _ => {}
+        }
+    }
+
+    /// What was typed in one of them.
+    pub(in crate::views) fn chat_typed(
+        &mut self,
+        pick: Pick,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pick {
+            Pick::Shelf(channel) => self.make_group(text, Some(channel), cx),
+            Pick::NewGroup => self.make_group(text, None, cx),
+            Pick::GroupName(id) => self.name_group(id, text, cx),
+            Pick::When(when) => self.when_typed(when, text, window, cx),
             _ => {}
         }
     }
@@ -1153,7 +1189,7 @@ fn person_row(
         .items_center()
         .gap(px(10.))
         .text_size(px(13.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |row| row.bg(hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_person(user, cx)))

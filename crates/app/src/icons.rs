@@ -79,6 +79,7 @@ icons! {
     Attach => stroke "1.8", "M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15 7";
     Code => stroke "1.8", "M9 8l-4 4l4 4M15 8l4 4l-4 4";
     Send => stroke "2.2", "M5 12h14M13 6l6 6l-6 6";
+    Star => stroke "1.8", "M12 3l2.6 5.6L20 9.3l-4 4l1 5.7L12 16.3L7 19l1-5.7l-4-4l5.4-.7z";
     TypeFeature => stroke "2.2", "M12 3l2.6 5.6L20 9.3l-4 4l1 5.7L12 16.3L7 19l1-5.7l-4-4l5.4-.7z";
     TypeBug => stroke "2.2", "M8 6a4 4 0 0 1 8 0M6 10h12v4a6 6 0 0 1-12 0zM3 13h3M18 13h3M4 7l2.5 2M20 7l-2.5 2";
     TypeChore => stroke "2.2", "M14.7 6.3a4 4 0 0 0 5 5L13 18a2.1 2.1 0 0 1-3-3zM5 19l4-4";
@@ -117,6 +118,7 @@ icons! {
     Flag => stroke "1.8", "M5 21V4h11l-2 4l2 4H5";
     // A version's tag, and an arrow back to before.
     Release => stroke "1.8", "M12.6 3H5a2 2 0 0 0-2 2v7.6a2 2 0 0 0 .6 1.4l7.4 7.4a2 2 0 0 0 2.8 0l7.6-7.6a2 2 0 0 0 0-2.8L14 3.6A2 2 0 0 0 12.6 3zM8 8h.01";
+    Folder => stroke "1.8", "M3 18V6.5A1.5 1.5 0 0 1 4.5 5h4.3l2.4 2.8h8.3A1.5 1.5 0 0 1 21 9.3V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z";
     Undo => stroke "1.8", "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";
@@ -210,6 +212,7 @@ icons! {
     Camera => stroke "1.8", "M4.500 6h9A1.5 1.5 0 0 1 15 7.500v9a1.5 1.5 0 0 1-1.500 1.500h-9A1.5 1.5 0 0 1 3 16.500v-9A1.5 1.5 0 0 1 4.500 6zM15 10.500l6-3.500v10l-6-3.500";
     CameraOff => stroke "1.8", "M9.500 6h4A1.5 1.5 0 0 1 15 7.500v4M4.200 6A1.5 1.5 0 0 0 3 7.500v9A1.5 1.5 0 0 0 4.500 18h9a1.5 1.5 0 0 0 1.500-1.300M15 10.500l6-3.500v10l-3-1.750M4 4l16 16";
     Stop => fill "M6 6h12v12H6z";
+    Pause => fill "M7 4.5h3.2v15H7zM13.8 4.5H17v15h-3.2z";
     Play => fill "M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z";
     StatusBacklog => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="1.5 3.2"/>"##;
     StatusTodo => raw "0 0 24 24", r##"<circle cx="12" cy="12" r="8.5" fill="none" stroke="#000" stroke-width="2" stroke-dasharray="3 3.2"/>"##;

@@ -1,15 +1,17 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves,
-    MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom, RoleId,
-    Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, FolderId,
+    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
+    LinkedMoves, MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem,
+    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom,
+    RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
     WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, GitKind, GitState, Provider, WebhookKind};
+use crate::{
+    Billing, BudgetKind, ChannelLayout, GitKind, GitState, Provider, VoiceNote, WebhookKind,
+};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -262,6 +264,36 @@ pub enum Op {
     /// Deletes a removed file for good, before its time. For whoever may purge; there is no Undo.
     EraseAttachment {
         id: AttachmentId,
+    },
+    /// Puts a document in a folder of its project, or at the top.
+    MoveAttachment {
+        id: AttachmentId,
+        folder: Option<FolderId>,
+    },
+    /// A folder for documents. Where its name is taken it gets a number, as does one that is
+    /// renamed, moved or brought back.
+    CreateFolder {
+        id: FolderId,
+        project: ProjectId,
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    MoveFolder {
+        id: FolderId,
+        parent: Option<FolderId>,
+    },
+    /// Removes a folder with all that lies in it; `archived: false` is its Undo.
+    ArchiveFolder {
+        id: FolderId,
+        archived: bool,
+    },
+    /// Deletes a removed folder and what lies in it for good. For whoever may purge; no Undo.
+    EraseFolder {
+        id: FolderId,
     },
     /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
     PurgeIssue {
@@ -742,6 +774,67 @@ pub enum Op {
     SaveMessage {
         id: MessageId,
         on: bool,
+    },
+    /// A spoken message: a file the caller uploaded to this channel before, and what is shown of it.
+    PostVoice {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        file: AttachmentId,
+        voice: VoiceNote,
+    },
+    /// A message that asks everyone; its text is the question.
+    PostPoll {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        question: String,
+        options: Vec<String>,
+        /// Whether one person may choose several.
+        #[serde(default)]
+        many: bool,
+        /// Whether nobody sees who chose what.
+        #[serde(default)]
+        secret: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_ms: Option<i64>,
+    },
+    /// The caller's whole choice, by the places of the options; none takes their vote back.
+    Vote {
+        id: MessageId,
+        chosen: Vec<u8>,
+    },
+    /// Ends a poll before its time.
+    ClosePoll {
+        id: MessageId,
+    },
+    /// Sends a message at a time, or changes one that waits. `PostMessage` with its id sends it
+    /// at once.
+    ScheduleMessage {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<UserId>,
+        /// Server time, milliseconds since 1970.
+        send_ms: i64,
+    },
+    /// Takes back a message that waits to be sent.
+    UnscheduleMessage {
+        id: MessageId,
+    },
+    /// Tells the caller of a message again at a time, or no more.
+    RemindOfMessage {
+        id: MessageId,
+        at_ms: Option<i64>,
+    },
+    /// The caller's favourites and channel groups, whole.
+    SortChannels {
+        layout: ChannelLayout,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]

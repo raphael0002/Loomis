@@ -1,14 +1,16 @@
 //! Issue list: the selected project's issues as a table, filtered, grouped and ordered by the
 //! current view. My tasks shows its groups in the same table, with a Project column.
+mod columns;
+
 use crate::keys::hint;
 use std::collections::{HashMap, HashSet};
 
 use crate::scale::px;
-use client::Engine;
+use client::{Engine, PinTarget};
 use domain::{
-    BulkMove, DueGroup, Grouping, IssueId, MembershipStatus, MilestoneId, Order, Priority,
-    ProjectId, Ranked, StatusCategory, UserId, WorkflowStateId, bulk_target, can_create_project,
-    is_late, priority_rank,
+    BulkMove, DueGroup, Grouping, IssueId, MembershipStatus, MilestoneId, MilestoneKind, Order,
+    Priority, ProjectId, Ranked, StatusCategory, UserId, WorkflowStateId, bulk_target,
+    can_create_project, is_late, priority_rank,
 };
 use gpui_kit::{
     AnyElement, Div, DragMoveEvent, ElementId, FocusHandle, FontWeight, ListAlignment, ListOffset,
@@ -24,17 +26,22 @@ use gpui_kit::{
 use protocol::{IssueRow, Op, StateRow};
 
 use super::{
-    ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
-    PickMilestone, PickPriority, PickRelease, PickStart, PickStatus, TogglePin, ToggleTimer,
-    Workspace, board,
+    ArchiveIssue, CopyBranch, CreateIssue, CreateProject, Layout, PickAssignee, PickCycle, PickDue,
+    PickLabels, PickMilestone, PickPriority, PickRelease, PickStart, PickStatus, TogglePin,
+    ToggleTimer, Workspace, board,
+    github::Pulls,
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
+    people::kit::button,
     picker::Value,
     planning, project_header, scroll,
     sidebar::control,
+    sprints::kit::nothing,
     view_bar::{self, ViewState, facets},
 };
-use crate::{icons::Icon, spots, theme, ui, ui::tokens};
+use crate::{components::menu::row, icons::Icon, spots, theme, ui, ui::tokens};
+use columns::Columns;
+pub(super) use columns::plan_names;
 
 /// A task row and a group row, as the design draws them (`Main.dc.html:162-164`).
 pub(super) const ISSUE_ROW: f32 = 44.;
@@ -79,6 +86,10 @@ struct Line {
     assignee: Option<(SharedString, ui::Face)>,
     /// "December 20, 2026", and whether it is overdue.
     due: Option<(SharedString, bool)>,
+    milestone: Option<SharedString>,
+    release: Option<SharedString>,
+    /// Its pull requests on GitHub.
+    pulls: Option<Pulls>,
     archived: bool,
 }
 
@@ -105,6 +116,7 @@ pub(super) enum GroupKey {
     Priority(Priority),
     Assignee(Option<UserId>),
     Milestone(Option<MilestoneId>),
+    Release(Option<MilestoneId>),
     All,
     /// My tasks' own: what a status is in any project, the due date, the project, and all of
     /// the Done tab.
@@ -277,6 +289,9 @@ struct Lookup {
     names: HashMap<UserId, SharedString>,
     slots: HashMap<UserId, ui::Face>,
     states: HashMap<WorkflowStateId, (theme::StatusLook, SharedString)>,
+    /// The open project's live milestones and releases; none on a page that shows several.
+    milestones: HashMap<MilestoneId, SharedString>,
+    releases: HashMap<MilestoneId, SharedString>,
     /// Today and the minutes since its midnight.
     now: (domain::Day, u16),
 }
@@ -286,9 +301,16 @@ impl Lookup {
     fn new<'a>(
         model: &client::Model,
         projects: Projects,
+        project: Option<ProjectId>,
         states: impl Iterator<Item = &'a StateRow>,
     ) -> Self {
+        let planned = |kind| {
+            let names = project.map(|id| plan_names(model, Some(id), kind));
+            names.unwrap_or_default()
+        };
         Self {
+            milestones: planned(MilestoneKind::Goal),
+            releases: planned(MilestoneKind::Release),
             projects,
             names: model
                 .members()
@@ -350,7 +372,7 @@ fn group_entry(
 }
 
 /// One issue's row.
-fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
+fn line_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Line {
     let (number, label, project) = lookup.projects.name(issue);
     let state = lookup.states.get(&issue.state);
     let look = state.map(|(look, _)| *look);
@@ -378,13 +400,18 @@ fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
         priority: issue.priority,
         assignee: issue.assignee.map(|user| lookup.person(user)),
         due,
+        pulls,
+        milestone: (issue.milestone).and_then(|id| lookup.milestones.get(&id).cloned()),
+        release: (issue.release).and_then(|id| lookup.releases.get(&id).cloned()),
         archived: issue.archived,
     }
 }
 
 fn group_key(view: &ViewState, issue: &IssueRow) -> GroupKey {
-    if view.by_milestone {
-        return GroupKey::Milestone(issue.milestone);
+    match view.by_plan {
+        Some(MilestoneKind::Goal) => return GroupKey::Milestone(issue.milestone),
+        Some(MilestoneKind::Release) => return GroupKey::Release(issue.release),
+        None => {}
     }
     match view.grouping {
         Grouping::Status => GroupKey::State(issue.state),
@@ -396,20 +423,24 @@ fn group_key(view: &ViewState, issue: &IssueRow) -> GroupKey {
 
 /// Status groups follow the workflow; priority groups go Urgent to Low, then no priority;
 /// assignee groups start with "No assignee", then members by name, then former members.
-/// Milestone groups follow the milestones' order, then "No milestone".
+/// Milestone and release groups follow their own order, then "No milestone" or "No release".
 fn groups(
     view: &ViewState,
     project: ProjectId,
     states: &[&StateRow],
     model: &client::Model,
 ) -> Groups {
-    let keyed: Vec<(GroupKey, Header)> = if view.by_milestone {
+    let keyed: Vec<(GroupKey, Header)> = if let Some(kind) = view.by_plan {
+        let (key, none): (fn(_) -> _, _) = match kind {
+            MilestoneKind::Goal => (GroupKey::Milestone, "No milestone"),
+            MilestoneKind::Release => (GroupKey::Release, "No release"),
+        };
         let mut keyed: Vec<_> = model
-            .milestones(project)
+            .planned(project, kind)
             .into_iter()
             .map(|m| {
                 (
-                    GroupKey::Milestone(Some(m.id)),
+                    key(Some(m.id)),
                     Some(heading(
                         m.name.clone(),
                         None,
@@ -418,10 +449,7 @@ fn groups(
                 )
             })
             .collect();
-        keyed.push((
-            GroupKey::Milestone(None),
-            Some(heading("No milestone", None, None)),
-        ));
+        keyed.push((key(None), Some(heading(none, None, None))));
         keyed
     } else {
         match view.grouping {
@@ -508,6 +536,8 @@ pub(super) struct IssueList {
     drag: Option<IssueId>,
     over: Option<IssueId>,
     pub(super) scroll: ListState,
+    /// How wide its page is, in design pixels.
+    width: f32,
     /// Groups folded away; view state only.
     folded: HashSet<GroupKey>,
     /// Every issue the view shows, folded groups included, in order.
@@ -537,6 +567,7 @@ impl IssueList {
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             drag: None,
             over: None,
+            width: 0.,
             folded: HashSet::new(),
             shown: Vec::new(),
             new_issue: cx.focus_handle().tab_stop(true),
@@ -578,17 +609,20 @@ impl IssueList {
         let mut issues: Vec<_> = all
             .iter()
             .copied()
-            .filter(|i| view.filter.matches(&facets(i)) && view_bar::matches_query(&query, key, i))
+            .filter(|i| {
+                view.filter.matches(&facets(i, &model)) && view_bar::matches_query(&query, key, i)
+            })
             .collect();
         issues.sort_by(|a, b| view.order.compare(&ranked(a), &ranked(b)));
         let groups = groups(view, project, &states, &model);
         let mut grouped: Vec<Vec<&IssueRow>> = vec![Vec::new(); groups.headers.len()];
         for issue in &issues {
-            // An archived milestone's issues fall to "No milestone".
+            // An archived milestone's issues fall to "No milestone", a release's to "No release".
             let at = groups
                 .index
                 .get(&group_key(view, issue))
-                .or_else(|| groups.index.get(&GroupKey::Milestone(None)));
+                .or_else(|| groups.index.get(&GroupKey::Milestone(None)))
+                .or_else(|| groups.index.get(&GroupKey::Release(None)));
             if let Some(&at) = at {
                 grouped[at].push(issue);
             }
@@ -601,6 +635,7 @@ impl IssueList {
         let lookup = Lookup::new(
             &model,
             Projects::One(key.to_owned()),
+            Some(project),
             states.iter().copied(),
         );
         self.fill(built, &groups, &grouped, lookup);
@@ -623,7 +658,7 @@ impl IssueList {
             .iter()
             .map(|group| (group.key, Some(group.heading.clone())))
             .collect();
-        let lookup = Lookup::new(&model, Projects::all(&model), model.states());
+        let lookup = Lookup::new(&model, Projects::all(&model), None, model.states());
         self.fill(built, &Groups::new(keyed), &grouped, lookup);
     }
 
@@ -692,6 +727,18 @@ impl IssueList {
     fn several(&self) -> bool {
         let projects = self.lookup.as_ref().map(|lookup| &lookup.projects);
         matches!(projects, Some(Projects::Many(_)))
+    }
+
+    /// The table's columns on this page.
+    fn columns(&self) -> Columns {
+        let has = |names: fn(&Lookup) -> &HashMap<MilestoneId, SharedString>| {
+            (self.lookup.as_ref()).is_some_and(|lookup| !names(lookup).is_empty())
+        };
+        let planned = [
+            has(|lookup| &lookup.milestones),
+            has(|lookup| &lookup.releases),
+        ];
+        Columns::new(self.several(), planned, self.width)
     }
 
     /// The group `id`'s row is in.
@@ -918,11 +965,11 @@ impl IssueList {
         let Entry::Issue { id, group, branch } = self.entries[index] else {
             return self.group_row(index, cx);
         };
-        let line = engine
-            .model()
-            .issue(id)
-            .zip(self.lookup.as_ref())
-            .map(|(issue, lookup)| line_of(issue, lookup));
+        let line = {
+            let model = engine.model();
+            let read = model.issue(id).zip(self.lookup.as_ref());
+            read.map(|(issue, lookup)| line_of(issue, lookup, Pulls::of(&model, id)))
+        };
         line.map_or_else(
             || div().into_any_element(),
             |line| self.issue_row(index, (id, group, branch), line, cx),
@@ -968,9 +1015,9 @@ impl IssueList {
                 cx.notify();
             }));
         let finished = *done == count;
-        let task = div()
-            .w(relative(task_share(self.several())))
-            .flex_none()
+        let columns = self.columns();
+        let task = columns
+            .task(div())
             .min_w_0()
             .pl(px(4.))
             .flex()
@@ -986,16 +1033,7 @@ impl IssueList {
             )
             .children(heading.colour.as_ref().map(|colour| dot(colour, &p)))
             .child(div().min_w_0().truncate().child(name.clone()))
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(theme::MONO)
-                    .font_features(theme::tabular())
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(page.mu2)
-                    .child(count.to_string()),
-            );
+            .child(amount(count, &page));
         // Rows, groups too, take the hover colour over their own (`Main.dc.html:14`).
         let hover = page.row_hov;
         let mark = if finished {
@@ -1017,7 +1055,8 @@ impl IssueList {
             .text_size(px(13.))
             .children(table_row(
                 &page,
-                self.several().then(|| div().into_any_element()),
+                columns,
+                Vec::new(),
                 [
                     check.into_any_element(),
                     task.into_any_element(),
@@ -1046,7 +1085,7 @@ impl IssueList {
     ) -> AnyElement {
         let p = theme::palette(cx);
         let page = tokens::page(p.mode);
-        let several = self.several();
+        let columns = self.columns();
         let Line {
             label,
             project,
@@ -1058,28 +1097,22 @@ impl IssueList {
             priority,
             assignee,
             due,
+            pulls,
+            milestone,
+            release,
             archived,
         } = line;
         let chosen = self.chosen.contains(&id);
         let focus = self.row_focus(id, cx);
         let dragged = board::DraggedCard::new(id, &number, &title).in_row();
         let (drag, over) = (self.drag, self.over);
-        let check = check_box(
-            ("check", index),
-            format!("check-{number}"),
-            format!("Select {title}"),
-            Toggled::from(chosen),
-            &page,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.list.choose(&[id], !chosen);
-            cx.notify();
-        }));
+        let check = issue_check(index, id, (&number, &title), chosen, &page, cx);
         let done = look.is_some_and(|look| look.category == StatusCategory::Done);
         let task = task_cell(&number, title, (done, archived), branch, &p)
-            .w(relative(task_share(several)));
-        let project = several.then(|| project_cell(project, &p));
+            .children(pulls.map(|pulls| pulls.mark(("row-pulls", index), &page)));
+        let task = columns.task(task);
+        let project = columns.project.then(|| project_cell(project, &p));
+        let mut extra = Vec::from_iter(project);
         let who = assignee
             .as_ref()
             .map_or("No assignee".into(), |(name, _)| name.clone());
@@ -1097,14 +1130,21 @@ impl IssueList {
             picker("assignee", Property::Assignee, &who).child(person(index, assignee, &p));
         let priority = picker("priority", Property::Priority, priority_label(priority))
             .child(priority_text(("row-priority", index), priority, &p));
+        let plans = [
+            ("milestone", Property::Milestone, Icon::Flag, milestone),
+            ("release", Property::Release, Icon::Release, release),
+        ];
+        for (name, property, icon, plan) in (plans.into_iter().zip(columns.planned))
+            .filter_map(|(plan, shows)| shows.then_some(plan))
+        {
+            let cell = picker(name, property, plan.as_deref().unwrap_or("none"));
+            extra.push(plan_cell(cell, icon, plan, &page));
+        }
         let due = due_cell(index, due, &page);
         let rest = if chosen { page.row_sel } else { page.card };
         let hover = page.row_hov;
         control(id.as_uuid(), Role::ListItem, label, &focus, &p)
-            .debug_selector({
-                let number = number.clone();
-                move || format!("row-{number}")
-            })
+            .debug_selector(move || format!("row-{number}"))
             .aria_selected(self.active == Some(id))
             .when(!self.chosen.is_empty(), |row| row.aria_toggled(Toggled::from(chosen)))
             .relative()
@@ -1129,7 +1169,8 @@ impl IssueList {
             .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
             .children(table_row(
                 &page,
-                project,
+                columns,
+                extra,
                 [
                     check.into_any_element(),
                     task.into_any_element(),
@@ -1142,6 +1183,41 @@ impl IssueList {
             ))
             .into_any_element()
     }
+}
+
+/// How many tasks a group has, beside its name.
+fn amount(count: usize, page: &tokens::PageColors) -> Div {
+    div()
+        .flex_none()
+        .font_family(theme::MONO)
+        .font_features(theme::tabular())
+        .text_size(px(11.))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(page.mu2)
+        .child(count.to_string())
+}
+
+/// The box that picks a task.
+fn issue_check(
+    index: usize,
+    id: IssueId,
+    (number, title): (&str, &str),
+    chosen: bool,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    check_box(
+        ("check", index),
+        format!("check-{number}"),
+        format!("Select {title}"),
+        Toggled::from(chosen),
+        page,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        cx.stop_propagation();
+        this.list.choose(&[id], !chosen);
+        cx.notify();
+    }))
 }
 
 /// A row the mouse can drag onto another (`Main.dc.html:171`): the row under the pointer
@@ -1194,11 +1270,12 @@ fn draggable(
 }
 
 /// A row's cells in the table's columns: check box, task, status, description, assignees,
-/// due date and priority, after the hairline and the grip; the project after the status where a
-/// page shows several.
+/// due date and priority, after the hairline and the grip; `extra` fills the columns after the
+/// status, as [`Columns::extra`] lists them.
 fn table_row(
     page: &tokens::PageColors,
-    project: Option<AnyElement>,
+    columns: Columns,
+    extra: Vec<AnyElement>,
     cells: [AnyElement; 7],
 ) -> Vec<AnyElement> {
     let [check, task, status, description, people, due, priority] = cells;
@@ -1209,9 +1286,13 @@ fn table_row(
         task,
         column(128.).child(status).into_any_element(),
     ];
-    row.extend(project.map(|project| column(PROJECT).child(project).into_any_element()));
+    let mut extra = extra.into_iter();
+    row.extend((columns.extra()).map(|(_, width)| {
+        let cell = column(width).pr(px(12.)).children(extra.next());
+        cell.into_any_element()
+    }));
+    row.extend(columns.description.then_some(description));
     row.extend([
-        description,
         column(104.).child(people).into_any_element(),
         column(150.).child(due).into_any_element(),
         column(118.).pr(px(14.)).child(priority).into_any_element(),
@@ -1219,26 +1300,32 @@ fn table_row(
     row
 }
 
-/// The Project column's width.
-const PROJECT: f32 = 136.;
-/// The table's narrowest, and with that column: a narrower page scrolls it sideways
-/// (`Main.dc.html:157`).
-const TABLE_MIN: f32 = 1040.;
-const SEVERAL_MIN: f32 = 1080.;
-
 /// The Project column: the project's dot and name.
 fn project_cell(project: Option<Tag>, p: &theme::Palette) -> AnyElement {
     div()
         .min_w_0()
-        .pr(px(12.))
         .text_color(tokens::page(p.mode).tx3)
         .children(project.map(|tag| tag.chip(p)))
         .into_any_element()
 }
 
-/// The Task column's share of the table; the Project column takes some of it.
-const fn task_share(several: bool) -> f32 {
-    if several { 0.26 } else { 0.3 }
+/// A task's milestone or release in its picker's `cell`: the icon alone while it has none.
+fn plan_cell(
+    cell: Stateful<Div>,
+    icon: Icon,
+    name: Option<SharedString>,
+    page: &tokens::PageColors,
+) -> AnyElement {
+    let ink = if name.is_some() { page.tx3 } else { page.b4 };
+    cell.min_w(px(28.))
+        .max_w_full()
+        .px(px(6.))
+        .ml(px(-6.))
+        .gap(px(6.))
+        .text_color(ink)
+        .child(ui::icon(icon, 13., ink))
+        .children(name.map(|name| div().min_w_0().truncate().child(name)))
+        .into_any_element()
 }
 
 /// The Description column: one line, cut short (`Main.dc.html:183`).
@@ -1478,6 +1565,7 @@ fn task_cell(
         .min_w_0()
         .h_full()
         .pl(px(30.))
+        .pr(px(12.))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1546,7 +1634,7 @@ fn table_head(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>)
         .filter(|id| list.chosen.contains(id))
         .count();
     let ticked = tri(picked, list.shown.len());
-    let several = list.several();
+    let columns = list.columns();
     let all = list.shown.clone();
     let check = check_box(
         "check-all",
@@ -1571,23 +1659,13 @@ fn table_head(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>)
         .text_color(page.mu)
         .child(div().w(px(30.)).flex_none())
         .child(div().w(px(34.)).flex_none().child(check))
-        .child(
-            div()
-                .w(relative(task_share(several)))
-                .flex_none()
-                .child(named("Task")),
-        )
+        .child(columns.task(div()).min_w_0().child(named("Task")))
         .child(column(128.).child(named("Status")))
-        .when(several, |head| {
-            head.child(column(PROJECT).child(named("Project")))
+        .children((columns.extra()).map(|(name, width)| column(width).child(named(name))))
+        .when(columns.description, |head| {
+            let cell = div().flex_1().min_w_0().truncate();
+            head.child(cell.child(named("Description")))
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(named("Description")),
-        )
         .child(column(104.).child(named("Assignees")))
         .child(column(150.).child(named("Due date")))
         .child(column(118.).pr(px(14.)).child(named("Priority")))
@@ -1679,6 +1757,7 @@ pub(super) fn render(
     } else {
         this.list.refresh(&this.engine, project, &key, &this.view);
     }
+    this.list.width = page_width(this, window);
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
     let header = project_header::render(this, project, bar, window, &p, cx);
@@ -1694,12 +1773,13 @@ pub(super) fn render(
             .track_scroll(&this.board.page)
             .child(board::body(this, cx));
     }
-    card.when(count == 0 && has_target, |card| {
+    let bare = count == 0 && has_target && !searched && !filtered;
+    let bare = bare.then(|| nothing_yet(&p, cx));
+    card.when(count == 0 && has_target && (searched || filtered), |card| {
         let text = match (searched, filtered) {
             (true, true) => hint("No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
             (true, false) => "No issues match this search.",
-            (false, true) => hint("No issues match these filters. Press Shift+F to clear them."),
-            (false, false) => "No issues yet.",
+            (false, _) => hint("No issues match these filters. Press Shift+F to clear them."),
         };
         card.child(
             div()
@@ -1712,7 +1792,26 @@ pub(super) fn render(
         )
     })
     .when(picked > 0, |card| card.child(bulk_bar(picked, Vec::new(), &p, cx)))
-    .child(table(this, None, &p, cx))
+    .child(table(this, bare, &p, cx))
+}
+
+/// The list before its first task: what it is for, and the button that starts it.
+fn nothing_yet(p: &theme::Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let text = "A task is one piece of work with somebody to do it and a day to have it done.";
+    let press = |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        window.dispatch_action(Box::new(CreateIssue), cx);
+    };
+    let new = button("list-first", "Create the first task", &page, press, cx)
+        .child(ui::icon(Icon::Plus, 14., page.tx3))
+        .child("Create the first task");
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(nothing("No tasks yet", text, &page).pb(px(14.)))
+        .child(new)
+        .into_any_element()
 }
 
 /// The table's card: its head, then the rows, or `empty` in their place.
@@ -1728,7 +1827,7 @@ pub(super) fn table(
         .bg(tokens::page(p.mode).card)
         .child(table_head(this, p, cx));
     this.list.settle_stop();
-    let several = this.list.several();
+    let least = this.list.columns().min();
     let scroll = this.list.scroll.clone();
     let rows = empty.unwrap_or_else(|| {
         gpui_kit::list(
@@ -1765,7 +1864,7 @@ pub(super) fn table(
         .relative()
         .overflow_hidden();
     let columns = div()
-        .min_w(px(if several { SEVERAL_MIN } else { TABLE_MIN }))
+        .min_w(px(least))
         .flex_1()
         .min_h_0()
         .flex()
@@ -1785,24 +1884,56 @@ pub(super) fn table(
         .children(ui::corners(14., page.b1, p.surface))
 }
 
+/// What of a task its menu's words depend on.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    timed: bool,
+    pinned: bool,
+    archived: bool,
+}
+
+impl Workspace {
+    fn menu_now(&self, id: IssueId) -> Now {
+        let model = self.engine.model();
+        Now {
+            timed: model.running_timer().is_some_and(|on| on.issue == id),
+            pinned: self.prefs.pinned(PinTarget::Issue(id)),
+            archived: model.issue(id).is_some_and(|issue| issue.archived),
+        }
+    }
+}
+
 /// The issue menu, from a right-click or Shift+F10 on a row or card. Each item is the action
 /// its key runs on the selected issue, so the menu shows that key too.
-pub(super) fn issue_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
+fn issue_menu(menu: PopupMenu, focus: FocusHandle, now: Now) -> PopupMenu {
+    let timer = if now.timed {
+        row(Icon::Stop, "Stop timer", ToggleTimer)
+    } else {
+        row(Icon::Play, "Start timer", ToggleTimer)
+    };
+    let pin = if now.pinned { "Unpin" } else { "Pin" };
+    let end = if now.archived {
+        row(Icon::Undo, "Restore", ArchiveIssue)
+    } else {
+        row(Icon::Trash, "Delete", ArchiveIssue).danger()
+    };
     menu.action_context(focus)
-        .menu("Status…", Box::new(PickStatus))
-        .menu("Priority…", Box::new(PickPriority))
-        .menu("Assignee…", Box::new(PickAssignee))
-        .menu("Labels…", Box::new(PickLabels))
-        .menu("Start date…", Box::new(PickStart))
-        .menu("Due date…", Box::new(PickDue))
-        .menu("Milestone…", Box::new(PickMilestone))
-        .menu("Release…", Box::new(PickRelease))
+        .item(row(Icon::StatusTodo, "Status…", PickStatus))
+        .item(row(Icon::Bars, "Priority…", PickPriority))
+        .item(row(Icon::User, "Assignee…", PickAssignee))
+        .item(row(Icon::Tag, "Labels…", PickLabels))
         .separator()
-        .menu("Start or stop timer", Box::new(ToggleTimer))
-        .menu("Copy branch name", Box::new(CopyBranch))
-        .menu("Pin or unpin", Box::new(TogglePin))
+        .item(row(Icon::Clock, "Start date…", PickStart))
+        .item(row(Icon::Calendar, "Due date…", PickDue))
+        .item(row(Icon::Sprint, "Sprint…", PickCycle))
+        .item(row(Icon::Flag, "Milestone…", PickMilestone))
+        .item(row(Icon::Release, "Release…", PickRelease))
         .separator()
-        .menu("Delete or restore", Box::new(ArchiveIssue))
+        .item(timer)
+        .item(row(Icon::PullOpen, "Copy branch name", CopyBranch))
+        .item(row(Icon::Pin, pin, TogglePin))
+        .separator()
+        .item(end)
 }
 
 /// The issue menu on a row or card. A right-press first selects the issue with `select` and
@@ -1826,7 +1957,11 @@ pub(super) fn with_issue_menu(
         )
         .context_menu({
             let focus = focus.clone();
-            move |menu, _, _| issue_menu(menu, focus.clone())
+            let workspace = cx.weak_entity();
+            move |menu, _, cx| {
+                let now = workspace.read_with(cx, |this, _| this.menu_now(id));
+                issue_menu(menu, focus.clone(), now.unwrap_or_default())
+            }
         })
 }
 
@@ -2077,6 +2212,7 @@ impl Workspace {
             GroupKey::Priority(priority) => Some(Value::Priority(priority)),
             GroupKey::Assignee(user) => Some(Value::Assignee(user)),
             GroupKey::Milestone(milestone) => Some(Value::Milestone(milestone)),
+            GroupKey::Release(release) => Some(Value::Release(release)),
             GroupKey::State(_)
             | GroupKey::All
             | GroupKey::Stage(_)

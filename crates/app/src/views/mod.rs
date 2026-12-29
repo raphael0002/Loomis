@@ -24,6 +24,7 @@ mod mention;
 mod menu;
 mod milestones;
 mod mine;
+mod new_emoji;
 mod new_issue;
 mod new_project;
 mod palette;
@@ -152,6 +153,7 @@ actions!(
         EditComment,
         DeleteComment,
         OpenInbox,
+        OpenChat,
         ToggleRead,
         ReadAll,
         PickLabels,
@@ -275,6 +277,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         keys::bind("ctrl-enter", crop::SaveCrop, Some("Crop")),
         keys::bind("ctrl-enter", shapes::SaveShape, Some("Shapes")),
+        keys::bind("ctrl-enter", new_emoji::SaveEmoji, Some("NewEmoji")),
+        KeyBinding::new("tab", FocusNext, Some("NewEmoji > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("NewEmoji > Input")),
         KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewWorkspace > Input")),
         // The description would otherwise indent on Tab and trap the keyboard in the dialog.
@@ -433,6 +438,8 @@ pub(crate) struct Workspace {
     /// The dialogs that start and complete a sprint, over any page.
     starting: Option<sprints::start::Starting>,
     closing: Option<sprints::change::Closing>,
+    /// How the sprint that was just completed went.
+    finished: Option<sprints::finished::Finished>,
     /// The milestones and releases, shown instead of the issues while open.
     milestones: Option<milestones::Screen>,
     /// A project's Triage queue, shown instead of its issues while open.
@@ -534,7 +541,7 @@ impl Workspace {
                 "Loomis keeps running, so calls and messages still reach you. Open it or quit it \
                  from the {place}."
             );
-            inbox::notify(text.clone(), text, cx);
+            inbox::notify((text.clone(), text), inbox::Told::Loomis, window, cx);
         }
         true
     }
@@ -635,6 +642,7 @@ impl Workspace {
             sprints: None,
             starting: None,
             closing: None,
+            finished: None,
             milestones: None,
             triage: None,
             timeline: None,
@@ -843,6 +851,7 @@ impl Workspace {
         }
         drop(model);
         self.timer_changed(cx);
+        self.follow_stored_files(cx);
         self.follow_calls(window, cx);
         if self.drawn != Some(status) {
             cx.notify();
@@ -1653,6 +1662,7 @@ impl Workspace {
             || self.close_picker(window, cx)
             || self.close_completing(window, cx)
             || self.close_starting(window, cx)
+            || self.close_finished(window, cx)
         {
             return;
         }
@@ -1687,6 +1697,7 @@ impl Workspace {
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.leave_timeline_popup(window, cx)
             || self.clear_page_picks(window, cx)
+            || self.clear_doc_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
@@ -1759,6 +1770,12 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
     match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => refused_edit(model, op, *id),
         Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => refused_time(model, op),
+        Op::CreateFolder {
+            project, parent, ..
+        } => refused_place(model, *project, None, *parent),
+        Op::MoveFolder { id, parent } => model
+            .folder(*id)
+            .and_then(|folder| refused_place(model, folder.project, Some(*id), *parent)),
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1791,7 +1808,11 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::UpdateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::RenameAttachment { .. }
+        | Op::MoveAttachment { .. }
         | Op::EraseAttachment { .. }
+        | Op::RenameFolder { .. }
+        | Op::ArchiveFolder { .. }
+        | Op::EraseFolder { .. }
         | Op::PurgeIssue { .. }
         // Timers check EditIssue where they start.
         | Op::StartTimer { .. }
@@ -1869,6 +1890,14 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
+        | Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. }
         | Op::Unknown => None,
     }
 }
@@ -1909,12 +1938,29 @@ fn in_archived(model: &client::Model, op: &Op) -> bool {
         .is_some_and(|project| project.archived)
 }
 
+/// Why a folder, or a new one, cannot be put there.
+fn refused_place(
+    model: &client::Model,
+    project: ProjectId,
+    what: Option<domain::FolderId>,
+    into: Option<domain::FolderId>,
+) -> Option<&'static str> {
+    use domain::DomainError::{FolderGone, FolderInItself, FolderTooDeep};
+    match model.folders(project).may_put(what, into) {
+        Err(FolderInItself) => Some("A folder cannot be moved into itself."),
+        Err(FolderTooDeep) => Some("Folders can be at most 8 deep."),
+        Err(FolderGone) => Some("That folder is in the trash."),
+        _ => None,
+    }
+}
+
 fn knows(model: &client::Model, file: domain::AttachmentId) -> bool {
     model.attachment(file).is_some()
 }
 
 /// False when the row an undo op targets is gone: an archived issue (unless the op restores
 /// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn still_there(model: &client::Model, op: &Op) -> bool {
     match op {
         Op::UpdateIssue { id, patch } => model
@@ -1922,7 +1968,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
-        Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => knows(model, *id),
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::MoveAttachment { id, .. } => knows(model, *id),
+        Op::RenameFolder { id, .. } | Op::MoveFolder { id, .. } | Op::ArchiveFolder { id, .. } => {
+            model.folder(*id).is_some()
+        }
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => view_open(model, *id),
         Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. }
@@ -1985,6 +2036,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::EraseAttachment { .. }
+        | Op::CreateFolder { .. }
+        | Op::EraseFolder { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -2017,6 +2070,14 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::SetMessageCard { .. }
         | Op::ReactToMessage { .. }
         | Op::SaveMessage { .. }
+        | Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. }
         | Op::Unknown => true,
     }
 }
@@ -2089,7 +2150,7 @@ fn plannable(model: &client::Model, item: PlanItem) -> bool {
 fn subject(op: &Op, model: &client::Model) -> Option<String> {
     match op {
         Op::CreateIssue { title, .. } => Some(title.clone()),
-        Op::CreateProject { name, .. } => Some(name.clone()),
+        Op::CreateProject { name, .. } | Op::CreateFolder { name, .. } => Some(name.clone()),
         Op::PostMessage { channel, .. } => Some(format!(
             "Your message {}",
             chat::place_name(model, *channel)
@@ -2105,7 +2166,12 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         }
         Op::ArchiveAttachment { id, .. }
         | Op::RenameAttachment { id, .. }
+        | Op::MoveAttachment { id, .. }
         | Op::EraseAttachment { id } => model.attachment(*id).map(|file| file.name.clone()),
+        Op::RenameFolder { id, .. }
+        | Op::MoveFolder { id, .. }
+        | Op::ArchiveFolder { id, .. }
+        | Op::EraseFolder { id } => model.folder(*id).map(|folder| folder.name.clone()),
         _ => None,
     }
 }
@@ -2216,7 +2282,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &LogOut, window, cx| this.ask_sign_out(window, cx)))
-            .capture_any_mouse_down(|event, _, _| spots::press(event.position))
+            .child(spots::presses())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 this.pointer_moved(crate::scale::design(event.position.x), pressed, cx);
@@ -2268,6 +2334,7 @@ impl Render for Workspace {
             .children(thread::layer(self, window))
             .children(sprints::change::layer(self, cx))
             .children(sprints::start::layer(self, window, cx))
+            .children(sprints::finished::layer(self, window, cx))
             .children(milestones::layer(self, window, cx))
             .children(people::forms::layer(self, window, cx))
             .children(files::layer(self, window, cx))
@@ -2323,8 +2390,9 @@ impl Workspace {
         if self.toasts.is_empty() {
             return None;
         }
-        // Over My tasks' bulk bar (`MyTasks.dc.html:288`) and a call's buttons, not on them.
+        // Over the bar of what is picked (`MyTasks.dc.html:288`) and a call's buttons, not on them.
         let over_a_bar = self.choosing_tasks()
+            || self.choosing_docs()
             || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()
@@ -2406,7 +2474,7 @@ fn planning_actions(
         .on_action(cx.listener(move |this, _: &PickRelease, window, cx| release(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
-        .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
+        .on_action(cx.listener(|this, _: &PasteFiles, window, cx| this.paste_here(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             let tasks = this.targets();
             this.archive_or_restore(&tasks, window, cx);

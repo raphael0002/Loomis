@@ -41,7 +41,7 @@ pub(super) enum Burn {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Unit {
+pub(super) enum Unit {
     Points,
     Tasks,
 }
@@ -53,7 +53,7 @@ const UNITS: [(Unit, &str, &str); 2] = [
 
 impl Unit {
     /// "26 pts", "1 task".
-    fn amount(self, n: u32) -> String {
+    pub(super) fn amount(self, n: u32) -> String {
         match self {
             Self::Points => format!("{n} pts"),
             Self::Tasks if n == 1 => "1 task".to_owned(),
@@ -126,17 +126,17 @@ impl Chart {
         ui::share(index.clamp(0, self.span()).into(), self.span().into())
     }
 
-    /// The points the sprint started with and holds on its last known day.
-    pub(super) fn scope(&self) -> (u32, u32) {
-        let series = self.series(Unit::Points);
+    /// The work the sprint started with and holds on its last known day.
+    pub(super) fn scope(&self, unit: Unit) -> (u32, u32) {
+        let series = self.series(unit);
         let last = self.days.last().map_or(0, |day| series.figures(day).0);
         (series.first(), last)
     }
 
-    /// Points left on the last known day, today's ideal, and how far above it what is left
+    /// Work left on the last known day, today's ideal, and how far above it what is left
     /// stands; the last two in tenths.
-    pub(super) fn pace(&self) -> (u32, i64, i64) {
-        let series = self.series(Unit::Points);
+    pub(super) fn pace(&self, unit: Unit) -> (u32, i64, i64) {
+        let series = self.series(unit);
         let (first, now) = (series.first(), series.now());
         (
             now,
@@ -328,15 +328,14 @@ fn ready(
         .zip(0..)
         .find(|(day, _)| day.is_focused(window))
         .map(|(_, at)| at);
-    let shown = view
-        .hovered
-        .or(focused)
+    let picked = view.hovered.or(focused);
+    let shown = picked
         .unwrap_or_else(|| chart.index(chart.today))
         .clamp(0, chart.span());
     let (units, days) = (view.units.clone(), view.days.clone());
     let series = chart.series(unit);
     let sub = format!(
-        "{} left, {} would be on pace",
+        "{} left, ideal {}",
         unit.amount(series.now()),
         tenths_text(series.ideal(chart.index(chart.today)))
     );
@@ -357,7 +356,7 @@ fn ready(
             .child(*name)
         }))
         .into_any_element();
-    let body = plot(&series, shown, &days, &page, cx);
+    let body = plot(&series, (shown, picked.is_some()), &days, &page, cx);
     (Some(sub), Some(tabs), body)
 }
 
@@ -451,7 +450,7 @@ fn dot((x, height): (f32, f32), page: &PageColors) -> Div {
 /// hit areas over it all.
 fn plot(
     series: &Series,
-    shown: i32,
+    (shown, picked): (i32, bool),
     days: &[FocusHandle],
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -529,7 +528,8 @@ fn plot(
                 ),
         )
         .child(dot((x, height), page))
-        .child(tooltip(series, shown, page))
+        // Unasked, it would hide the line; the heading has the figures of today.
+        .children(picked.then(|| tooltip(series, shown, page)))
         .child(day_areas(series, days, cx));
     div()
         .id("sprints-burndown-days")

@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ((SELECT COALESCE(sum(size), 0) FROM file_contents)\n                   + (SELECT COALESCE(sum(size), 0) FROM attachments WHERE content IS NULL)\n                  )::bigint AS \"space!\",\n                  (SELECT count(*) FROM file_contents\n                   WHERE picture = 'waiting' OR words = 'waiting') AS \"waiting!\",\n                  (SELECT count(*) FROM file_contents\n                   WHERE picture = 'failed' OR words = 'failed') AS \"failed!\",\n                  (SELECT count(*) FROM attachments WHERE content IS NULL) AS \"unmoved!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "space!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "waiting!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "failed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "unmoved!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "369d89a797fd38a9b541422f65363522f8c1be539516ca9f29ca6f842fdb48b0"
+}

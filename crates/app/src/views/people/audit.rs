@@ -14,7 +14,7 @@ use protocol::{AuditEntry, AuditKind, AuditPage, AuditQuery};
 use super::{
     super::{
         Workspace,
-        planning::{chat_clock_at, date_text, day_at, today},
+        planning::{clock_at, date_text, day_at, today},
         project_header::avatar_slots,
     },
     ask::{self, Asked},
@@ -90,7 +90,7 @@ impl Log {
 /// "10:12 am" today, "Dec 10, 4:02 pm" before.
 fn when(ms: i64) -> String {
     let (day, today) = (day_at(ms), today());
-    let clock = chat_clock_at(ms);
+    let clock = clock_at(ms);
     if day == today {
         clock
     } else {

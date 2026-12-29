@@ -86,6 +86,8 @@ pub(in crate::views) struct Viewer {
     lines: UniformListScrollHandle,
     /// The open file's own size, in points of the screen, once it is known.
     own: Option<Size<f32>>,
+    /// The page to show first, until it is known where it lies.
+    first: Option<u32>,
     /// Asks for the details again while the server still prepares them.
     watch: Option<Task<()>>,
     asks: bool,
@@ -158,6 +160,11 @@ impl Viewer {
         if matches!(self.text, Some(Got::None(_))) {
             self.text = None;
         }
+    }
+
+    /// Starts at `page`, from 1.
+    pub(super) fn open_at(&mut self, page: u32) {
+        self.first = page.checked_sub(1).filter(|page| *page > 0);
     }
 
     pub(super) const fn focus(&self) -> &FocusHandle {
@@ -342,6 +349,7 @@ impl Workspace {
             text: None,
             lines: UniformListScrollHandle::new(),
             own: None,
+            first: None,
             watch: None,
             asks: false,
         };
@@ -378,11 +386,7 @@ impl Workspace {
     fn viewer_files(&self) -> Vec<Item> {
         match self.files.viewer.as_ref().map(|viewer| &viewer.from) {
             Some(From::Task(issue)) => self.task_files(*issue),
-            Some(From::Project(project)) => {
-                let model = self.engine.model();
-                let files = model.documents(*project).into_iter();
-                files.map(Item::stored).collect()
-            }
+            Some(From::Project(project)) => self.docs_files(*project),
             Some(From::Chat(files)) => {
                 let model = self.engine.model();
                 let there = |item: &&Item| match item.home {
@@ -430,6 +434,7 @@ impl Workspace {
         if let Some(viewer) = &mut self.files.viewer {
             viewer.clear(cx);
             viewer.card = None;
+            viewer.first = None;
             viewer.item = item;
         }
         cx.notify();

@@ -1,5 +1,6 @@
 //! The window's top level: the sign-in screen or the workspace. Owns the session: silent start
 //! from the cache, token refresh, sign-out.
+use crate::ui::Clickable as _;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
@@ -780,7 +781,7 @@ impl Shell {
             .justify_center()
             .gap(px(10.))
             .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
+            .clickable()
             .hover(move |button| button.bg(hov).border_color(edge))
             .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -958,7 +959,7 @@ impl Shell {
                         .border_1()
                         .border_color(transparent_black())
                         .text_color(page.tx3)
-                        .cursor_pointer()
+                        .clickable()
                         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.show_sign_in(None, window, cx)),

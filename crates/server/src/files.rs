@@ -17,8 +17,8 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{
     ATTACHMENT_LINK_SECS, AttachmentId, ChannelId, FILE_HEAD, FILE_MAX_BYTES, FileKind,
-    FileRefusal, IssueId, ProjectId, UserId, WorkspaceId, attachment_name, file_type, has_copies,
-    has_words, may_store,
+    FileRefusal, FolderId, IssueId, ProjectId, UserId, WorkspaceId, attachment_name, file_type,
+    has_copies, has_words, may_store,
 };
 use futures_util::{StreamExt, stream};
 use hmac::{Hmac, KeyInit, Mac};
@@ -40,21 +40,25 @@ use crate::{
 
 mod engine;
 mod helper;
+mod manage;
 mod pages;
 mod pictures;
 mod reader;
 mod rules;
+mod search;
 mod store;
 mod words;
 mod work;
 
 pub(crate) use engine::enter;
+pub(crate) use manage::{empty_trash, list, totals};
 pub use reader::help;
 pub(crate) use rules::{change_settings, settings};
+pub(crate) use search::{question, search};
 pub use store::{FileStore, StoreError};
 pub(crate) use store::{Held, Received, Sha};
 pub use work::run_due_file_work;
-pub(crate) use work::{erase_trash, work};
+pub(crate) use work::{Gone, erase, erase_trash, work};
 
 use self::{
     engine::{Wish, sha, store_failure},
@@ -135,10 +139,11 @@ fn now_secs() -> i64 {
 #[derive(Deserialize)]
 pub(crate) struct UploadQuery {
     workspace: WorkspaceId,
-    /// Where the file goes, exactly one of these: on an issue, in a project as a document, or to
-    /// a channel for the message about to be sent.
+    /// Where the file goes, exactly one of these: on an issue, in a project as a document, in one
+    /// of its folders, or to a channel for the message about to be sent.
     issue: Option<IssueId>,
     project: Option<ProjectId>,
+    folder: Option<FolderId>,
     channel: Option<ChannelId>,
     id: AttachmentId,
     name: String,
@@ -156,10 +161,11 @@ pub(crate) async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, StatusCode> {
-    let to = match (query.issue, query.project, query.channel) {
-        (Some(issue), None, None) => AttachTo::Issue(issue),
-        (None, Some(project), None) => AttachTo::Project(project),
-        (None, None, Some(channel)) => AttachTo::Channel(channel),
+    let to = match (query.issue, query.project, query.folder, query.channel) {
+        (Some(issue), None, None, None) => AttachTo::Issue(issue),
+        (None, Some(project), None, None) => AttachTo::Project(project),
+        (None, None, Some(folder), None) => AttachTo::Folder(folder),
+        (None, None, None, Some(channel)) => AttachTo::Channel(channel),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
     let mut body = body.into_data_stream();

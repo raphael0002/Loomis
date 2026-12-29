@@ -1,11 +1,13 @@
 //! Popover pickers: type to filter, ↑/↓ to move, Enter to pick, Esc or a click outside to close.
 //! Some also take what was typed, such as a new label's name or a date.
 use std::collections::HashMap;
+use uuid::Uuid;
 
 use crate::scale::px;
 use domain::{
-    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
+    ChannelId, CycleId, Day, FolderId, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId,
+    MilestoneKind, Order, Priority, ProjectId, ProjectRole, Reaction, RepoId, TemplateId, UserId,
+    WorkflowStateId,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -80,8 +82,19 @@ pub(super) enum Value {
     /// A project's health, or `None` for the one its dates give.
     Health(Option<Health>),
     Project(ProjectId),
+    Channel(ChannelId),
+    /// One's own group of channels.
+    Shelf(Option<Uuid>),
+    /// A folder of documents, or the top.
+    Folder(Option<FolderId>),
     /// Ask someone new in.
     Invite,
+    /// Go to the page of milestones or releases.
+    OpenPlan(MilestoneKind),
+    /// A connected repo.
+    Repo(RepoId),
+    /// Something on GitHub, by its place in the list that was loaded.
+    Git(u16),
 }
 
 pub(super) struct Choice {
@@ -129,6 +142,10 @@ pub(super) struct Picker {
     typed: Option<Typed>,
     /// Each person's avatar colours, for a picker that shows people's faces.
     faces: HashMap<UserId, ui::Face>,
+    /// The date at the right of a milestone or release, and whether it is late.
+    plan: HashMap<Value, (SharedString, bool)>,
+    /// The choice that holds now, ticked where one picker says so.
+    ticked: Option<Value>,
     /// That option for the current query.
     offer: Option<SharedString>,
     dates: Option<dates::Dates>,
@@ -166,6 +183,8 @@ impl Picker {
             checked: None,
             typed: None,
             faces: HashMap::new(),
+            plan: HashMap::new(),
+            ticked: None,
             offer: None,
             dates: None,
             query,
@@ -186,10 +205,35 @@ impl Picker {
         self
     }
 
+    /// Ticks `current` and shows the date of each milestone or release.
+    pub(super) fn planned(
+        mut self,
+        current: Option<Value>,
+        plan: HashMap<Value, (SharedString, bool)>,
+    ) -> Self {
+        self.ticked = current;
+        self.plan = plan;
+        self
+    }
+
     /// Offers what `offer` names for the typed query, below the matches.
     pub(super) fn typed(mut self, typed: Typed) -> Self {
         self.typed = Some(typed);
         self
+    }
+
+    /// Puts in choices that came after it opened, under `hint` for what may be typed.
+    pub(super) fn fill(
+        &mut self,
+        choices: Vec<Choice>,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.choices = choices;
+        if let Some(typed) = &mut self.typed {
+            typed.hint = hint;
+        }
+        self.search(cx);
     }
 
     /// Starts with `text` in its field, to change rather than type again.
@@ -237,31 +281,36 @@ impl Picker {
         cx.emit(PickerEvent::Picked(value));
     }
 
+    /// Shows the choices that match what is typed.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let text = self.query.read(cx).value();
+        let labels: Vec<String> = self
+            .choices
+            .iter()
+            .map(|c| match c.detail {
+                Some(detail) => format!("{} {detail}", c.label),
+                None => c.label.to_string(),
+            })
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.shown = matches(&labels, &text);
+        self.follow_typed(&text, cx);
+        self.ask_again(cx);
+        self.active = 0;
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
     fn query_event(
         &mut self,
-        query: &Entity<InputState>,
+        _: &Entity<InputState>,
         event: &InputEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             InputEvent::Change => {
-                let text = query.read(cx).value();
-                let labels: Vec<String> = self
-                    .choices
-                    .iter()
-                    .map(|c| match c.detail {
-                        Some(detail) => format!("{} {detail}", c.label),
-                        None => c.label.to_string(),
-                    })
-                    .collect();
-                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-                self.shown = matches(&labels, &text);
-                self.follow_typed(&text, cx);
-                self.ask_again(cx);
-                self.active = 0;
-                self.scroll.scroll_to_item(0);
-                cx.notify();
+                self.search(cx);
             }
             InputEvent::PressEnter { .. } => {
                 if let Some(&index) = self.shown.get(self.active) {
@@ -399,10 +448,7 @@ impl Picker {
                     .as_ref()
                     .filter(|_| choice.value != Value::Invite)
                     .map(|checked| checked.contains(&choice.value));
-                let label = match choice.detail {
-                    Some(detail) => SharedString::from(format!("{}, {detail}", choice.label)),
-                    None => choice.label.clone(),
-                };
+                let label = self.read_out(choice);
                 div()
                     .id(("option", index))
                     .debug_selector(move || format!("option-{index}"))
@@ -448,6 +494,7 @@ impl Picker {
                     .when_some(choice.detail, |option, detail| {
                         option.child(div().text_color(p.text_muted).child(detail))
                     })
+                    .children(self.end(choice.value, p))
             })
             .collect();
         let offer = self.offer_row(p, cx);
@@ -470,6 +517,47 @@ impl Picker {
             .children(self.hint_row(p))
     }
 
+    /// A choice's name with all that stands beside it, for the screen reader.
+    fn read_out(&self, choice: &Choice) -> SharedString {
+        let mut label = choice.label.to_string();
+        if let Some(detail) = choice.detail {
+            label = format!("{label}, {detail}");
+        }
+        if let Some((date, late)) = self.plan.get(&choice.value) {
+            let late = if *late { ", late" } else { "" };
+            label = format!("{label}, {date}{late}");
+        }
+        if self.ticked == Some(choice.value) {
+            label.push_str(", current");
+        }
+        label.into()
+    }
+
+    /// The date of a milestone or release, red when it is late, and the tick of the current one.
+    fn end(&self, value: Value, p: &theme::Palette) -> Option<gpui_kit::Div> {
+        let date = self.plan.get(&value).cloned();
+        let ticked = self.ticked == Some(value);
+        if date.is_none() && !ticked {
+            return None;
+        }
+        let page = ui::tokens::page(p.mode);
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .children(date.map(|(date, late)| {
+                    let ink = if late { page.bad_fg } else { page.mu };
+                    div().text_color(ink).child(date)
+                }))
+                .when(ticked, |end| {
+                    end.child(ui::icon(Icon::Check, 14., p.accent))
+                }),
+        )
+    }
+
     /// The face before a person's name, or the glyph before Invite.
     fn lead(&self, choice: &Choice, p: &theme::Palette) -> Option<gpui_kit::Div> {
         match choice.value {
@@ -480,6 +568,13 @@ impl Picker {
             Value::Invite => {
                 let icon = ui::icon(Icon::UserPlus, 14., p.text_muted);
                 Some(div().w(px(22.)).flex().justify_center().child(icon))
+            }
+            Value::OpenPlan(kind) => {
+                let icon = match kind {
+                    MilestoneKind::Goal => Icon::Flag,
+                    MilestoneKind::Release => Icon::Release,
+                };
+                Some(div().child(ui::icon(icon, 14., p.text_muted)))
             }
             _ => None,
         }

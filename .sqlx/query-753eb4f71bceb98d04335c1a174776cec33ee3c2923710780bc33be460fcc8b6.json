@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO reminders (workspace_id, user_id, message_id, remind_at) VALUES ($1, $2, $3, to_timestamp($4::bigint::float8 / 1000)) ON CONFLICT (workspace_id, user_id, message_id) DO UPDATE SET remind_at = EXCLUDED.remind_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "753eb4f71bceb98d04335c1a174776cec33ee3c2923710780bc33be460fcc8b6"
+}

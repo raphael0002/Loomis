@@ -1,10 +1,13 @@
-//! The sounds of Loomis: short ones for what happens in calls and chats, and the ringtone.
+//! The sounds of Loomis: short ones for what happens in calls and chats, the ringtone, and spoken
+//! messages.
+mod record;
+
 use std::{
     collections::BTreeSet,
     num::{NonZeroU16, NonZeroU32},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     time::Duration,
@@ -18,6 +21,8 @@ use rodio::{
         traits::{DeviceTrait, HostTrait},
     },
 };
+
+pub(crate) use record::{Recorder, Recording};
 
 /// The loudspeaker is given back this long after the last sound, so that the computer can sleep.
 const IDLE: Duration = Duration::from_secs(10);
@@ -130,11 +135,48 @@ impl Drop for Ringing {
     }
 }
 
+/// A spoken message that plays until its end, or until this is dropped.
+#[derive(Debug)]
+#[must_use = "it stops when it is dropped"]
+pub(crate) struct Speaking {
+    at: Arc<AtomicUsize>,
+    over: Arc<AtomicBool>,
+}
+
+impl Speaking {
+    /// One that is not heard and stays where it is.
+    pub(crate) fn still(from: usize) -> Self {
+        Self {
+            at: Arc::new(AtomicUsize::new(from)),
+            over: Arc::default(),
+        }
+    }
+
+    /// How many of its samples have been played.
+    pub(crate) fn at(&self) -> usize {
+        self.at.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Speaking {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+    }
+}
+
+enum What {
+    Once(Sound),
+    Rings(Sound, Arc<AtomicBool>),
+    Spoken(Spoken),
+}
+
 struct Wish {
-    sound: Sound,
+    what: What,
     way: Way,
-    /// Set for what rings: true once it has to stop.
-    over: Option<Arc<AtomicBool>>,
 }
 
 /// Plays on a thread of its own, which starts with the first sound: opening a loudspeaker can
@@ -148,9 +190,8 @@ impl Sounds {
     pub(crate) fn play(&mut self, sound: Sound, way: Way) {
         if way.loud > 0. {
             self.wish(Wish {
-                sound,
+                what: What::Once(sound),
                 way,
-                over: None,
             });
         }
     }
@@ -162,11 +203,26 @@ impl Sounds {
         }
         let over = Arc::new(AtomicBool::new(false));
         self.wish(Wish {
-            sound,
+            what: What::Rings(sound, Arc::clone(&over)),
             way,
-            over: Some(Arc::clone(&over)),
         });
         Some(Ringing { over })
+    }
+
+    /// Plays a spoken message from sample `from` on.
+    pub(crate) fn speak(&mut self, samples: Vec<i16>, from: usize, way: Way) -> Speaking {
+        let (at, over) = (Arc::new(AtomicUsize::new(from)), Arc::default());
+        let spoken = Spoken {
+            samples,
+            loud: way.loud,
+            at: Arc::clone(&at),
+            over: Arc::clone(&over),
+        };
+        self.wish(Wish {
+            what: What::Spoken(spoken),
+            way,
+        });
+        Speaking { at, over }
     }
 
     fn wish(&mut self, wish: Wish) {
@@ -183,6 +239,14 @@ impl Sounds {
             self.to = started.ok().and_then(|_| to.send(again).ok().map(|()| to));
         }
     }
+}
+
+/// Whether `device` is the one the voice library calls `wanted`.
+fn is_it(device: &cpal::Device, wanted: &str) -> bool {
+    let id = device.id().map(|id| id.to_string()).ok();
+    // The library writes the sound system's name before the id.
+    let id = id.as_deref().and_then(|id| id.split_once(':'));
+    id.is_some_and(|(_, id)| id == wanted)
 }
 
 /// An open loudspeaker.
@@ -256,33 +320,82 @@ impl Source for Rings {
     }
 }
 
+struct Spoken {
+    samples: Vec<i16>,
+    loud: f32,
+    at: Arc<AtomicUsize>,
+    over: Arc<AtomicBool>,
+}
+
+impl Iterator for Spoken {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.over.load(Ordering::Relaxed) {
+            return None;
+        }
+        let at = self.at.fetch_add(1, Ordering::Relaxed);
+        let sample = self.samples.get(at);
+        if sample.is_none() {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        sample.map(|sample| f32::from(*sample) / f32::from(i16::MAX) * self.loud)
+    }
+}
+
+impl Source for Spoken {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZeroU16 {
+        NonZeroU16::MIN
+    }
+
+    fn sample_rate(&self) -> NonZeroU32 {
+        NonZeroU32::new(domain::VOICE_NOTE_RATE).unwrap_or(NonZeroU32::MIN)
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 fn rate() -> NonZeroU32 {
     NonZeroU32::new(RATE).unwrap_or(NonZeroU32::MIN)
 }
 
 fn run(from: &Receiver<Wish>) {
     let mut open: Option<Speaker> = None;
-    let mut rings: Option<Arc<AtomicBool>> = None;
+    // What goes on for a while, by when it is over.
+    let mut lasting: Vec<Arc<AtomicBool>> = Vec::new();
     loop {
         match from.recv_timeout(IDLE) {
-            Ok(Wish { sound, way, over }) => {
+            Ok(Wish { what, way }) => {
                 open = open.filter(|speaker| {
                     speaker.wanted == way.speaker && !speaker.gone.load(Ordering::Relaxed)
                 });
                 if open.is_none() {
                     open = Speaker::open(way.speaker.as_deref());
                 }
-                if let Some(speaker) = &open {
-                    match &over {
-                        Some(over) => speaker.ring(sound, way.loud, Arc::clone(over)),
-                        None => speaker.play(sound, way.loud),
+                match (what, &open) {
+                    (What::Once(sound), Some(speaker)) => speaker.play(sound, way.loud),
+                    (What::Rings(sound, over), Some(speaker)) => {
+                        lasting.push(Arc::clone(&over));
+                        speaker.ring(sound, way.loud, over);
                     }
+                    (What::Spoken(spoken), Some(speaker)) => {
+                        lasting.push(Arc::clone(&spoken.over));
+                        speaker.sink.mixer().add(spoken);
+                    }
+                    // Without a loudspeaker it is over at once.
+                    (What::Spoken(spoken), None) => spoken.over.store(true, Ordering::Relaxed),
+                    (_, None) => {}
                 }
-                rings = over.or(rings);
             }
             Err(RecvTimeoutError::Timeout) => {
-                rings = rings.filter(|over| !over.load(Ordering::Relaxed));
-                open = open.filter(|_| rings.is_some());
+                lasting.retain(|over| !over.load(Ordering::Relaxed));
+                open = open.filter(|_| !lasting.is_empty());
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -293,13 +406,7 @@ impl Speaker {
     /// The one that was picked, or else the computer's.
     fn open(wanted: Option<&str>) -> Option<Self> {
         let host = cpal::default_host();
-        // The library writes the sound system's name before the id.
-        let is_it = |device: &cpal::Device| {
-            let id = device.id().map(|id| id.to_string()).ok();
-            let id = id.as_deref().and_then(|id| id.split_once(':'));
-            id.is_some_and(|(_, id)| Some(id) == wanted)
-        };
-        let picked = wanted.and_then(|_| host.output_devices().ok()?.find(is_it));
+        let picked = wanted.and_then(|id| host.output_devices().ok()?.find(|it| is_it(it, id)));
         let device = picked.or_else(|| host.default_output_device())?;
         let gone = Arc::new(AtomicBool::new(false));
         let told = Arc::clone(&gone);

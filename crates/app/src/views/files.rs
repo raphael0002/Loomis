@@ -4,32 +4,38 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use client::{FileError, FilePart, FileSource, NewFile, TEXT_SHOWN_BYTES};
 use domain::{
-    Action, AttachmentId, CopySize, FileKind, IssueId, MessageId, ProjectId, Target, UserId,
-    can_change_file, can_purge, disk_name, file_text, opens_outside,
+    Action, AttachmentId, CopySize, FileKind, FolderId, IssueId, MessageId, ProjectId, Target,
+    UserId, can_change_file, can_purge, disk_name, file_text, opens_outside,
 };
 use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, ExternalPaths, FocusHandle, Image, ImageFormat,
     MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PlatformInput, Point, SharedString,
     Task, Window, prelude::*, size,
 };
-use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, MessageFile, Op};
+use protocol::{
+    AttachTo, AttachmentRow, FileCopy, FileDetails, FileEntry, MessageFile, Op, VoiceNote,
+};
 use uuid::Uuid;
 
 use super::{
     Workspace,
     chat::Chat,
     confirm::{self, Question},
+    docs::{Place, Thing},
 };
 use crate::{icons::Icon, links, paths, scale::px, spots};
 
 mod card;
+mod found;
 mod popup;
 mod text;
 mod viewer;
 
 pub(super) use card::{
-    art_or_tile, cover, file_keys, more, row, section, sending, takes_files, tile, trash_button,
+    arriving, art_or_tile, cover, file_keys, keys_on, more, more_on, row, section, sending,
+    takes_files, tile,
 };
+pub(super) use found::{line, place};
 pub(super) use popup::layers;
 pub(super) use viewer::{CONTEXT, From, Viewer, layer};
 
@@ -66,6 +72,8 @@ pub(super) struct Item {
     pub(super) home: Home,
     pub(super) by: Option<UserId>,
     pub(super) at_ms: Option<i64>,
+    /// What is shown of a spoken message.
+    pub(super) voice: Option<VoiceNote>,
 }
 
 impl Item {
@@ -79,6 +87,7 @@ impl Item {
             home: row.issue.map_or(Home::Project(row.project), Home::Task),
             by: Some(row.uploader),
             at_ms: Some(row.created_ms),
+            voice: None,
         }
     }
 
@@ -92,7 +101,29 @@ impl Item {
             home: Home::Chat(on),
             by: Some(by),
             at_ms,
+            voice: file.voice.clone(),
         }
+    }
+
+    /// From one of the server's lists; `None` for a file nobody sent yet.
+    pub(super) fn listed(file: &FileEntry) -> Option<Self> {
+        let home = match (file.issue, file.project, file.message) {
+            (Some(issue), ..) => Home::Task(issue),
+            (None, Some(project), _) => Home::Project(project),
+            (None, None, Some(message)) => Home::Chat(message),
+            (None, None, None) => return None,
+        };
+        Some(Self {
+            id: file.id,
+            name: file.name.clone().into(),
+            size: file.size,
+            kind: file.kind,
+            mime: file.mime.clone(),
+            home,
+            by: Some(file.uploader),
+            at_ms: Some(file.created_ms),
+            voice: None,
+        })
     }
 
     /// Whether a picture of it can be shown.
@@ -116,10 +147,21 @@ pub(super) enum Missing {
     Now(SharedString),
 }
 
+/// What a menu, or a key pressed on it, is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum On {
+    File(Item),
+    Folder(FolderId),
+    /// What is picked on the Documents page.
+    Many(Vec<Thing>),
+}
+
 /// A file on its way to a task or a project.
 pub(super) struct Sending {
     file: NewFile,
     to: AttachTo,
+    /// The document that goes to the trash once this one is there.
+    replaces: Option<AttachmentId>,
     size: Option<u64>,
     sent: u64,
     state: Way,
@@ -157,8 +199,11 @@ pub(super) enum Act {
     CopyText,
     CopyLink,
     Rename,
+    Move,
     Details,
     Delete,
+    Restore,
+    Erase,
 }
 
 #[derive(Default)]
@@ -486,7 +531,7 @@ impl Workspace {
     }
 
     /// Whether this person may erase what is in the trash at once.
-    fn may_erase(&self) -> bool {
+    pub(super) fn may_erase(&self) -> bool {
         let actor = self.engine.model().actor(None);
         actor.is_some_and(|actor| can_purge(&actor))
     }
@@ -494,6 +539,14 @@ impl Workspace {
     /// What this person can do with `item`, in the menu's order.
     pub(super) fn file_acts(&self, item: &Item) -> Vec<Act> {
         let changes = self.may_change_file(item);
+        let row = self
+            .engine
+            .model()
+            .attachment(item.id)
+            .map(|row| row.archived);
+        if row == Some(true) {
+            return self.trash_acts(changes);
+        }
         let mut acts = vec![Act::Open, Act::Download];
         if opens_outside(&item.name, &[]) {
             acts.push(Act::OpenOutside);
@@ -509,6 +562,9 @@ impl Workspace {
         }
         if changes {
             acts.push(Act::Rename);
+        }
+        if changes && matches!(item.home, Home::Project(_)) {
+            acts.push(Act::Move);
         }
         acts.push(Act::Details);
         if changes {
@@ -534,7 +590,8 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(link));
                 self.show_toast(format!("Link to {} copied", item.name), cx);
             }
-            Act::Rename => self.ask_file_name(item, window, cx),
+            Act::Rename => self.ask_name(&On::File(item.clone()), window, cx),
+            Act::Move => self.open_move(vec![Thing::File(item.id)], window, cx),
             Act::Details => {
                 self.preview(item, window, cx);
                 if let Some(viewer) = &mut self.files.viewer {
@@ -542,6 +599,105 @@ impl Workspace {
                 }
             }
             Act::Delete => self.trash_file(item, window, cx),
+            Act::Restore => self.restore_file(item.id, &item.name, cx),
+            Act::Erase => Self::ask_erase(item, window, cx),
+        }
+    }
+
+    /// What one can do with something in the trash.
+    fn trash_acts(&self, changes: bool) -> Vec<Act> {
+        let restore = changes.then_some(Act::Restore);
+        let erase = self.may_erase().then_some(Act::Erase);
+        restore.into_iter().chain(erase).collect()
+    }
+
+    /// What this person can do with a file, a folder or what is picked, in the menu's order.
+    pub(super) fn acts_on(&self, on: &On) -> Vec<Act> {
+        let id = match on {
+            On::File(item) => return self.file_acts(item),
+            On::Folder(id) => *id,
+            On::Many(_) => {
+                let changes = self.selected.is_some_and(|id| self.may_edit_docs(id));
+                if self.in_docs_trash() {
+                    return self.trash_acts(changes);
+                }
+                let changing = |act| changes.then_some(act);
+                let acts = [
+                    changing(Act::Move),
+                    Some(Act::Download),
+                    changing(Act::Delete),
+                ];
+                return acts.into_iter().flatten().collect();
+            }
+        };
+        let folder = {
+            let model = self.engine.model();
+            model
+                .folder(id)
+                .map(|folder| (folder.project, folder.archived))
+        };
+        let Some((project, archived)) = folder else {
+            return Vec::new();
+        };
+        let changes = self.may_edit_docs(project);
+        if archived {
+            return self.trash_acts(changes);
+        }
+        let mut acts = vec![Act::Open, Act::Download, Act::CopyLink];
+        if changes {
+            acts.extend([Act::Rename, Act::Move]);
+        }
+        acts.push(Act::Details);
+        if changes {
+            acts.push(Act::Delete);
+        }
+        acts
+    }
+
+    /// Does `act` to `on`, or to all that is picked when `on` is among it.
+    pub(super) fn act_on(
+        &mut self,
+        on: &On,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let things = match self.widened(on) {
+            On::File(item) if act == Act::Delete && self.in_docs_trash() => {
+                return Self::ask_erase(&item, window, cx);
+            }
+            On::File(item) => return self.act_on_file(&item, act, window, cx),
+            On::Folder(id) => vec![Thing::Folder(id)],
+            On::Many(things) => things,
+        };
+        match (act, things.as_slice()) {
+            (Act::Open, [Thing::Folder(id)]) => {
+                self.show_docs_at(Place::In(Some(*id)), window, cx);
+            }
+            (Act::CopyLink, [Thing::Folder(id)]) => self.copy_folder_link(*id, cx),
+            (Act::Rename, [Thing::Folder(id)]) => self.ask_name(&On::Folder(*id), window, cx),
+            (Act::Details, [Thing::Folder(id)]) => self.about_folder(*id, window, cx),
+            (Act::Download, _) => self.download_docs(&things, cx),
+            (Act::Move, _) => self.open_move(things, window, cx),
+            (Act::Delete, _) => self.trash_docs(things, window, cx),
+            (Act::Restore, _) => self.restore_docs(&things, cx),
+            (Act::Erase, _) => self.erase_docs(things, window, cx),
+            _ => {}
+        }
+    }
+
+    /// All that is picked, when `on` is among it.
+    pub(super) fn widened(&self, on: &On) -> On {
+        let thing = match on {
+            On::File(item) => Thing::File(item.id),
+            On::Folder(id) => Thing::Folder(*id),
+            On::Many(_) => return on.clone(),
+        };
+        let things = self.docs_with(thing);
+        if things.len() > 1 {
+            On::Many(things)
+        } else {
+            on.clone()
         }
     }
 
@@ -673,7 +829,7 @@ impl Workspace {
     }
 
     /// Whether this person may add files to `to`; says so when not.
-    fn may_add_files(&mut self, to: AttachTo, cx: &mut Context<Self>) -> bool {
+    pub(super) fn may_add_files(&mut self, to: AttachTo, cx: &mut Context<Self>) -> bool {
         if !self.can_write(cx) {
             return false;
         }
@@ -733,19 +889,16 @@ impl Workspace {
 
     /// Ctrl+V outside a field: adds the files on the clipboard to the open task, or to the
     /// project's documents.
-    pub(super) fn paste_here(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn paste_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.panel.as_ref().filter(|_| self.panel_shown());
+        let item = cx.read_from_clipboard();
         let to = match (panel, &self.docs) {
             (Some(panel), _) => AttachTo::Issue(panel.issue),
-            (None, Some(_)) => match self.selected {
-                Some(project) => AttachTo::Project(project),
-                None => return,
-            },
+            (None, Some(_)) => return self.paste_docs(item.as_ref(), window, cx),
             (None, None) => {
                 return self.show_toast("Open a task or Docs to paste files there.", cx);
             }
         };
-        let item = cx.read_from_clipboard();
         let files = item.as_ref().map_or_else(Vec::new, on_clipboard);
         if files.is_empty() {
             return self.show_toast("There is no picture or file on the clipboard.", cx);
@@ -762,23 +915,35 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for (name, source) in files {
-            let file = NewFile {
-                id: AttachmentId::from_uuid(Uuid::now_v7()),
-                name: domain::attachment_name(&name),
-                source,
-            };
-            let id = file.id;
-            self.files.sending.push(Sending {
-                file,
-                to,
-                size: None,
-                sent: 0,
-                state: Way::Going,
-                run: None,
-            });
-            self.send_file(id, cx);
+            self.send_new(to, &name, source, None, cx);
         }
-        cx.notify();
+    }
+
+    /// Sends one more file; `replaces` goes to the trash once it is there.
+    pub(super) fn send_new(
+        &mut self,
+        to: AttachTo,
+        name: &str,
+        source: FileSource,
+        replaces: Option<AttachmentId>,
+        cx: &mut Context<Self>,
+    ) {
+        let file = NewFile {
+            id: AttachmentId::from_uuid(Uuid::now_v7()),
+            name: domain::attachment_name(name),
+            source,
+        };
+        let id = file.id;
+        self.files.sending.push(Sending {
+            file,
+            to,
+            replaces,
+            size: None,
+            sent: 0,
+            state: Way::Going,
+            run: None,
+        });
+        self.send_file(id, cx);
     }
 
     fn sending(&mut self, id: AttachmentId) -> Option<&mut Sending> {
@@ -815,6 +980,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let Some(file) = this.sending(id) else { return };
                 let name = file.file.name.clone();
+                let old = file.replaces.filter(|_| matches!(done, Some(Ok(()))));
                 file.state = match done {
                     Some(Ok(())) => Way::There,
                     Some(Err(error)) => Way::Failed(error.to_string().into()),
@@ -823,6 +989,9 @@ impl Workspace {
                 if let Way::Failed(why) = &file.state {
                     let text = format!("Could not send {name}: {why}.");
                     this.show_toast(text, cx);
+                }
+                if let Some(id) = old {
+                    this.send(vec![Op::ArchiveAttachment { id, archived: true }], cx);
                 }
                 cx.notify();
             });
@@ -847,14 +1016,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The files on their way to `to`; those whose card came by sync are done.
-    fn on_their_way(&mut self, to: AttachTo) -> impl Iterator<Item = &Sending> {
+    /// The files on their way to where `here` says; those whose card came by sync are done.
+    fn on_their_way(&mut self, here: impl Fn(AttachTo) -> bool) -> impl Iterator<Item = &Sending> {
         let model = self.engine.model();
         self.files
             .sending
             .retain(|file| file.state != Way::There || model.attachment(file.file.id).is_none());
         drop(model);
-        self.files.sending.iter().filter(move |file| file.to == to)
+        self.files.sending.iter().filter(move |file| here(file.to))
     }
 
     /// Opens what a link to a file names, once it is known; false until then.
@@ -867,16 +1036,19 @@ impl Workspace {
         let item = {
             let model = self.engine.model();
             let row = model.attachment(id).filter(|row| !row.archived);
-            row.map(|row| (Item::stored(row), row.project))
+            row.map(|row| (Item::stored(row), row.project, row.folder))
         };
-        let Some((item, project)) = item else {
+        let Some((item, project, folder)) = item else {
             return false;
         };
         self.close_inbox(window, cx);
         self.select_project(project, window, cx);
         match item.home {
             Home::Task(issue) => self.open_panel(issue, window, cx),
-            Home::Project(_) | Home::Chat(_) => self.open_docs(window, cx),
+            Home::Project(_) | Home::Chat(_) => {
+                self.open_docs(window, cx);
+                self.show_docs_at(Place::In(folder), window, cx);
+            }
         }
         self.preview(&item, window, cx);
         true

@@ -24,16 +24,21 @@ pub use auth::{
     StatementRequest, Tokens,
 };
 pub use chat::{
-    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
-    JoinVoice, Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope,
-    SavedMessageRow, SharedMessage, VoicePass,
+    ChannelGroup, ChannelLayout, ChannelLayoutRow, ChannelMemberRow, ChannelNotifyRow,
+    ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, JoinVoice, Mark, MessageEvent,
+    MessageFile, MessageReaction, MessageRow, MessageScope, MessageSearch, MessagesFound, Poll,
+    PollOption, ReminderRow, SavedMessageRow, ScheduledMessageRow, SharedMessage, VoiceNote,
+    VoicePass,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
     encode_mutation, encode_row,
 };
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
-pub use files::{FileCopy, FileDetails, FileSettings, FileState};
+pub use files::{
+    FileCopy, FileDetails, FileEntry, FileHit, FileHits, FileListing, FileSearch, FileSettings,
+    FileShare, FileSort, FileState, FileTotals, HitPiece, ListedFiles,
+};
 pub use insights::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
     Series, StatusTime,
@@ -58,10 +63,10 @@ pub use ring::{
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
     CalendarRow, CommentRow, CurrencyRow, CycleRow, DayOff, DependencyRow, ExpenseRow,
-    FilePurgedRow, GitChecks, GitKind, GitLinkRow, GitState, InvitationRow, InvitationState,
-    IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow, NotificationKind,
-    NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow,
-    RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow,
-    TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind,
-    WeekNoticeRow, WorkspaceRow, usual_week,
+    FilePurgedRow, FolderPurgedRow, FolderRow, GitChecks, GitKind, GitLinkRow, GitState,
+    InvitationRow, InvitationState, IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow,
+    NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow,
+    ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow,
+    TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow,
+    WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceEmoji, WorkspaceRow, usual_week,
 };

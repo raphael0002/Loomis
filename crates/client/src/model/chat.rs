@@ -568,9 +568,13 @@ impl Model {
 
     /// Whether a notice counts as read: marked so, or its message in the channel was read. One in
     /// a thread waits for `Op::ReadNotifications`; so does a missed call, as its line is from when
-    /// the call began, before it was missed.
+    /// the call began, before it was missed, and a reminder, of a message read long ago.
     pub fn notice_read(&self, notice: &ChatNoticeRow) -> bool {
-        let waits = notice.thread.is_some() || notice.kind == ChatNoticeKind::MissedCall;
+        let waits = notice.thread.is_some()
+            || matches!(
+                notice.kind,
+                ChatNoticeKind::MissedCall | ChatNoticeKind::Reminder
+            );
         notice.read || (!waits && notice.number <= self.read_up_to(notice.channel))
     }
 
@@ -1219,7 +1223,7 @@ fn made_ms(id: uuid::Uuid) -> i64 {
     })
 }
 
-fn post(me: UserId, rows: &mut Rows, op: &Op) {
+pub(super) fn post(me: UserId, rows: &mut Rows, op: &Op) {
     let Op::PostMessage {
         id,
         channel,
@@ -1253,6 +1257,7 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
         shout: *shout,
         event: None,
         call: None,
+        poll: None,
         created_ms: made_ms(id.as_uuid()),
         edited_ms: None,
         deleted: false,
@@ -1326,6 +1331,7 @@ fn change_message(me: UserId, rows: &mut Rows, op: &Op) {
         Op::DecideMessage { on, .. } => message.decided = mark(*on),
         Op::SetMessageCard { card, .. } => message.card = *card,
         Op::ReactToMessage { emoji, on, .. } => {
+            // A workspace's own stays as it is.
             let emoji = message_emoji(emoji).unwrap_or(emoji);
             react(&mut message.reactions, emoji, me, *on);
         }

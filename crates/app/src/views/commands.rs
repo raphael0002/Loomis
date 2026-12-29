@@ -12,13 +12,13 @@ use super::{
     DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment, EditDescription,
     EditSprint, ExportProfit, FocusNext, FocusPrevious, FoldAll, GoBack, GoForward, GroupBy,
     ImportTasks, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp, NewMilestone,
-    NewRelease, NewSprint, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenDocs, OpenFilter,
-    OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMilestones, OpenMyIssues, OpenPalette,
-    OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline, OpenTimesheet,
-    OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp, PasteFiles, PickAssignee,
-    PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent, PickPriority,
-    PickRelease, PickStart, PickStatus, PreviousIssue, PreviousProject, Project1, Project2,
-    Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
+    NewRelease, NewSprint, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenChat, OpenDocs,
+    OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMilestones, OpenMyIssues,
+    OpenPalette, OpenPeople, OpenRates, OpenRepeat, OpenReports, OpenSprints, OpenTimeline,
+    OpenTimesheet, OpenTriage, OpenWork, OrderBy, PageDown, PageEnd, PageStart, PageUp, PasteFiles,
+    PickAssignee, PickCycle, PickDue, PickEstimate, PickLabels, PickMilestone, PickParent,
+    PickPriority, PickRelease, PickStart, PickStatus, PreviousIssue, PreviousProject, Project1,
+    Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9, PurgeIssue,
     ReactToComment, ReadAll, RemoveExpense, RemoveRate, RenameProject, ReplyToComment,
     RestoreProject, SaveAsTemplate, SaveView, SendToTriage, SetBilling, SetHoursBudget,
     SetMilestoneTarget, SetMoneyBudget, SetProjectDates, SetProjectHealth, SetProjectLead,
@@ -86,7 +86,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 163] = [
+pub(super) static COMMANDS: [Command; 164] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -173,6 +173,7 @@ pub(super) static COMMANDS: [Command; 163] = [
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
+    command!("Chat", OpenChat, ["g c"], scope: Free, listed: true),
     command!("Decision log", OpenDecisions, ["g l"], scope: Free, listed: true),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
     command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
@@ -199,7 +200,7 @@ pub(super) static COMMANDS: [Command; 163] = [
     command!("Message menu", MessageMenu, ["shift-f10"], scope: Message, listed: false),
     command!("Mark all notifications read", ReadAll, ["shift-u"], scope: Inbox, listed: true),
     command!("Time & budget", OpenBudget, ["ctrl-shift-b"], scope: Anywhere, listed: true),
-    command!("Rates and budgets", OpenRates, ["g c"], scope: Free, listed: true),
+    command!("Rates and budgets", OpenRates, ["g f"], scope: Free, listed: true),
     command!("Set the hours budget", SetHoursBudget, ["h"], scope: Budget, listed: true),
     command!("Set the money budget", SetMoneyBudget, ["m"], scope: Budget, listed: true),
     command!("Add a rate", AddRate, ["r"], scope: Budget, listed: true),
@@ -273,6 +274,7 @@ const HEADINGS: [(&str, &[&str]); 6] = [
         &[
             "Home",
             "Inbox",
+            "Chat",
             "My tasks",
             "Timesheet",
             "Reports",

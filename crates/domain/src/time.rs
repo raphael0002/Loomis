@@ -262,15 +262,15 @@ pub fn clock_text(minutes: u32) -> String {
     format!("{}:{:02}", minutes / 60, minutes % 60)
 }
 
-/// "09:05 AM": a time of day, from its minutes after midnight.
+/// "9:05 am": a time of day, from its minutes after midnight.
 pub fn day_clock_text(minute: u16) -> String {
     let (hour, half) = match minute / 60 % 24 {
-        0 => (12, "AM"),
-        hour @ 1..12 => (hour, "AM"),
-        12 => (12, "PM"),
-        hour => (hour - 12, "PM"),
+        0 => (12, "am"),
+        hour @ 1..12 => (hour, "am"),
+        12 => (12, "pm"),
+        hour => (hour - 12, "pm"),
     };
-    format!("{hour:02}:{:02} {half}", minute % 60)
+    format!("{hour}:{:02} {half}", minute % 60)
 }
 
 /// A time of day as typed, in minutes after midnight: `9`, `9:30`, `14:30`, `9am` or `02:30 PM`.

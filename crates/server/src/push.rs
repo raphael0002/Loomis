@@ -519,6 +519,10 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
                     "message"
                 }
                 ChatNoticeKind::MissedCall if rang(tx, row).await? => "missed_call",
+                ChatNoticeKind::Reminder => {
+                    data.insert("reminder", "true".into());
+                    "message"
+                }
                 ChatNoticeKind::MissedCall | ChatNoticeKind::Unknown => return Ok(None),
             };
             data.insert("kind", kind.into());

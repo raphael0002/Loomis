@@ -61,6 +61,7 @@ ids!(
     LabelId,
     MilestoneId,
     AttachmentId,
+    FolderId,
     TimeEntryId,
     RateId,
     RepoId,

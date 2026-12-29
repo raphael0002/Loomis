@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO poll_votes (message_id, workspace_id, user_id, option) SELECT $1, $2, $3, unnest($4::smallint[]) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int2Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ca73b0f1de19463d13623756e90e5f94c210e9674cc3119ea8f67fb24204ccc"
+}

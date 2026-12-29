@@ -1,6 +1,7 @@
 //! Settings' Roles: every role with who holds it, and what the picked one allows. A change waits
 //! as a draft until it is saved, so that it can be read over first; drafts of other roles stay
 //! while moving between them.
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{
@@ -569,7 +570,7 @@ fn list_row(
         .focus_visible(|row| row.border_color(FOCUS_RING))
         .when(on, |row| row.bg(hov))
         .hover(move |row| row.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .flex()
         .items_center()
         .gap(px(8.))

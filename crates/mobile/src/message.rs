@@ -1413,6 +1413,8 @@ pub enum InboxKind {
     Shouted,
     /// They missed a call.
     Called,
+    /// The message they asked to be reminded of.
+    Reminded,
     /// On a task that is theirs.
     Commented,
     /// It has another status.

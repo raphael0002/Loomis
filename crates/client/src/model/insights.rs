@@ -91,6 +91,8 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::Milestone(_)
         | Row::Attachment(_)
         | Row::FilePurged(_)
+        | Row::Folder(_)
+        | Row::FolderPurged(_)
         | Row::Repo(_)
         | Row::GitLink(_)
         | Row::WeekApproval(_)
@@ -114,6 +116,9 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::WorkspaceBan(_)
         | Row::WeekNotice(_)
         | Row::RingsFrom(_)
+        | Row::ScheduledMessage(_)
+        | Row::Reminder(_)
+        | Row::ChannelLayout(_)
         | Row::Unknown => false,
     }
 }

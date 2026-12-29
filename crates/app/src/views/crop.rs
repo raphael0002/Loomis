@@ -55,6 +55,31 @@ impl Opened {
             source: Arc::new(picture),
         }
     }
+
+    pub(super) fn shown(&self) -> Arc<RenderImage> {
+        Arc::clone(&self.shown)
+    }
+
+    /// All of it as a small file to send.
+    pub(super) fn file(&self) -> Option<Vec<u8>> {
+        let (wide, high) = self.source.dimensions();
+        let part = f64::from(SENT_SIDE) / f64::from(wide.max(high));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "at most as many pixels as before"
+        )]
+        let side = |side: u32| ((f64::from(side) * part.min(1.)) as u32).max(1);
+        let small = imageops::resize(
+            self.source.as_ref(),
+            side(wide),
+            side(high),
+            FilterType::Triangle,
+        );
+        let mut file = Cursor::new(Vec::new());
+        small.write_to(&mut file, ImageFormat::Png).ok()?;
+        Some(file.into_inner())
+    }
 }
 
 /// Asks for a picture file and opens it; `None` when none was chosen. The text says why it cannot

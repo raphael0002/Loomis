@@ -3,17 +3,18 @@
 use std::collections::HashMap;
 
 use domain::{
-    Action, AttachmentId, Day, IssueId, LabelId, MilestoneId, MilestoneKind, PlanItem, ProjectId,
-    SortKey, Target, UserId, can, can_change_file, can_purge, creates_cycle, estimate, file_name,
-    issue_labels, label_color, label_name, milestone_about, milestone_name, minute_of_day,
+    Action, AttachmentId, Day, FolderId, IssueId, LabelId, MilestoneId, MilestoneKind, PlanItem,
+    ProjectId, SortKey, Target, UserId, can, can_change_file, can_purge, creates_cycle, estimate,
+    file_name, issue_labels, label_color, label_name, milestone_about, milestone_name,
+    minute_of_day,
 };
 use protocol::{
-    AttachmentRow, DependencyRow, FilePurgedRow, IssuePatch, IssueRow, LabelRow, MilestonePatch,
-    MilestoneRow, PurgedRow, RejectCode, Row, Set,
+    AttachmentRow, DependencyRow, IssuePatch, IssueRow, LabelRow, MilestonePatch, MilestoneRow,
+    PurgedRow, RejectCode, Row, Set,
 };
 use uuid::Uuid;
 
-use super::{MutationError, Write, reject, visibility_only};
+use super::{MutationError, Write, folders::tree, reject, visibility_only};
 use crate::{
     db::{self, AttachmentRecord, DbError, MilestoneRecord},
     files,
@@ -502,12 +503,22 @@ impl Write {
         if domain::is_program(&file.name, &file.content.head) {
             return Err(reject(RejectCode::Invalid));
         }
+        let mut folder = None;
         let (project, issue, assignee, action) = match file.to {
             protocol::AttachTo::Issue(issue) => {
                 let (project, assignee) = self.issue_owner(issue).await?;
                 (project, Some(issue), assignee, Action::Comment)
             }
             protocol::AttachTo::Project(project) => (project, None, None, Action::EditIssue),
+            protocol::AttachTo::Folder(into) => {
+                let project = self.folder_project(into).await?;
+                // One that went to the trash while the file was on its way takes nothing: the file
+                // would be gone without a word.
+                let there = self.folders_of(project).await?;
+                let there = tree(&there).is_there(Some(into)).is_ok();
+                folder = there.then_some(into);
+                (project, None, None, Action::EditIssue)
+            }
             protocol::AttachTo::Channel(channel) => {
                 return self.attach_to_channel(channel, &file).await;
             }
@@ -524,11 +535,11 @@ impl Write {
         let record = sqlx::query_as!(
             AttachmentRecord,
             r#"INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,
-                   mime, uploader_id, content)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                   mime, uploader_id, content, folder_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-                   false AS "archived!""#,
+                   false AS "archived!", folder_id"#,
             file.id.as_uuid(),
             self.workspace.as_uuid(),
             project.as_uuid(),
@@ -537,7 +548,8 @@ impl Write {
             file.content.size,
             file.is.mime,
             self.actor.user.as_uuid(),
-            content.as_ref().map(|sha| &sha[..])
+            content.as_ref().map(|sha| &sha[..]),
+            folder.map(FolderId::as_uuid)
         )
         .fetch_one(&mut *self.tx)
         .await?;
@@ -583,7 +595,7 @@ impl Write {
 
     /// A file of a task or project, if this person may change it: its project, and whether it is
     /// removed.
-    async fn changeable_file(
+    pub(super) async fn changeable_file(
         &mut self,
         id: AttachmentId,
     ) -> Result<(ProjectId, bool), MutationError> {
@@ -630,7 +642,7 @@ impl Write {
                WHERE id = $1
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-                   archived_at IS NOT NULL AS "archived!""#,
+                   archived_at IS NOT NULL AS "archived!", folder_id"#,
             id.as_uuid(),
             archived,
             self.actor.user.as_uuid()
@@ -656,7 +668,7 @@ impl Write {
             r#"UPDATE attachments SET filename = $2 WHERE id = $1
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-                   archived_at IS NOT NULL AS "archived!""#,
+                   archived_at IS NOT NULL AS "archived!", folder_id"#,
             id.as_uuid(),
             name
         )
@@ -676,17 +688,19 @@ impl Write {
         if !archived {
             return Err(reject(RejectCode::Invalid));
         }
-        sqlx::query!(
-            "DELETE FROM attachment_blobs WHERE attachment_id = $1",
-            id.as_uuid()
-        )
-        .execute(&mut *self.tx)
-        .await?;
-        sqlx::query!("DELETE FROM attachments WHERE id = $1", id.as_uuid())
-            .execute(&mut *self.tx)
-            .await?;
-        let row = Row::FilePurged(FilePurgedRow { id, project });
-        self.log(project, row, id.as_uuid(), "insert").await
+        let gone = files::Gone {
+            files: vec![(id.as_uuid(), project)],
+            ..files::Gone::default()
+        };
+        self.erase(&gone).await
+    }
+
+    /// Erases files and folders and tells the apps.
+    pub(super) async fn erase(&mut self, gone: &files::Gone) -> Result<(), MutationError> {
+        let by = Some(self.actor.user);
+        let changes = files::erase(&mut self.tx, self.workspace, by, gone).await?;
+        self.changes.extend(changes);
+        Ok(())
     }
 
     /// The issue's project and assignee.

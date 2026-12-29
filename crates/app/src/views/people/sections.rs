@@ -1,5 +1,6 @@
 //! Settings' plainer sections: Integrations and Shortcuts.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use domain::ProjectId;
 use gpui_kit::{Div, FontWeight, Role, SharedString, Stateful, div, prelude::*};
 
@@ -81,7 +82,7 @@ fn repo_tile(
         .border_color(page.b1)
         .focus_visible(|tile| tile.border_color(tokens::FOCUS_RING))
         .hover(move |tile| tile.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .flex()
         .items_center()
         .gap(px(10.))

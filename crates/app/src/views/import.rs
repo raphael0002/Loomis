@@ -1,6 +1,7 @@
 //! Import tasks: an export of Jira, Linear or a spreadsheet becomes tasks of a project. The file
 //! is read here first, so what will be made and what will be left out show before anything is
 //! sent.
+use crate::ui::Clickable as _;
 use std::path::{Path, PathBuf};
 
 use client::AuthError;
@@ -479,7 +480,7 @@ impl ImportTasks {
             .focus_visible(|file| file.border_color(tokens::FOCUS_RING))
             .hover(move |file| file.bg(hov))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(edge).bg(drop))
-            .cursor_pointer()
+            .clickable()
             .flex()
             .items_center()
             .gap(px(12.))

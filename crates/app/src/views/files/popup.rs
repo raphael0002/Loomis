@@ -1,6 +1,7 @@
 //! What opens at a file: its menu, a new name for it, and the files deleted from a task or a
 //! project.
-use domain::{AttachmentId, file_rename};
+use client::Model;
+use domain::{Day, FOLDER_NAME_MAX, FolderId, ProjectId, file_rename, folder_name};
 use gpui_kit::{
     AnyElement, Bounds, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels, Role,
     ScrollHandle, SharedString, Subscription, Window,
@@ -10,8 +11,9 @@ use gpui_kit::{
     transparent_black,
 };
 use protocol::{AttachTo, Op};
+use uuid::Uuid;
 
-use super::{Act, Item, Workspace, card::tile, pressed, viewer::KEYS};
+use super::{Act, Item, On, Workspace, card::tile, pressed, viewer::KEYS};
 use crate::{
     components::scroller::Scroller,
     icons::Icon,
@@ -24,9 +26,10 @@ use crate::{
     },
     views::{
         confirm::{self, Question},
+        docs::{Clashes, same_dialog},
         menu::{self, Mark, Menu},
         people::kit::{self, Ends},
-        planning::size_text,
+        planning::{date_text, size_text, today},
     },
 };
 
@@ -35,8 +38,9 @@ pub(super) const CARD: &str = "File";
 const WIDTH: f32 = 240.;
 
 pub(super) struct OpenMenu {
-    item: Item,
-    menu: Menu<AttachmentId>,
+    on: On,
+    title: SharedString,
+    menu: Menu<()>,
     at: Bounds<Pixels>,
     back: Option<FocusHandle>,
 }
@@ -49,13 +53,91 @@ pub(super) struct Dialog {
 
 enum What {
     Name {
-        item: Item,
+        of: Named,
         input: Entity<InputState>,
-        /// What was typed when it was refused.
-        refused: Option<SharedString>,
+        /// What was typed when it was refused, and why it was.
+        refused: Option<(SharedString, SharedString)>,
         _typed: Subscription,
     },
     Trash(AttachTo, ScrollHandle),
+    /// What is known of a folder.
+    About(FolderId),
+    Same(Clashes),
+}
+
+/// What gets a name.
+enum Named {
+    File(Item),
+    /// A folder as it is called now.
+    Folder(FolderId, SharedString),
+    /// A new folder, and what it lies in.
+    New(ProjectId, Option<FolderId>),
+}
+
+impl Named {
+    /// The title of the dialog, what its field is, and a line under that.
+    const fn words(&self) -> [&'static str; 3] {
+        match self {
+            Self::File(_) => [
+                "Rename file",
+                "Name of the file",
+                "The ending stays when you leave it out.",
+            ],
+            Self::Folder(..) => [
+                "Rename folder",
+                "Name of the folder",
+                "Everyone in the project sees the new name.",
+            ],
+            Self::New(..) => [
+                "New folder",
+                "Name of the folder",
+                "Everyone in the project sees it.",
+            ],
+        }
+    }
+
+    /// The write for the name `typed` and what the toast says then, or why it cannot be that.
+    /// `None` when nothing changes.
+    fn write(&self, model: &Model, typed: &str) -> Result<Option<(Op, String)>, SharedString> {
+        let (id, project, parent) = match self {
+            Self::File(item) => {
+                let refusal = "Not a name a file can have here. Programs are refused.";
+                let name = file_rename(&item.name, typed).map_err(|_| refusal)?;
+                let text = format!("Renamed to {name}.");
+                let changes = name != item.name.as_ref();
+                let op = Op::RenameAttachment { id: item.id, name };
+                return Ok(changes.then_some((op, text)));
+            }
+            Self::Folder(id, _) => {
+                let Some(row) = model.folder(*id) else {
+                    return Ok(None);
+                };
+                (Some(*id), row.project, row.parent)
+            }
+            Self::New(project, parent) => (None, *project, *parent),
+        };
+        let name = folder_name(typed).map_err(|_| {
+            format!("A folder has a name of 1 to {FOLDER_NAME_MAX} letters, without slashes in it.")
+        })?;
+        let same = model.folders(project).named(parent, &name);
+        if same.is_some() && same != id {
+            return Err(format!("There is already a folder called {name} here.").into());
+        }
+        let Some(id) = id else {
+            let text = format!("Made the folder {name}.");
+            let id = FolderId::from_uuid(Uuid::now_v7());
+            let op = Op::CreateFolder {
+                id,
+                project,
+                parent,
+                name,
+            };
+            return Ok(Some((op, text)));
+        };
+        let text = format!("Renamed to {name}.");
+        let changes = model.folder(id).is_some_and(|row| row.name != name);
+        Ok(changes.then_some((Op::RenameFolder { id, name }, text)))
+    }
 }
 
 impl Dialog {
@@ -66,7 +148,7 @@ impl Dialog {
 
 impl Act {
     /// Its name, icon and keys.
-    fn look(self) -> (&'static str, Icon, &'static str) {
+    pub(in crate::views) const fn look(self) -> (&'static str, Icon, &'static str) {
         match self {
             Self::Open => ("Open", Icon::Eye, "Enter"),
             Self::Download => ("Download", Icon::Download, "Ctrl+S"),
@@ -77,7 +159,22 @@ impl Act {
             Self::Rename => ("Rename", Icon::Edit, ""),
             Self::Details => ("Details", Icon::About, ""),
             Self::Delete => ("Delete", Icon::Trash, "Delete"),
+            Self::Move => ("Move to\u{2026}", Icon::Folder, ""),
+            Self::Restore => ("Restore", Icon::Undo, ""),
+            Self::Erase => ("Erase", Icon::Trash, ""),
         }
+    }
+
+    /// Its name as a part of an id.
+    pub(in crate::views) fn slug(self) -> String {
+        let (name, ..) = self.look();
+        let name = name.trim_end_matches('\u{2026}');
+        name.to_lowercase().replace(' ', "-")
+    }
+
+    /// What it does cannot be seen here any more.
+    pub(in crate::views) const fn is_danger(self) -> bool {
+        matches!(self, Self::Delete | Self::Erase)
     }
 }
 
@@ -90,15 +187,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_menu_on(&On::File(item.clone()), at, window, cx);
+    }
+
+    /// Opens the menu of a file, a folder, or all that is picked when `on` is among it.
+    pub(in crate::views) fn open_menu_on(
+        &mut self,
+        on: &On,
+        at: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(at) = at.or_else(|| pressed(window, cx)) else {
             return;
         };
+        let on = self.widened(on);
+        let acts = self.menu_acts(&on);
+        if acts.is_empty() {
+            return;
+        }
+        let title = match &on {
+            On::File(item) => item.name.clone(),
+            On::Folder(id) => {
+                let model = self.engine.model();
+                let name = model.folder(*id).map(|folder| folder.name.clone());
+                name.unwrap_or_default().into()
+            }
+            On::Many(things) => format!("{} selected", things.len()).into(),
+        };
         let back = window.focused(cx);
-        let acts = self.menu_acts(item);
         let mut menu = Menu::new();
-        menu.open(item.id, acts.len(), 0, window, cx);
+        menu.open((), acts.len(), 0, window, cx);
         self.files.menu = Some(OpenMenu {
-            item: item.clone(),
+            on,
+            title,
             menu,
             at,
             back,
@@ -107,8 +229,8 @@ impl Workspace {
     }
 
     /// The rows of the menu; what the preview shows already is not offered in it.
-    fn menu_acts(&self, item: &Item) -> Vec<Act> {
-        let mut acts = self.file_acts(item);
+    fn menu_acts(&self, on: &On) -> Vec<Act> {
+        let mut acts = self.acts_on(on);
         if self.files.viewer.is_some() {
             acts.retain(|act| !matches!(act, Act::Open | Act::Details | Act::Download));
         }
@@ -135,67 +257,136 @@ impl Workspace {
     }
 
     fn pick_from_file_menu(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.files.menu.as_ref().map(|menu| menu.item.clone()) else {
+        let Some(on) = self.files.menu.as_ref().map(|menu| menu.on.clone()) else {
             return;
         };
         self.close_file_popup(window, cx);
-        self.act_on_file(&item, act, window, cx);
+        self.act_on(&on, act, window, cx);
     }
 
-    pub(super) fn ask_file_name(
+    /// Asks for a new name for a file or a folder.
+    pub(in crate::views) fn ask_name(
         &mut self,
-        item: &Item,
+        on: &On,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(item.name.clone()));
+        let (of, may) = match on {
+            On::File(item) => (Named::File(item.clone()), self.may_change_file(item)),
+            On::Folder(id) => {
+                let folder = {
+                    let model = self.engine.model();
+                    model.folder(*id).map(|row| (row.name.clone(), row.project))
+                };
+                let Some((name, project)) = folder else {
+                    return;
+                };
+                let of = Named::Folder(*id, name.into());
+                (of, self.may_edit_docs(project))
+            }
+            On::Many(_) => return,
+        };
+        if !may {
+            return self.show_toast("You can look at this but not rename it.", cx);
+        }
+        self.open_naming(of, window, cx);
+    }
+
+    pub(in crate::views) fn ask_new_folder(
+        &mut self,
+        project: ProjectId,
+        parent: Option<FolderId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.may_add_files(AttachTo::Project(project), cx) {
+            self.open_naming(Named::New(project, parent), window, cx);
+        }
+    }
+
+    fn open_naming(&mut self, of: Named, window: &mut Window, cx: &mut Context<Self>) {
+        let now = match &of {
+            Named::File(item) => item.name.clone(),
+            Named::Folder(_, name) => name.clone(),
+            Named::New(..) => SharedString::default(),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(now));
         let typed =
             cx.subscribe_in(
                 &input,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.save_file_name(window, cx),
+                    InputEvent::PressEnter { .. } => this.save_name(window, cx),
                     InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 },
             );
-        let back = window.focused(cx);
         input.focus_handle(cx).focus(window, cx);
-        self.files.dialog = Some(Dialog {
-            ends: Ends::new(cx),
-            back,
-            what: What::Name {
-                item: item.clone(),
-                input,
-                refused: None,
-                _typed: typed,
-            },
-        });
+        let what = What::Name {
+            of,
+            input: input.clone(),
+            refused: None,
+            _typed: typed,
+        };
+        self.open_dialog(what, window, cx);
+        input.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Opens a dialog of a file or folder; its first button has the keyboard.
+    fn open_dialog(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        let (ends, back) = (Ends::new(cx), window.focused(cx));
+        ends.first.focus(window, cx);
+        self.files.dialog = Some(Dialog { ends, back, what });
         cx.notify();
     }
 
-    fn save_file_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(What::Name {
-            item,
-            input,
-            refused,
-            ..
+            of, input, refused, ..
         }) = self.files.dialog.as_mut().map(|dialog| &mut dialog.what)
         else {
             return;
         };
         let typed = input.read(cx).value();
-        let Ok(name) = file_rename(&item.name, &typed) else {
-            *refused = Some(typed);
-            return cx.notify();
+        let write = match of.write(&self.engine.model(), &typed) {
+            Ok(write) => write,
+            Err(why) => {
+                *refused = Some((typed, why));
+                return cx.notify();
+            }
         };
-        let (id, same) = (item.id, name == item.name.as_ref());
         self.close_file_popup(window, cx);
-        if same {
-            return;
-        }
-        let text = format!("Renamed to {name}.");
-        if let Some(step) = self.edit(vec![Op::RenameAttachment { id, name }], cx) {
+        let Some((op, text)) = write else { return };
+        if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(text, step, cx);
+        }
+    }
+
+    pub(in crate::views) fn about_folder(
+        &mut self,
+        id: FolderId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(What::About(id), window, cx);
+    }
+
+    /// Asks what to do with files whose names are taken.
+    pub(in crate::views) fn ask_same(
+        &mut self,
+        clashes: Clashes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(What::Same(clashes), window, cx);
+        if let Some(dialog) = &self.files.dialog {
+            dialog.ends.last.focus(window, cx);
+        }
+    }
+
+    pub(in crate::views) fn clashes(&mut self) -> Option<&mut Clashes> {
+        match &mut self.files.dialog.as_mut()?.what {
+            What::Same(clashes) => Some(clashes),
+            _ => None,
         }
     }
 
@@ -205,14 +396,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (ends, back) = (Ends::new(cx), window.focused(cx));
-        ends.first.focus(window, cx);
-        self.files.dialog = Some(Dialog {
-            ends,
-            back,
-            what: What::Trash(of, ScrollHandle::new()),
-        });
-        cx.notify();
+        self.open_dialog(What::Trash(of, ScrollHandle::new()), window, cx);
     }
 
     /// The deleted files of a task or a project, by name.
@@ -224,13 +408,13 @@ impl Workspace {
                 None => return Vec::new(),
             },
             AttachTo::Project(project) => (project, None),
-            AttachTo::Channel(_) => return Vec::new(),
+            AttachTo::Folder(_) | AttachTo::Channel(_) => return Vec::new(),
         };
         let files = model.trashed(project, issue).into_iter();
         files.map(Item::stored).collect()
     }
 
-    fn ask_erase(item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_erase(item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         let question = Question {
             title: format!("Erase {} for good?", item.name),
             text: "It leaves the server at once and nobody can bring it back.".to_owned(),
@@ -268,7 +452,7 @@ fn menu_layer(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let open = this.files.menu.as_ref()?;
-    let acts = this.menu_acts(&open.item);
+    let acts = this.menu_acts(&open.on);
     let page = tokens::page(theme::palette(cx).mode);
     let rows = acts.into_iter().enumerate().map(|(at, act)| {
         let (name, icon, key) = act.look();
@@ -276,10 +460,10 @@ fn menu_layer(
             name: name.to_owned(),
             hint: keys::hint(key).to_owned(),
             mark: Mark::Icon(icon),
-            danger: act == Act::Delete,
+            danger: act.is_danger(),
             ..menu::Text::default()
         };
-        let id = format!("file-{}", name.to_lowercase().replace(' ', "-"));
+        let id = format!("file-{}", act.slug());
         menu::item(id, open.menu.rows().get(at), text, false, &page).on_click(cx.listener(
             move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -288,14 +472,14 @@ fn menu_layer(
         ))
     });
     let rows: Vec<_> = rows.collect();
-    let panel = menu::surface("file-menu", open.item.name.clone(), WIDTH, &page, step, cx)
+    let panel = menu::surface("file-menu", open.title.clone(), WIDTH, &page, step, cx)
         .debug_selector(|| "file-menu".to_owned())
         // The keys of the page under the preview stay quiet, as in the preview itself.
         .when(this.files.viewer.is_some(), |panel| panel.key_context(KEYS))
         .on_mouse_down_out(cx.listener(|this, _, window, cx| {
             this.close_file_popup(window, cx);
         }))
-        .child(menu::title(open.item.name.clone(), &page).truncate())
+        .child(menu::title(open.title.clone(), &page).truncate())
         .children(rows);
     let popup = spots::popup(open.at, WIDTH, panel, window);
     Some(deferred(popup).with_priority(1).into_any_element())
@@ -307,8 +491,13 @@ fn dialog_layer(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let page = tokens::page(theme::palette(cx).mode);
-    let of = match &this.files.dialog.as_ref()?.what {
+    let dialog = this.files.dialog.as_ref()?;
+    let of = match &dialog.what {
         What::Name { .. } => return name_dialog(this, &page, window, cx),
+        What::About(id) => return about_dialog(this, *id, &page, window, cx),
+        What::Same(clashes) => {
+            return same_dialog(this, (clashes, &dialog.ends), &page, window, cx);
+        }
         What::Trash(of, _) => *of,
     };
     trash_dialog(this, of, &page, window, cx)
@@ -362,16 +551,27 @@ fn name_dialog(
 ) -> Option<AnyElement> {
     let dialog = this.files.dialog.as_ref()?;
     let What::Name {
-        item,
-        input,
-        refused,
-        ..
+        of, input, refused, ..
     } = &dialog.what
     else {
         return None;
     };
-    let wrong = refused.as_ref() == Some(&input.read(cx).value());
-    let edge = if wrong {
+    let [title, label, hint] = of.words();
+    let line = match of {
+        Named::File(item) => item.name.clone(),
+        Named::Folder(_, name) => name.clone(),
+        Named::New(project, parent) => {
+            let model = this.engine.model();
+            let within = match parent {
+                Some(id) => model.folder(*id).map(|folder| folder.name.clone()),
+                None => model.project(*project).map(|row| row.name.clone()),
+            };
+            format!("In {}", within.unwrap_or_default()).into()
+        }
+    };
+    let typed = input.read(cx).value();
+    let wrong = refused.as_ref().filter(|(refused, _)| *refused == typed);
+    let edge = if wrong.is_some() {
         page.bad_fg
     } else if input.focus_handle(cx).is_focused(window) {
         tokens::FOCUS_RING
@@ -384,27 +584,28 @@ fn name_dialog(
         .child(
             div().flex_1().min_w_0().child(
                 Input::new(input)
-                    .aria_label("Name of the file")
+                    .aria_label(label)
                     .appearance(false)
                     .px_0()
                     .py_0()
                     .text_size(px(13.5)),
             ),
         );
-    let (hint, role, ink) = if wrong {
-        let text = "Not a name a file can have here. Programs are refused.";
-        (text, Role::Alert, page.bad_fg)
-    } else {
-        let text = "The ending stays when you leave it out.";
-        (text, Role::Label, page.mu)
+    let (hint, role, ink) = match wrong {
+        Some((_, why)) => (why.clone(), Role::Alert, page.bad_fg),
+        None => (hint.into(), Role::Label, page.mu),
     };
     let hint = div()
         .id("file-name-hint")
         .role(role)
-        .aria_label(hint)
+        .aria_label(hint.clone())
         .text_size(px(12.5))
         .text_color(ink)
         .child(hint);
+    let verb = match of {
+        Named::New(..) => "Make folder",
+        Named::File(_) | Named::Folder(..) => "Rename",
+    };
     let foot = div()
         .flex()
         .justify_end()
@@ -415,26 +616,14 @@ fn name_dialog(
         .border_color(page.b1)
         .child(kit::button("file-name-cancel", "Cancel", page, kit::close, cx).child("Cancel"))
         .child(
-            kit::primary(
-                "file-name-save",
-                "Rename",
-                page,
-                Workspace::save_file_name,
-                cx,
-            )
-            .track_focus(&dialog.ends.last)
-            .child("Rename"),
+            kit::primary("file-name-save", verb, page, Workspace::save_name, cx)
+                .track_focus(&dialog.ends.last)
+                .child(verb),
         );
     let body = div()
         .flex()
         .flex_col()
-        .child(head(
-            "Rename file",
-            item.name.clone(),
-            &dialog.ends,
-            page,
-            cx,
-        ))
+        .child(head(title, line, &dialog.ends, page, cx))
         .child(
             div()
                 .px(px(20.))
@@ -449,8 +638,87 @@ fn name_dialog(
         .child(foot);
     let frame = kit::Dialog {
         id: "file-name-dialog",
-        label: "Rename file".into(),
+        label: title.into(),
         width: 440.,
+        top: 0.2,
+        stays: false,
+    };
+    Some(frame.show(&dialog.ends, body, page, window, cx))
+}
+
+/// What is known of a folder: where it lies, what is in it, and when it was made.
+fn about_dialog(
+    this: &Workspace,
+    id: FolderId,
+    page: &PageColors,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let dialog = this.files.dialog.as_ref()?;
+    let (name, lines) = {
+        let model = this.engine.model();
+        let row = model.folder(id)?;
+        let folders = model.folders(row.project);
+        let inside = |folder: Option<FolderId>| {
+            folder.is_some_and(|folder| folders.path(folder).contains(&id))
+        };
+        let documents = model.documents(row.project).into_iter();
+        let files: Vec<_> = documents.filter(|file| inside(file.folder)).collect();
+        let within = folders
+            .iter()
+            .filter(|folder| !folder.archived && inside(folder.parent));
+        let bytes: u64 = files.iter().map(|file| file.size).sum();
+        let project = model.project(row.project).map(|row| row.name.clone());
+        let mut path = vec![project.unwrap_or_default()];
+        path.extend(row.parent.into_iter().flat_map(|parent| {
+            let path = folders.path(parent).into_iter();
+            path.filter_map(|id| folders.get(id).map(|folder| folder.name.to_owned()))
+        }));
+        let made = Day::from_ms(id.made_ms().unwrap_or_default());
+        let lines = [
+            ("In", path.join(" / ")),
+            ("Files", format!("{}, {}", files.len(), size_text(bytes))),
+            ("Folders", within.count().to_string()),
+            ("Made", date_text(made, today())),
+        ];
+        (SharedString::from(row.name.clone()), lines)
+    };
+    let lines = lines.map(|(label, value)| {
+        div()
+            .id(label)
+            .role(Role::Label)
+            .aria_label(format!("{label}: {value}"))
+            .flex()
+            .gap(px(12.))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .child(
+                div()
+                    .w(px(70.))
+                    .flex_none()
+                    .text_color(page.mu)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().text_color(page.tx).child(value))
+    });
+    let body = div()
+        .flex()
+        .flex_col()
+        .child(head("Folder", name.clone(), &dialog.ends, page, cx))
+        .child(
+            div()
+                .px(px(20.))
+                .pt(px(14.))
+                .pb(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(lines),
+        );
+    let frame = kit::Dialog {
+        id: "folder-about",
+        label: format!("Folder {name}").into(),
+        width: 400.,
         top: 0.2,
         stays: false,
     };

@@ -47,17 +47,25 @@ mod create;
 mod decisions;
 mod details;
 mod forward;
+mod groups;
 mod habits;
+mod hunt;
+mod later;
 mod list;
 mod marks;
 mod menus;
 mod message;
 mod pins;
+mod poll;
 mod read;
 mod sheet;
 mod side;
+mod slash;
+mod spoken;
 mod talk;
 mod text;
+
+use compose::side_of;
 
 pub(super) use compose::joins;
 pub(super) use compose::{Place, may_shout, told};
@@ -65,6 +73,7 @@ pub(super) use create::Pick;
 pub(super) use list::frame;
 pub(super) use menus::popups;
 pub(super) use message::{file_tile, shout_name, summary};
+pub(super) use slash::Slash;
 
 actions!(
     chat,
@@ -134,11 +143,12 @@ pub(super) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 3] = [Self::Messages, Self::Activity, Self::Saved];
+    /// Those of the Inbox. Messages has the page to itself, as Chat.
+    const INBOX: [Self; 2] = [Self::Activity, Self::Saved];
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Messages => "Messages",
+            Self::Messages => "Chat",
             Self::Activity => "Activity",
             Self::Saved => "Saved",
         }
@@ -182,7 +192,7 @@ type Spot = (Side, MessageId);
 
 pub(super) struct Chat {
     tab: Tab,
-    tabs: [FocusHandle; 3],
+    tabs: [FocusHandle; 2],
     open: Option<ChannelId>,
     /// With room for one pane, the conversation shows and not the list.
     reading: bool,
@@ -191,14 +201,15 @@ pub(super) struct Chat {
     details: Option<bool>,
     search: Entity<InputState>,
     query: String,
+    hunt: hunt::Hunt,
     _search: Subscription,
     closed: HashSet<list::Section>,
     /// The keyboard's places outside the messages, by name.
     places: HashMap<SharedString, FocusHandle>,
     rows: HashMap<Spot, FocusHandle>,
     listed: Option<(u64, Rc<list::Listed>)>,
-    /// The messages a search found, and the model and the words it looked for.
-    found: Option<(u64, String, Rc<Vec<list::Brief>>)>,
+    /// The messages a search found, and what they were made from.
+    found: Option<(list::Sought, Rc<Vec<list::Brief>>)>,
     /// The channels on the screen, in order, for the arrows.
     shown: Vec<ChannelId>,
     slots: HashMap<UserId, ui::Face>,
@@ -239,6 +250,8 @@ pub(super) struct Chat {
     back: Option<FocusHandle>,
     dialog: Option<create::Dialog>,
     forward: Option<forward::Dialog>,
+    poll: Option<poll::Dialog>,
+    voice: spoken::Voice,
     /// The emoji of the open menu.
     emoji: Option<menus::Emoji>,
     /// The details as last read, and what they were read from.
@@ -259,9 +272,10 @@ impl Chat {
     pub(super) fn unsaved(&self, cx: &gpui_kit::App) -> Option<&'static str> {
         let channel = self.dialog.as_ref().is_some_and(|dialog| dialog.typed(cx));
         let note = self.forward.as_ref().is_some_and(|dialog| dialog.typed(cx));
+        let poll = self.poll.as_ref().is_some_and(|dialog| dialog.typed(cx));
         if self.menu.kind().is_some() {
             None
-        } else if channel {
+        } else if channel || poll {
             Some("what you filled in")
         } else {
             note.then_some("your note")
@@ -272,9 +286,8 @@ impl Chat {
 /// What waits for this person: the badge on Inbox, and each tab's own.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Counts {
-    pub(super) messages: usize,
     pub(super) activity: usize,
-    /// Mentions, answers and direct messages: what the red badges count.
+    /// Mentions, answers and direct messages: what the badge of Chat counts.
     pub(super) to_me: usize,
 }
 
@@ -424,23 +437,22 @@ impl Chat {
 
     fn new(habits: habits::Habits, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
-        let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
-            if let InputEvent::Change = event
-                && let Some(chat) = &mut this.chat
-            {
-                chat.query = search.read(cx).value().trim().to_lowercase();
-                cx.notify();
+        let events = cx.subscribe_in(&search, window, |this, search, event, window, cx| {
+            if let InputEvent::Change = event {
+                let text = search.read(cx).value();
+                this.hunt_typed(&text, window, cx);
             }
         });
         Self {
             tab: Tab::Messages,
-            tabs: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+            tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             open: None,
             reading: false,
             thread: None,
             details: None,
             search,
             query: String::new(),
+            hunt: hunt::Hunt::default(),
             _search: events,
             closed: HashSet::from([list::Section::More]),
             places: HashMap::new(),
@@ -479,6 +491,8 @@ impl Chat {
             back: None,
             dialog: None,
             forward: None,
+            poll: None,
+            voice: spoken::Voice::default(),
             emoji: None,
             typing: None,
         }
@@ -525,7 +539,6 @@ impl Workspace {
             ..Counts::default()
         };
         for (channel, unread) in model.unread_channels() {
-            counts.messages += unread.messages;
             counts.to_me += if model.direct_with(channel).is_some() {
                 // Answers in its threads are not among its messages.
                 unread.messages.max(unread.to_me)
@@ -533,7 +546,6 @@ impl Workspace {
                 unread.to_me
             };
         }
-        counts.to_me += model.unread();
         drop(model);
         self.chat_counts.set(Some((version, counts)));
         counts
@@ -576,19 +588,22 @@ impl Workspace {
         self.inbox.is_some() && (self.chat.as_ref()).is_some_and(|chat| chat.tab != Tab::Activity)
     }
 
-    /// The Inbox opens: on Messages, unless this person has no channel at all.
-    pub(super) fn ready_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let none = {
-            let model = self.engine.model();
-            model.channels().is_empty() && model.directs().is_empty()
-        };
+    /// Whether the page is Chat.
+    pub(super) fn on_chat(&self) -> bool {
+        self.inbox.is_some() && (self.chat.as_ref()).is_some_and(|chat| chat.tab == Tab::Messages)
+    }
+
+    /// Whether the page is the Inbox: Activity or Saved.
+    pub(super) fn on_inbox(&self) -> bool {
+        self.inbox.is_some() && !self.on_chat()
+    }
+
+    /// The Inbox or Chat opens, on `tab`.
+    pub(super) fn ready_chat(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.is_none() {
-            let mut chat = Chat::new(self.chat_habits(), window, cx);
-            if none {
-                chat.tab = Tab::Activity;
-            }
-            self.chat = Some(chat);
+            self.chat = Some(Chat::new(self.chat_habits(), window, cx));
         }
+        self.show_chat_tab(tab, window, cx);
         if let Some(chat) = &self.chat {
             if chat.decisions.is_some() {
                 self.engine.open_decisions();
@@ -627,6 +642,7 @@ impl Workspace {
             chat.menu.close();
             chat.dialog = None;
             chat.forward = None;
+            chat.poll = None;
             chat.emoji = None;
             chat.hovered = None;
             chat.wanted = None;
@@ -644,9 +660,10 @@ impl Workspace {
         chat.tab = tab;
         chat.wanted = None;
         chat.reading = false;
-        chat.query.clear();
         chat.search
+            .clone()
             .update(cx, |search, cx| search.set_value("", window, cx));
+        self.end_hunt();
         cx.notify();
     }
 
@@ -658,7 +675,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.inbox.is_none() {
-            self.open_inbox(window, cx);
+            self.open_chat(window, cx);
         }
         self.turn_to(channel, cx);
         if let Some(chat) = &mut self.chat {
@@ -1136,7 +1153,8 @@ impl Workspace {
         if !self.chat_shown() {
             return false;
         }
-        if self.leave_topic(window, cx)
+        if self.leave_talk(window, cx)
+            || self.leave_topic(window, cx)
             || self.cancel_edit(window, cx)
             || self.cancel_reply_here(window, cx)
             || self.dismiss_decision_search(window, cx)
@@ -1153,10 +1171,11 @@ impl Workspace {
             return false;
         };
         let searching = chat.search.focus_handle(cx).is_focused(window);
-        if searching || !chat.query.is_empty() {
-            chat.query.clear();
+        if searching || !chat.query.is_empty() || chat.hunt.narrow.any() {
             chat.search
+                .clone()
                 .update(cx, |search, cx| search.set_value("", window, cx));
+            self.end_hunt();
             self.focus_chat(window, cx);
             return true;
         }
@@ -1334,7 +1353,7 @@ fn message_keys(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Di
         DeleteComment => Delete)
 }
 
-/// The list's head: the title with Mark everything read and New, search, and the three tabs.
+/// The list's head: the title with Mark everything read and New, search, and the Inbox's two tabs.
 pub(super) fn head(
     this: &mut Workspace,
     search: &Entity<InputState>,
@@ -1342,10 +1361,12 @@ pub(super) fn head(
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
     let counts = this.waiting_counts();
-    let may_start = this.may_start();
     let chat = this.chat.as_ref()?;
     let (tab, tabs) = (chat.tab, chat.tabs.clone());
     let activity = tab == Tab::Activity;
+    let messages = tab == Tab::Messages;
+    let title = page_name(tab);
+    let may_start = messages && this.may_start();
     Some({
         let page = tokens::page(p.mode);
         div()
@@ -1365,13 +1386,13 @@ pub(super) fn head(
                         div()
                             .id("inbox-title")
                             .role(Role::Heading)
-                            .aria_label("Inbox")
+                            .aria_label(title)
                             .flex_1()
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(page.tx)
-                            .child("Inbox"),
+                            .child(title),
                     )
                     .child(
                         tool(
@@ -1408,8 +1429,18 @@ pub(super) fn head(
                 },
                 &page,
             ))
-            .child(tab_row(&tabs, tab, counts, p, cx))
+            .children(hunt::chips(this, p, cx))
+            .when(!messages, |head| {
+                head.child(tab_row(&tabs, tab, counts, p, cx))
+            })
     })
+}
+
+const fn page_name(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Messages => "Chat",
+        Tab::Activity | Tab::Saved => "Inbox",
+    }
 }
 
 fn search_field(
@@ -1442,18 +1473,19 @@ fn search_field(
 }
 
 fn tab_row(
-    focus: &[FocusHandle; 3],
+    focus: &[FocusHandle; 2],
     now: Tab,
     counts: Counts,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let tabs = Tab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
-        let (name, count) = match tab {
-            Tab::Messages => (tab.name(), counts.messages),
-            Tab::Activity => (tab.name(), counts.activity),
-            Tab::Saved => (tab.name(), 0),
+    let tabs = Tab::INBOX.into_iter().zip(focus).map(|(tab, focus)| {
+        let name = tab.name();
+        let count = if tab == Tab::Activity {
+            counts.activity
+        } else {
+            0
         };
         let label = match count {
             0 => name.to_owned(),
@@ -1591,13 +1623,14 @@ fn whole(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let focus = this.inbox.as_ref().map(|inbox| &inbox.focus);
+    let name = page_name(this.chat.as_ref().map_or(Tab::Messages, |chat| chat.tab));
     message_keys(
         div()
             .id("inbox")
             .key_context("Inbox")
             .when_some(focus, InteractiveElement::track_focus)
             .role(Role::Region)
-            .aria_label("Inbox"),
+            .aria_label(name),
         cx,
     )
     .flex_1()

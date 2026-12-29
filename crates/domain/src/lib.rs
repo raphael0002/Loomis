@@ -7,7 +7,9 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod file_search;
 mod files;
+mod folders;
 mod gantt;
 mod github;
 mod home;
@@ -17,16 +19,19 @@ mod insights;
 mod issue;
 mod member;
 mod moderation;
+mod moment;
 mod money;
 mod notification;
 mod people;
 mod permission;
 mod planning;
+mod poll;
 mod project;
 mod ring;
 mod role;
 mod schedule;
 mod sort_key;
+mod spoken;
 mod status;
 mod time;
 mod timeline;
@@ -43,12 +48,13 @@ pub use chat::{
     DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, FORWARD_MAX, GROUPED_MS,
     MESSAGE_EMOJI, MESSAGE_MAX, MESSAGE_PAGE, MUTE_MAX_MS, Notify, Online, PINS_MAX, PROGRAM_HEAD,
     REACTIONS_PER_MESSAGE_MAX, RECENT_MESSAGES, Room, SHOUT_ASKS_ABOVE, Shout, TYPING_MS,
-    UNSENT_BYTES_MAX, UNSENT_FILE_DAYS, UNSENT_FILES_MAX, VOICE_MAX, Writers, can_add_people,
-    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message, can_have_voice,
-    can_manage_channel, can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
-    can_remove_from_channel, can_reply, can_restore_message, can_see_online, can_shout,
-    can_start_chats, channel_name, channel_topic, direct_channel, is_direct, is_program, may_wait,
-    message_emoji, message_text, voice_has_room,
+    UNSENT_BYTES_MAX, UNSENT_FILE_DAYS, UNSENT_FILES_MAX, VOICE_MAX, WORKSPACE_EMOJI_MAX, Writers,
+    can_add_emoji, can_add_people, can_add_to_channel, can_create_channel, can_delete_message,
+    can_edit_message, can_have_voice, can_manage_channel, can_mark_message, can_mute,
+    can_open_direct, can_post, can_read_channel, can_remove_from_channel, can_reply,
+    can_restore_message, can_see_online, can_shout, can_start_chats, channel_name, channel_topic,
+    custom_emoji, direct_channel, emoji_name, is_direct, is_program, may_wait, message_emoji,
+    message_text, voice_has_room,
 };
 pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
@@ -63,16 +69,20 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
+pub use file_search::{FileWords, file_words};
 pub use files::{
     CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
     FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
     can_change_file_rules, copy_size, disk_has_room, disk_name, file_name, file_rename, file_text,
-    file_type, has_copies, has_words, may_store, opens_outside, square_of,
+    file_type, free_file_name, has_copies, has_words, may_store, opens_outside, square_of,
+};
+pub use folders::{
+    FOLDER_DEPTH_MAX, FOLDER_NAME_MAX, Folder, Folders, folder_name, folder_name_from_disk,
 };
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
-    GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
-    forward, issue_refs, pull_event, pull_refs, repo_name, valid_secret,
+    GitEvent, GitPlace, HookHealth, IssueRef, Move, PullDelivery, PullState, automation,
+    branch_name, forward, git_address, issue_refs, pull_event, pull_refs, repo_name, valid_secret,
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,
@@ -80,10 +90,10 @@ pub use home::{
     progress_percent, progress_step, standing, task_percent, timesheet, week_hours, week_start,
 };
 pub use id::{
-    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, GitLinkId, InvitationId, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId, RecurringId,
-    RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId, WorkflowStateId,
-    WorkspaceId,
+    AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, FolderId, GitLinkId, InvitationId,
+    IssueId, LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId,
+    RecurringId, RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId,
+    WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
@@ -110,6 +120,7 @@ pub use moderation::{
     can_name_manager, can_share_screen, can_time_out, can_time_out_until, moderation_reason,
     powers_over,
 };
+pub use moment::{Moment, parse_moment};
 pub use money::{
     AMOUNT_MAX_MINOR, Billed, Billing, Burn, Cost, Currency, EXPENSE_CATEGORY_MAX,
     EXPENSE_NOTE_MAX, Expense, Forecast, IssueWork, Money, Portfolio, Profit, ProfitInput,
@@ -141,6 +152,12 @@ pub use planning::{
     check_work_week, creates_cycle, day_off_name, estimate, issue_labels, label_color, label_name,
     milestone_about, milestone_name, milestone_reach, recurrence_due, template_name,
 };
+pub use poll::{
+    CHANNEL_GROUP_NAME_MAX, CHANNEL_GROUPS_MAX, LATER_MAX_MS, POLL_OPTION_MAX, POLL_OPTIONS_MAX,
+    POLL_OPTIONS_MIN, POLL_QUESTION_MAX, REMINDERS_MAX, SCHEDULED_MAX, SORTED_CHANNELS_MAX,
+    can_close_poll, can_vote, can_wait_until, channel_group_name, is_vote, poll_open, poll_options,
+    poll_question,
+};
 pub use project::{
     Health, PROJECT_NAME_MAX, Visibility, health, leaf_progress, project_name, shown_health,
     suggest_key, valid_key,
@@ -156,6 +173,10 @@ pub use schedule::{
     Planned, Schedule, first_overrun,
 };
 pub use sort_key::{SortKey, arrange, place};
+pub use spoken::{
+    VOICE_NOTE_BARS, VOICE_NOTE_MAX_MS, VOICE_NOTE_MIN_MS, VOICE_NOTE_NAME, VOICE_NOTE_RATE,
+    is_voice_note, voice_bars, voice_hastened, voice_note_ms, voice_note_samples, voice_note_wav,
+};
 pub use status::{
     Choice, ChosenStatus, IDLE_AWAY_S, OFFLINE_AFTER_MS, POCKET_GONE_S, Presence, QUICK_STATUS,
     STATUS_MAX_MS, STATUS_TEXT_MAX, Shown, Whereabouts,

@@ -16,8 +16,8 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChosenStatus, CommentId, IssueId, MessageId, PictureId, RepoId,
-    UserId, WorkspaceId, attachment_mime, attachment_name,
+    AttachmentId, ChannelId, ChosenStatus, CommentId, FolderId, IssueId, MessageId, PictureId,
+    RepoId, UserId, WorkspaceId, attachment_mime, attachment_name,
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
@@ -48,7 +48,7 @@ use crate::{
     cache::{Cache, CacheError},
     device::{Device, Draft},
     emoji::Tone,
-    files::{FileError, FilePart, Files, Going, Job, NewFile, Seen, Shelf, SoFar},
+    files::{FileError, FilePart, Files, Going, Job, NewFile, Seen, Shelf, SoFar, UploadError},
     model::{InsightsOf, Model, Moved, Page, RingKey, touches},
 };
 
@@ -73,6 +73,8 @@ const CLOSE_TRY_AGAIN: u16 = 1013;
 const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// Most writes kept for the server while it cannot be reached.
 pub const OUTBOX_MAX: usize = 1_000;
+/// How often a file looks whether its new folder is on the server.
+const FOLDER_LOOK: Duration = Duration::from_millis(100);
 
 pub struct Config {
     /// Base URL of the Loomis server; https, or http for this machine only.
@@ -576,7 +578,10 @@ impl Engine {
 
     /// Counts `glyph` for [`Engine::often_used`]: call when it is picked or reacted with.
     pub fn used_emoji(&self, glyph: &str) {
-        self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+        // The workspace's own stand first in every list anyway.
+        if domain::custom_emoji(glyph).is_none() {
+            self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+        }
     }
 
     /// The skin tone this person picked on this device.
@@ -668,6 +673,22 @@ impl Engine {
     }
 }
 
+/// A folder made a moment ago goes to the server apart from the files for it, which wait here.
+async fn folder_there(shared: &Shared, folder: FolderId) -> Result<(), UploadError> {
+    loop {
+        {
+            let model = shared.read();
+            if model.folder_arrived(folder) {
+                return Ok(());
+            }
+            if model.folder(folder).is_none() {
+                return Err(UploadError::NotAllowed);
+            }
+        }
+        tokio::time::sleep(FOLDER_LOOK).await;
+    }
+}
+
 /// The answer to a request outside the sync socket, once it is here.
 pub type Asked<T> = oneshot::Receiver<Result<T, AuthError>>;
 
@@ -691,6 +712,7 @@ impl Engine {
                     mime: attachment_mime(Some(mime_for(&name))),
                     name: attachment_name(&name),
                     size,
+                    voice: None,
                 });
             }
             Ok(id)
@@ -702,6 +724,9 @@ impl Engine {
         let shared = Arc::clone(&self.shared);
         let (tell, sent) = watch::channel(SoFar::default());
         let done = self.files.job(async move |files| {
+            if let AttachTo::Folder(folder) = to {
+                folder_there(&shared, folder).await?;
+            }
             let size = files.send(to, &file, &tell).await?;
             if matches!(to, AttachTo::Channel(_)) {
                 shared.model().uploaded(&MessageFile {
@@ -709,6 +734,7 @@ impl Engine {
                     mime: attachment_mime(Some(mime_for(&file.name))),
                     name: attachment_name(&file.name),
                     size,
+                    voice: None,
                 });
             }
             Ok(())

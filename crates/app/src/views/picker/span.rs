@@ -1,4 +1,5 @@
 //! Two days picked on one month: the first press is the first day, the second the last.
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use domain::Day;
@@ -196,7 +197,7 @@ impl Picker {
                     .rounded(px(9.))
                     .border_1()
                     .border_color(if on { p.accent } else { p.border })
-                    .cursor_pointer()
+                    .clickable()
                     .focus_visible(|end| end.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| this.aim_at(end, cx)))
                     .child(words)

@@ -1,5 +1,6 @@
 //! A new version on the screen: the card at the sidebar's foot, its button in the rail, Settings'
 //! About, and the way back to the same page after the restart.
+use crate::ui::Clickable as _;
 use domain::{ChannelId, IssueId, ProjectId, Version};
 use gpui_kit::{
     Context, Div, Entity, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
@@ -426,7 +427,7 @@ pub(super) fn card(
             .justify_center()
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(|button| button.border_color(FOCUS_RING))
             .child(label)
     };
@@ -509,7 +510,7 @@ pub(super) fn rail(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| match &page {
             Some(page) => this.see_release(page, cx),

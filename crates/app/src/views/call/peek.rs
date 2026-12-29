@@ -1,4 +1,5 @@
 //! Messages that come while the call's page covers them: each shows for a moment over the people.
+use crate::ui::Clickable as _;
 use std::time::{Duration, Instant};
 
 use domain::MessageId;
@@ -129,7 +130,7 @@ fn card(
         .border_color(page.b2)
         .bg(page.card)
         .shadow_md()
-        .cursor_pointer()
+        .clickable()
         .occlude()
         .hover(move |card| card.bg(hov))
         .on_click(cx.listener(|this, _, window, cx| this.toggle_call_chat(window, cx)))

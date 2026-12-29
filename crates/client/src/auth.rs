@@ -378,7 +378,7 @@ impl Auth {
     }
 
     /// What the workspace takes as files.
-    pub(crate) async fn file_settings(
+    pub async fn file_settings(
         &self,
         access_token: &str,
         workspace: WorkspaceId,
@@ -386,6 +386,80 @@ impl Auth {
         let url = self.url(&format!("workspaces/{workspace}/file-settings"))?;
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.json().await?)
+    }
+
+    /// The files with `asked`'s words in them.
+    pub async fn file_search(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        asked: &protocol::FileSearch,
+    ) -> Result<protocol::FileHits, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-search"))?;
+        let request = self.http.post(url).bearer_auth(access_token).json(asked);
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// Which messages have these words in them, among those one may read.
+    pub async fn message_search(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        asked: &protocol::MessageSearch,
+    ) -> Result<protocol::MessagesFound, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/message-search"))?;
+        let request = self.http.post(url).bearer_auth(access_token).json(asked);
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// What the workspace keeps, for its owners and admins.
+    pub async fn file_totals(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<protocol::FileTotals, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-totals"))?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    pub async fn file_list(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        asked: &protocol::FileListing,
+    ) -> Result<protocol::ListedFiles, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-list"))?;
+        let request = self.http.post(url).bearer_auth(access_token).json(asked);
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    /// Erases what is in the trash for good. Answers how many files that were.
+    pub async fn empty_file_trash(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+    ) -> Result<u32, AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-trash"))?;
+        let response = self
+            .http
+            .delete(url)
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    pub async fn change_file_rules(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        rules: &domain::FileRules,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/file-settings"))?;
+        let request = self.http.put(url).bearer_auth(access_token).json(rules);
+        check(request.send().await?)?;
+        Ok(())
     }
 
     /// Sends `file` as its bytes are read; `size` is how many there are.
@@ -553,6 +627,30 @@ impl Auth {
     ) -> Result<(), AuthError> {
         let url = self.url(&format!("workspaces/{workspace}/look/{look}"))?;
         check(self.http.put(url).bearer_auth(access_token).send().await?)?;
+        Ok(())
+    }
+
+    /// Adds `bytes` as the workspace's own emoji `name`, or changes the picture of the one there.
+    pub async fn set_emoji(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/emoji/{name}"))?;
+        self.put_picture(url, access_token, bytes).await
+    }
+
+    pub async fn remove_emoji(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/emoji/{name}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?)?;
         Ok(())
     }
 

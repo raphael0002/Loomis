@@ -24,7 +24,7 @@ enum class DueGroup { Overdue, Today, Week, Later, Undated }
 
 /** Named, Answered, Shouted and Called are about a message, those with a week about that, the others about a task. */
 @Serializable
-enum class InboxKind { Mention, Assigned, Named, Answered, Shouted, Called, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
+enum class InboxKind { Mention, Assigned, Named, Answered, Shouted, Called, Reminded, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
 
 @Serializable
 enum class ChannelKind { Public, Private, Client, Direct }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO attachments (id, workspace_id, project_id, issue_id, filename, size,\n                   mime, uploader_id, content)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   false AS \"archived!\"",
+  "query": "UPDATE attachments\n               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END,\n                   archived_by = CASE\n                       WHEN $2 AND archived_at IS NULL THEN $3\n                       WHEN $2 THEN archived_by\n                   END\n               WHERE id = $1\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   archived_at IS NOT NULL AS \"archived!\", folder_id",
   "describe": {
     "columns": [
       {
@@ -91,19 +91,24 @@
         "name": "archived!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "folder_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "folder_id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "Text",
-        "Int8",
-        "Text",
-        "Uuid",
-        "Bytea"
+        "Bool",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -115,8 +120,9 @@
       false,
       false,
       null,
-      null
+      null,
+      true
     ]
   },
-  "hash": "025d597e1e56e61be19b88de5d528c582a20e559f3526e262d54a77341be3b76"
+  "hash": "08aa3abd813bfe35cf5dadda2298069bedd21548a6df9307e275d9e0e3e3ab82"
 }

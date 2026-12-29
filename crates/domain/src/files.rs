@@ -2,7 +2,10 @@
 //! smaller copies made for looking at it.
 use serde::{Deserialize, Serialize};
 
-use crate::{Actor, DomainError, attachment_name, can_run_workspace, is_program};
+use crate::{
+    Actor, DomainError, attachment_name, can_run_workspace, is_program,
+    planning::ATTACHMENT_NAME_MAX,
+};
 
 /// Largest file, unless a workspace allows less.
 pub const FILE_MAX_BYTES: i64 = 100 * 1024 * 1024;
@@ -406,6 +409,24 @@ pub fn file_name(name: &str) -> Result<String, DomainError> {
         return Err(DomainError::InvalidFileName);
     }
     Ok(name.to_owned())
+}
+
+/// `wanted`, or with a number before its ending while a file already has that name.
+pub fn free_file_name(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, ending) = match wanted.rfind('.').filter(|&at| at > 0) {
+        Some(at) => wanted.split_at(at),
+        None => (wanted, ""),
+    };
+    let mut name = wanted.to_owned();
+    let mut number = 2_usize;
+    while taken(&name) {
+        let end = format!(" ({number}){ending}");
+        let room = ATTACHMENT_NAME_MAX.saturating_sub(end.chars().count());
+        let start: String = stem.chars().take(room).collect();
+        name = format!("{}{end}", start.trim_end());
+        number += 1;
+    }
+    name
 }
 
 /// The name `typed` gives a file called `old`: the ending stays when only the rest is typed.

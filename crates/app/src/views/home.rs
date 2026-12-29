@@ -4,6 +4,7 @@ pub(super) mod hours;
 mod trend;
 mod waiting;
 
+use crate::ui::Clickable as _;
 use std::{cmp::Ordering, collections::HashMap};
 
 use crate::scale::px;
@@ -265,7 +266,7 @@ fn quiet(id: &'static str, text: &'static str, page: &tokens::PageColors) -> Sta
         .hover(move |button| button.bg(hov))
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .text_color(page.tx3)
         .child(text)
@@ -290,7 +291,7 @@ fn button(id: String, label: String, main: bool, page: &tokens::PageColors) -> S
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .whitespace_nowrap()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
@@ -460,7 +461,7 @@ fn header(name: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
@@ -484,7 +485,7 @@ fn header(name: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.onpri)
@@ -665,7 +666,7 @@ fn up_next(
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
-                .cursor_pointer()
+                .clickable()
                 .text_size(px(13.))
                 .text_color(page.tx3)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -864,7 +865,7 @@ fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         &look,
         |person, face| {
             let user = person.user;
-            face.cursor_pointer()
+            face.clickable()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // The row under it opens the project as it was left.
                     cx.stop_propagation();
@@ -899,7 +900,7 @@ fn project_row(
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .hover(move |row| row.bg(page.row_hov_card))
         .flex()
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .on_click(cx.listener(move |this, _, window, cx| this.open_line(target, window, cx)))
         .child(

@@ -9,7 +9,7 @@ use voice::{Stage, Talking};
 use super::{super::Workspace, Current, Why};
 use crate::{
     keys,
-    sound::{Sound, Way},
+    sound::{Recorder, Sound, Speaking, Way},
 };
 
 /// The talk key of the call.
@@ -59,6 +59,21 @@ impl Workspace {
     pub(in crate::views) fn play_sound(&mut self, sound: Sound) {
         let way = self.sound_way();
         (self.calls.sound.play)(sound, way);
+    }
+
+    /// Records with the microphone that calls use.
+    pub(in crate::views) fn record(&self) -> Recorder {
+        let wanted = self.prefs.microphone().map(|device| device.id.clone());
+        (self.calls.sound.record)(wanted)
+    }
+
+    /// Plays a spoken message from sample `from` on, as loud as calls are.
+    pub(in crate::views) fn speak(&mut self, samples: Vec<i16>, from: usize) -> Speaking {
+        let way = Way {
+            loud: f32::from(self.prefs.calls().volume.min(100)) / 100.,
+            ..self.sound_way()
+        };
+        (self.calls.sound.speak)(samples, from, way)
     }
 
     /// How loud, and where, the sounds of Loomis are heard.

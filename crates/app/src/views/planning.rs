@@ -1,12 +1,13 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::scale::px;
 use domain::{
     Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, MilestoneKind,
-    SortKey, Target, can, can_purge, creates_cycle, cycle_dates, due_as, estimate, is_late,
-    issue_labels, label_name, milestone_name, parse_dates, phase,
+    Reach, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, day_clock_text, due_as,
+    estimate, is_late, issue_labels, label_name, milestone_name, milestone_reach, parse_dates,
+    phase,
 };
 use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
@@ -138,11 +139,7 @@ pub(super) fn now() -> jiff::ZonedDateTime {
 /// Today and the minutes since its midnight, on the workspace's clock.
 pub(super) fn day_and_minute() -> (Day, u16) {
     let now = now();
-    let minute = i32::from(now.hour()) * 60 + i32::from(now.minute());
-    (
-        day_of(&now).unwrap_or_else(today),
-        u16::try_from(minute).unwrap_or_default(),
-    )
+    (day_of(&now).unwrap_or_else(today), minute_of(&now))
 }
 
 /// "Jan 15", or "Jan 15, 5:00 pm" when it is due at a time.
@@ -150,20 +147,20 @@ pub(super) fn due_text(due: (Day, Option<u16>), today: Day) -> String {
     let (day, minute) = due;
     let day = date_text(day, today);
     match minute {
-        Some(minute) => format!("{day}, {}", super::people::clock(minute)),
+        Some(minute) => format!("{day}, {}", day_clock_text(minute)),
         None => day,
     }
 }
 
-/// "09:05": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
+/// "9:05 am": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
 pub(super) fn clock_at(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(
         |_| String::new(),
-        |at| zoned(at).strftime("%H:%M").to_string(),
+        |at| zoned(at).strftime("%-I:%M %P").to_string(),
     )
 }
 
-/// "14:20" today, and "14:20 on 4 Jan" on another day.
+/// "2:20 pm" today, and "2:20 pm on 4 Jan" on another day.
 pub(crate) fn moment(ms: i64) -> String {
     let (day, today) = (day_at(ms), today());
     if day == today {
@@ -171,15 +168,6 @@ pub(crate) fn moment(ms: i64) -> String {
     } else {
         format!("{} on {}", clock_at(ms), date_text(day, today))
     }
-}
-
-/// "4:10 pm": the workspace's wall clock at `ms`, as a conversation says it
-/// (`Inbox.dc.html:184`); empty if it can't be read.
-pub(super) fn chat_clock_at(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).map_or_else(
-        |_| String::new(),
-        |at| zoned(at).strftime("%-I:%M %P").to_string(),
-    )
 }
 
 /// A conversation's day divider: "Today", "Yesterday", or "Wednesday, Dec 9".
@@ -215,9 +203,14 @@ pub(super) fn day_at(ms: i64) -> Day {
 
 /// Minutes after midnight on the workspace's clock at `ms`.
 pub(super) fn minute_of_day(ms: i64) -> Option<u16> {
-    let clock = clock_at(ms);
-    let (hours, minutes) = clock.split_once(':')?;
-    Some(hours.parse::<u16>().ok()? * 60 + minutes.parse::<u16>().ok()?)
+    let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(minute_of(&zoned(at)))
+}
+
+/// Minutes after midnight at `at`.
+fn minute_of(at: &jiff::ZonedDateTime) -> u16 {
+    let minute = i32::from(at.hour()) * 60 + i32::from(at.minute());
+    u16::try_from(minute).unwrap_or_default()
 }
 
 /// Today in the workspace's time zone; this computer's before the first sync.
@@ -456,6 +449,12 @@ impl Workspace {
                 .filter(|m| m.released.is_none() || current == Some(m.id))
                 .map(|m| plain(m.name.clone(), value(Some(m.id)))),
         );
+        let page = if release {
+            "Open releases"
+        } else {
+            "Open milestones"
+        };
+        choices.push(plain(page, Value::OpenPlan(kind)));
         // Only project managers create them, so only they are offered it.
         let word = if release { "release" } else { "milestone" };
         let offer = move |query: &str| {
@@ -473,6 +472,35 @@ impl Workspace {
             checked: None,
             typed: self.may(issue.id, Action::ManageProject).then_some(typed),
         }
+    }
+
+    /// The date each milestone or release of a project shows in its picker, and whether it is
+    /// late.
+    pub(super) fn plan_dates(
+        &self,
+        issue: IssueId,
+        kind: MilestoneKind,
+    ) -> HashMap<Value, (SharedString, bool)> {
+        let (model, today) = (self.engine.model(), today());
+        let Some(row) = model.issue(issue) else {
+            return HashMap::new();
+        };
+        let tasks = model.tasks_by(kind);
+        let dated = model.planned(row.project, kind).into_iter();
+        dated
+            .filter_map(|m| {
+                let target = m.target?;
+                let of = tasks.get(&m.id).map_or(&[][..], Vec::as_slice);
+                let (done, total) = model.progress_of(of);
+                let late = milestone_reach(kind, (Some(target), m.released), (done, total), today)
+                    == Reach::Late;
+                let value = match kind {
+                    MilestoneKind::Goal => Value::Milestone(Some(m.id)),
+                    MilestoneKind::Release => Value::Release(Some(m.id)),
+                };
+                Some((value, (date_text(target, today).into(), late)))
+            })
+            .collect()
     }
 
     /// The picker for labels, parent, milestone, due date or estimate of issue `id`.

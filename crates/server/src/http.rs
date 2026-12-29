@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::{
     audit::By,
     auth::{self, AccountSheet, AuthError, OidcProvider},
-    calls, db,
+    calls, chat, db,
     files::{self, FileStore, Signer},
     limit::{self, Limiter},
     mail::escape,
@@ -264,6 +264,10 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/look/{look}",
             put(pictures::set_look),
         )
+        .route(
+            "/workspaces/{workspace}/emoji/{name}",
+            put(pictures::set_emoji).delete(pictures::remove_emoji),
+        )
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(
@@ -273,6 +277,14 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route(
             "/workspaces/{workspace}/file-settings",
             get(files::settings).put(files::change_settings),
+        )
+        .route("/workspaces/{workspace}/file-search", post(files::search))
+        .route("/workspaces/{workspace}/message-search", post(chat::search))
+        .route("/workspaces/{workspace}/file-totals", get(files::totals))
+        .route("/workspaces/{workspace}/file-list", post(files::list))
+        .route(
+            "/workspaces/{workspace}/file-trash",
+            delete(files::empty_trash),
         )
         .route("/push-device", put(push::register).delete(push::unregister))
         .route("/voice/join", post(voice::join))

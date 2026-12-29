@@ -291,6 +291,15 @@ async fn store(
     )
     .execute(&mut *tx)
     .await?;
+    sqlx::query!(
+        "INSERT INTO file_words (workspace_id, sha256, page, part, words) \
+         SELECT workspace_id, sha256, page, part, \
+                to_tsvector('simple', body) || to_tsvector('english', body) \
+         FROM file_texts WHERE sha256 = $1",
+        &sha[..]
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }

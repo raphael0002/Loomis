@@ -1,7 +1,8 @@
 //! A file as a card or a row, and the files of a task under its subtasks.
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use crate::ui::Clickable as _;
+use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
-use domain::{AttachmentId, FileKind, IssueId};
+use domain::{AttachmentId, FileKind, FolderId, IssueId, ProjectId};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::{
     AnyElement, Bounds, Corners, Div, ExternalPaths, FontWeight, Image, MouseButton,
@@ -10,7 +11,10 @@ use gpui_kit::{
 };
 use protocol::AttachTo;
 
-use super::{Art, Item, Missing, Way, Workspace, at_point, popup, sentence, viewer::own_size};
+use super::{
+    Act, Art, Item, Missing, On, Sending, Way, Workspace, at_point, popup, sentence,
+    viewer::own_size,
+};
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -33,6 +37,8 @@ use crate::{
 /// Cards beside each other on a task.
 const ACROSS: u16 = 3;
 const PICTURE: f32 = 92.;
+/// Uploads shown one by one on a page of documents.
+const ARRIVING: usize = 4;
 /// From how many times as high as wide a picture is a page to read.
 const LONG: f32 = 1.6;
 
@@ -46,6 +52,19 @@ struct Under {
 }
 
 impl Under {
+    fn of(file: &Sending) -> Self {
+        Self {
+            id: file.file.id,
+            name: file.file.name.clone().into(),
+            size: file.size,
+            percent: file.percent(),
+            failed: match &file.state {
+                Way::Failed(why) => Some(why.clone()),
+                Way::Going | Way::There => None,
+            },
+        }
+    }
+
     fn state(&self) -> SharedString {
         self.failed
             .clone()
@@ -311,7 +330,7 @@ fn head(
 }
 
 /// Opens the files that were deleted here.
-pub(in crate::views) fn trash_button(
+fn trash_button(
     count: usize,
     of: AttachTo,
     page: &PageColors,
@@ -335,20 +354,29 @@ pub(in crate::views) fn more(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> ui::Button {
-    let shown = item.clone();
-    glyph(
-        SharedString::from(format!("file-more-{}", item.id)),
-        format!("More for {}", item.name),
-        Icon::More,
-        page,
-    )
-    .relative()
-    .child(spots::spot(None))
-    .on_click(cx.listener(move |this, event, window, cx| {
-        cx.stop_propagation();
-        spots::click(event);
-        this.open_file_menu(&shown, None, window, cx);
-    }))
+    more_on(On::File(item.clone()), &item.name, page, cx)
+}
+
+/// As [`more`], for whatever is called `name`.
+pub(in crate::views) fn more_on(
+    on: On,
+    name: &str,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> ui::Button {
+    let id = match &on {
+        On::File(item) => format!("file-more-{}", item.id),
+        On::Folder(id) => format!("folder-more-{id}"),
+        On::Many(_) => "files-more".to_owned(),
+    };
+    glyph(id.into(), format!("More for {name}"), Icon::More, page)
+        .relative()
+        .child(spots::spot(None))
+        .on_click(cx.listener(move |this, event, window, cx| {
+            cx.stop_propagation();
+            spots::click(event);
+            this.open_menu_on(&on, None, window, cx);
+        }))
 }
 
 /// What a file's card and row share: the keyboard, the clicks, the menu and its name.
@@ -369,7 +397,7 @@ fn pressed_file(
         .relative()
         .min_w_0()
         .border_1()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|file| file.border_color(tokens::FOCUS_RING))
         .child(spots::spot(Some(&focus)));
     file_keys(frame, item, cx).on_click({
@@ -387,7 +415,16 @@ pub(in crate::views) fn file_keys(
     item: &Item,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let [gone, menu, saved, right] = [(); 4].map(|()| item.clone());
+    keys_on(frame, On::File(item.clone()), cx)
+}
+
+/// As [`file_keys`], for a folder or several things too.
+pub(in crate::views) fn keys_on(
+    frame: Stateful<Div>,
+    on: On,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let [gone, menu, saved] = [(); 3].map(|()| on.clone());
     let place = Rc::new(Cell::new(Bounds::default()));
     let drawn = Rc::clone(&place);
     // Where the menu opens for a key.
@@ -397,17 +434,19 @@ pub(in crate::views) fn file_keys(
         .child(mark.absolute().inset_0())
         .key_context(popup::CARD)
         .on_action(cx.listener(move |this, _: &DeleteFile, window, cx| {
-            this.trash_file(&gone, window, cx);
+            this.act_on(&gone, Act::Delete, window, cx);
         }))
         .on_action(cx.listener(move |this, _: &FileMenuKey, window, cx| {
-            this.open_file_menu(&menu, Some(place.get()), window, cx);
+            this.open_menu_on(&menu, Some(place.get()), window, cx);
         }))
-        .on_action(cx.listener(move |_, _: &SaveFile, _, cx| Workspace::download(&saved, cx)))
+        .on_action(cx.listener(move |this, _: &SaveFile, window, cx| {
+            this.act_on(&saved, Act::Download, window, cx);
+        }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_file_menu(&right, Some(at_point(event.position)), window, cx);
+                this.open_menu_on(&on, Some(at_point(event.position)), window, cx);
             }),
         )
 }
@@ -498,17 +537,8 @@ fn name_over_line(name: SharedString, line: SharedString, page: &PageColors) -> 
 
 /// The files on their way to `to`, as the cards show them.
 fn on_their_way(this: &mut Workspace, to: AttachTo) -> Vec<Under> {
-    this.on_their_way(to)
-        .map(|file| Under {
-            id: file.file.id,
-            name: file.file.name.clone().into(),
-            size: file.size,
-            percent: file.percent(),
-            failed: match &file.state {
-                Way::Failed(why) => Some(why.clone()),
-                Way::Going | Way::There => None,
-            },
-        })
+    this.on_their_way(|other| other == to)
+        .map(Under::of)
         .collect()
 }
 
@@ -524,6 +554,49 @@ pub(in crate::views) fn sending(
 }
 
 /// The buttons of a file on its way: Cancel, or Try again and Remove.
+/// The uploads to the documents of `project`, whatever folder they go to. Those that failed come
+/// first; of many only the first few show, with how many there are besides.
+pub(in crate::views) fn arriving(
+    this: &mut Workspace,
+    project: ProjectId,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let folders: HashSet<FolderId> = {
+        let model = this.engine.model();
+        model
+            .folders(project)
+            .iter()
+            .map(|folder| folder.id)
+            .collect()
+    };
+    let here = move |to| match to {
+        AttachTo::Project(id) => id == project,
+        AttachTo::Folder(id) => folders.contains(&id),
+        AttachTo::Issue(_) | AttachTo::Channel(_) => false,
+    };
+    let mut under: Vec<Under> = this.on_their_way(here).map(Under::of).collect();
+    under.sort_by_key(|file| file.failed.is_none());
+    let more = under.len().saturating_sub(ARRIVING);
+    under.truncate(ARRIVING);
+    let rows = under.iter().map(|file| under_row(file, p, cx));
+    let mut rows: Vec<_> = rows.map(IntoElement::into_any_element).collect();
+    if more > 0 {
+        let text = SharedString::from(format!("and {more} more on the way"));
+        let line = div()
+            .id("arriving-more")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .px(px(8.))
+            .py(px(6.))
+            .text_size(px(12.5))
+            .text_color(tokens::page(p.mode).mu)
+            .child(text);
+        rows.push(line.into_any_element());
+    }
+    rows
+}
+
 fn under_buttons(file: &Under, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let page = tokens::page(p.mode);
     let id = file.id;

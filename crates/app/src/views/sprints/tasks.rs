@@ -1,5 +1,6 @@
 //! A sprint's tasks: grouped by status on Active, where they can be picked, dragged between
 //! groups and added from the backlog, and in one list on Upcoming (`Sprints.dc.html`).
+use crate::ui::Clickable as _;
 use domain::{
     Day, IssueId, Priority, ProjectId, StatusCategory, WorkflowStateId, backlog_rank, due_as,
     in_backlog,
@@ -88,9 +89,6 @@ impl Workspace {
         let sprints = self.read_sprints(project);
         match screen.tab {
             Tab::Active => self.sprint_shown(sprints.current.as_ref()),
-            Tab::Upcoming => sprints.next.map_or_else(Vec::new, |sprint| {
-                sprint.tasks.iter().map(|task| task.id).collect()
-            }),
             Tab::Done => Vec::new(),
         }
     }
@@ -377,7 +375,7 @@ fn group(
                 id: |task: &Task| task.id,
                 walk: |this| this.sprints.as_mut().map(|screen| &mut screen.walk),
             },
-            |this, task, line, cx| row(this, task, line, true, cx),
+            row,
             cx,
         )
     });
@@ -437,7 +435,7 @@ fn fold_button(
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(screen) = &mut this.sprints {
                 screen.folded[at] = !folded;
@@ -496,28 +494,8 @@ fn add_here(this: &mut Workspace, at: usize, p: &Palette, cx: &mut Context<Works
         .children(menu)
 }
 
-/// Upcoming's one list.
-pub(super) fn upcoming_rows(tasks: Vec<Task>, cx: &mut Context<Workspace>) -> AnyElement {
-    lines(
-        Rows {
-            items: tasks,
-            height: kit::ROW,
-            id: |task| task.id,
-            walk: |this| this.sprints.as_mut().map(|screen| &mut screen.walk),
-        },
-        |this, task, line, cx| row(this, task, line, false, cx),
-        cx,
-    )
-}
-
-/// One task. On Active (`full`) it can be dragged and picked and shows its status and timer.
-fn row(
-    this: &mut Workspace,
-    task: &Task,
-    line: &Line,
-    full: bool,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
+/// One task. It can be dragged and picked and shows its status and timer.
+fn row(this: &mut Workspace, task: &Task, line: &Line, cx: &mut Context<Workspace>) -> AnyElement {
     let page = tokens::page(line.p.mode);
     let id = task.id;
     let at = (id, task.key.as_str());
@@ -538,7 +516,6 @@ fn row(
     // The page is 58 px wider than its cards; the design hides cells by the page's width.
     let width = line.width + 58.;
     let (middle, wide) = (width > 720., width > 900.);
-    let pad = if full { 12. } else { 14. };
     let row = kit::row(
         format!("sprints-row-{id}").into(),
         (
@@ -546,26 +523,22 @@ fn row(
             format!("{} {}, {}", task.key, task.title, task.status),
         ),
         line,
-        (pad, picked),
+        (12., picked),
     )
     .debug_selector({
         let key = task.key.clone();
         move || format!("sprints-{key}")
     })
     .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
-    .when(full && middle, |row| {
-        row.child(kit::grip(line.focused, &page))
-    })
-    .when(full, |row| {
-        row.child(check(at, picked, line.focused, &page, cx))
-    })
+    .when(middle, |row| row.child(kit::grip(line.focused, &page)))
+    .child(check(at, picked, line.focused, &page, cx))
     .child(kit::priority(at, task.priority, line.p, cx))
     .when(middle, |row| row.child(kit::key(&task.key, &page)))
     .child(kit::task_title(&task.title, (done, tracking), &page))
     .when(wide, |row| {
         row.children(task.label.as_ref().map(|label| kit::chip(label, &page)))
     })
-    .when(full && middle, |row| {
+    .when(middle, |row| {
         let look = page.status_pills[task.slot];
         row.child(kit::status(at, &task.status, look, cx))
     })
@@ -574,9 +547,6 @@ fn row(
         row.child(kit::estimate(at, task.points, &page, cx))
     })
     .child(kit::assignee(at, task.who.as_ref(), line.p, cx));
-    if !full {
-        return row.into_any_element();
-    }
     let (label, icon) = if tracking {
         ("Stop timer", Icon::Stop)
     } else {

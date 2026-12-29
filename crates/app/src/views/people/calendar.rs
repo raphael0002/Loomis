@@ -1,5 +1,6 @@
 //! The company calendar in General (`Settings.dc.html:122`): the days the company works, how long
 //! one is, and its days off. The timeline skips the other days.
+use crate::ui::Clickable as _;
 use std::{collections::HashSet, rc::Rc};
 
 use domain::{Day, can_run_workspace, check_work_week, day_off_name};
@@ -190,7 +191,7 @@ fn week(
             .font_weight(FontWeight::MEDIUM)
             .when(may, |day| {
                 day.tab_index(0)
-                    .cursor_pointer()
+                    .clickable()
                     .focus_visible(|day| day.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_work_day(at, cx)))
             })

@@ -24,6 +24,17 @@ use crate::{
     theme::{self, Palette},
 };
 
+/// What answers a press by the mouse or a finger.
+pub(crate) trait Clickable: StatefulInteractiveElement + Styled {
+    /// The hand over it, and it dims while it is held down.
+    fn clickable(self) -> Self {
+        self.cursor_pointer()
+            .active(|style| style.opacity(tokens::PRESSED))
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> Clickable for E {}
+
 /// The 13 px text of a button: the kit's own button draws 12, 14 or 16 px whatever it is told.
 pub(crate) fn words(text: impl Into<SharedString>) -> Div {
     div().text_size(px(13.)).child(text.into())
@@ -544,7 +555,7 @@ pub(crate) fn lifting(p: &Palette, t: f32) -> Vec<BoxShadow> {
 /// The bar of picked tasks: how many, the actions and the button that clears the pick. `ids` name
 /// the bar and its count. The caller adds its shadow.
 pub(crate) fn bulk_bar(
-    ids: (&'static str, &'static str),
+    (id, picked, label): (&'static str, &'static str, &'static str),
     count: usize,
     actions: impl IntoIterator<Item = Div>,
     clear: impl IntoElement,
@@ -552,9 +563,9 @@ pub(crate) fn bulk_bar(
 ) -> Stateful<Div> {
     let text = SharedString::from(format!("{count} selected"));
     div()
-        .id(ids.0)
+        .id(id)
         .role(Role::Toolbar)
-        .aria_label("Selected tasks")
+        .aria_label(label)
         .occlude()
         .flex()
         .flex_wrap()
@@ -569,7 +580,7 @@ pub(crate) fn bulk_bar(
         .border_color(page.b2)
         .child(
             div()
-                .id(ids.1)
+                .id(picked)
                 .role(Role::Status)
                 .aria_label(text.clone())
                 .pr(px(8.))

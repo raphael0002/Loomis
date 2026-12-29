@@ -1,11 +1,15 @@
 //! GitHub from the desktop app: sign in with GitHub's device flow (no client secret on the
 //! device), list the repos the person can reach, and add Loomis's webhook to one. The token
 //! stays on this device; the Loomis server never sees it.
+mod work;
+
 use std::time::Duration;
 
 use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use serde_json::json;
+
+pub use work::GitHubPull;
 
 /// What Loomis asks GitHub for: private repos, and adding webhooks to them.
 const SCOPES: &str = "repo admin:repo_hook";
@@ -287,7 +291,7 @@ impl GitHub {
             return Ok(());
         };
         let asked = |event: &&str| hook.events.iter().any(|had| had == event || had == "*");
-        if EVENTS.iter().all(|event| asked(event)) {
+        if EVENTS.iter().all(asked) {
             return Ok(());
         }
         let body = json!({ "events": EVENTS });

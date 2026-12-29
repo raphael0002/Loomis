@@ -1,6 +1,7 @@
 //! Changing a sprint: the menu that renames it, sets its goal and moves its days, and the dialog
 //! that completes it and asks where its unfinished tasks go (`Sprints.dc.html`, "Complete
 //! Sprint 14").
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc};
 
 use domain::{
@@ -19,6 +20,7 @@ use super::{
         CompleteSprint, EditSprint, FocusNext, FocusPrevious, Workspace,
         menu::step,
         panel::Aim,
+        people::kit::Ends,
         picker::{
             Picker, Typed,
             span::{Refuse, Span},
@@ -26,6 +28,7 @@ use super::{
         planning::{cycle_text, date_text, points_text, today},
     },
     Sprint, Tab, dates,
+    finished::Finished,
     menu::{self, Look, Row},
     sprint_name,
 };
@@ -46,19 +49,26 @@ pub(in crate::views) enum Detail {
     Days,
 }
 
+/// Where a sprint's unfinished tasks go: another sprint, one made for them, or the backlog.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum To {
+    Sprint(CycleId),
+    New,
+    Backlog,
+}
+
 /// The open "Complete sprint" dialog.
 pub(in crate::views) struct Closing {
     sprint: CycleId,
-    /// Where the unfinished tasks go: a sprint, or the backlog.
-    to: Option<CycleId>,
-    choices: HashMap<Option<CycleId>, FocusHandle>,
+    to: To,
+    choices: HashMap<To, FocusHandle>,
     cancel: FocusHandle,
     complete: FocusHandle,
     back: Option<FocusHandle>,
 }
 
 /// "1 task", "3 tasks".
-fn tasks_text(n: usize) -> String {
+pub(super) fn tasks_text(n: usize) -> String {
     if n == 1 {
         "1 task".to_owned()
     } else {
@@ -88,8 +98,7 @@ fn offer_days(query: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// The sprint the page shows, for someone who may `verb` it; a toast says why not. Off the
-    /// Sprints page it is the running one, else the next.
+    /// The running sprint, else the next, for someone who may `verb` it; a toast says why not.
     pub(super) fn sprint_to(
         &mut self,
         verb: &str,
@@ -99,17 +108,14 @@ impl Workspace {
             self.show_toast(self.no_project_yet(), cx);
             return None;
         };
-        let tab = self.sprints.as_ref().map(|screen| screen.tab);
+        let past = (self.sprints.as_ref()).is_some_and(|screen| screen.tab == Tab::Done);
         let why = if !self.may_plan(project).1 {
             format!("Only project leads can {verb} sprints.")
-        } else if tab == Some(Tab::Done) {
-            format!("Open Active or Upcoming to {verb} the sprint shown there.")
+        } else if past {
+            format!("Open Active to {verb} the sprint shown there.")
         } else {
             let sprints = self.read_sprints(project);
-            let shown = match tab {
-                Some(tab) => sprints.on(tab),
-                None => sprints.current.as_ref().or(sprints.next.as_ref()),
-            };
+            let shown = sprints.current.as_ref().or(sprints.next.as_ref());
             match shown {
                 Some(sprint) => return Some((sprint.id, sprint.name.clone())),
                 None => format!("No sprint to {verb}."),
@@ -124,13 +130,13 @@ impl Workspace {
         let Some((_, name)) = self.sprint_to("change", cx) else {
             return;
         };
-        if self.sprints.is_none() {
+        let runs = (self.selected).is_some_and(|project| self.running_sprint(project).is_some());
+        let edit = self.sprints.as_ref().map(|screen| screen.edit.clone());
+        let Some(edit) = edit.filter(|_| runs) else {
             self.open_backlog(window, cx);
             return self.open_page_menu(&format!("backlog-more-{name}").into(), window, cx);
-        }
-        if let Some(screen) = &self.sprints {
-            screen.edit.clone().focus(window, cx);
-        }
+        };
+        edit.focus(window, cx);
         self.open_page_menu(&"sprints-edit".into(), window, cx);
     }
 
@@ -330,7 +336,7 @@ impl Workspace {
         let Some(current) = sprints.current else {
             return self.show_toast("No sprint is running.", cx);
         };
-        let to = sprints.next.map(|next| next.id);
+        let to = sprints.next.map_or(To::Backlog, |next| To::Sprint(next.id));
         let chosen = cx.focus_handle().tab_stop(true);
         let complete = cx.focus_handle().tab_stop(true);
         let nothing_left = self.engine.model().unfinished_in(current.id).is_empty();
@@ -366,12 +372,12 @@ impl Workspace {
         true
     }
 
-    /// Whether a dialog that starts or completes a sprint covers the window.
+    /// Whether a dialog about starting or completing a sprint covers the window.
     pub(in crate::views) fn completing(&self) -> bool {
-        self.closing.is_some() || self.starting.is_some()
+        self.closing.is_some() || self.starting.is_some() || self.finished.is_some()
     }
 
-    /// The dialog's main button: ends the sprint, and shows it among the completed ones.
+    /// The dialog's main button: ends the sprint, and says how it went.
     fn complete_sprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Closing { sprint, to, .. }) = self.closing.take() else {
             return;
@@ -380,33 +386,55 @@ impl Workspace {
         let page = self.page_focus().clone();
         page.focus(window, cx);
         cx.notify();
-        let (text, op) = {
-            let model = self.engine.model();
-            let name = (model.cycle(sprint)).map_or_else(String::new, sprint_name);
-            let place = to
-                .and_then(|to| model.cycle(to))
-                .map_or_else(|| "the backlog".to_owned(), sprint_name);
-            let text = match model.unfinished_in(sprint).len() {
-                0 => format!("{name} completed."),
-                open => format!("{name} completed. {} moved to {place}.", tasks_text(open)),
-            };
-            let op = Op::CompleteCycle {
-                id: sprint,
-                to,
-                undo: None,
-            };
-            (text, op)
+        let Some(cycle) = self.engine.model().cycle(sprint).cloned() else {
+            return;
         };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_sprint_tab(Tab::Done, cx);
+        let name = sprint_name(&cycle);
+        let ((done, tasks), open, left) = self.tally(sprint);
+        let mut ops = Vec::new();
+        let (to, place) = match to {
+            To::Sprint(to) => {
+                let model = self.engine.model();
+                (Some(to), model.cycle(to).map(sprint_name))
+            }
+            To::New if open > 0 => {
+                let (make, id, _) = self.next_sprint(cycle.project);
+                ops.push(make);
+                (Some(id), Some("a new sprint".to_owned()))
+            }
+            To::New | To::Backlog => (None, None),
+        };
+        let place = place.unwrap_or_else(|| "the backlog".to_owned());
+        let text = match open {
+            0 => format!("{name} completed."),
+            open => format!("{name} completed. {} moved to {place}.", tasks_text(open)),
+        };
+        let usual = self.velocity_points(cycle.project);
+        ops.push(Op::CompleteCycle {
+            id: sprint,
+            to,
+            undo: None,
+        });
+        if let Some(step) = self.edit(ops, cx) {
             self.show_undo(text, step, cx);
+            let finished = Finished {
+                ends: Ends::new(cx),
+                name,
+                points: (done, done + left),
+                tasks: (tasks, tasks + open),
+                moved: (open > 0).then_some(place),
+                usual,
+                back: page,
+            };
+            finished.ends.last.focus(window, cx);
+            self.finished = Some(finished);
         }
     }
 
     /// Tab stays inside the dialog: the places, Cancel, Complete sprint, then round again.
     fn step_completing(
         &mut self,
-        order: &[Option<CycleId>],
+        order: &[To],
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -423,8 +451,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The points done in sprint `id`, and how many tasks and points of it are unfinished.
-    fn tally(&self, id: CycleId) -> (u32, usize, u32) {
+    /// The points and tasks done in sprint `id`, and how many tasks and points of it are
+    /// unfinished.
+    fn tally(&self, id: CycleId) -> ((u32, usize), usize, u32) {
         let model = self.engine.model();
         let open = model.unfinished_in(id);
         let left = open.iter().filter_map(|id| model.issue(*id)?.estimate);
@@ -434,15 +463,15 @@ impl Workspace {
             .issues()
             .filter(|issue| issue.cycle == Some(id) && !issue.archived)
             .filter(|issue| states.get(&issue.state) == Some(&StatusCategory::Done))
-            .filter_map(|issue| issue.estimate)
-            .map(u32::from)
-            .sum();
+            .fold((0, 0), |(points, tasks), issue| {
+                (points + u32::from(issue.estimate.unwrap_or(0)), tasks + 1)
+            });
         (done, open.len(), left)
     }
 
-    /// Where the unfinished tasks of `sprint` can go: each sprint still to come, then the
-    /// backlog, with what picking it means.
-    fn places(&self, sprint: &CycleRow, left: u32) -> Vec<(Option<CycleId>, String, String)> {
+    /// Where the unfinished tasks of `sprint` can go: each sprint still to come, a new one, then
+    /// the backlog, with what picking it means.
+    fn places(&self, sprint: &CycleRow, left: u32) -> Vec<(To, String, String)> {
         let usual = self.velocity_points(sprint.project);
         let model = self.engine.model();
         let day = today();
@@ -472,17 +501,19 @@ impl Workspace {
                     date_text(cycle.starts, cycle.starts),
                     points_count(points)
                 );
-                (Some(cycle.id), sprint_name(cycle), sub)
+                (To::Sprint(cycle.id), sprint_name(cycle), sub)
             })
             .collect();
         let later = "Decide later which sprint they join";
-        places.push((None, "Backlog".to_owned(), later.to_owned()));
+        let new = "Two weeks, after the last sprint that is planned";
+        places.push((To::New, "A new sprint".to_owned(), new.to_owned()));
+        places.push((To::Backlog, "Backlog".to_owned(), later.to_owned()));
         places
     }
 }
 
 /// "1 point", "24 points".
-fn points_count(points: u32) -> String {
+pub(super) fn points_count(points: u32) -> String {
     u16::try_from(points).map_or_else(|_| format!("{points} points"), points_text)
 }
 
@@ -599,13 +630,16 @@ pub(super) fn complete_button(
     Some(button)
 }
 
-/// "12 points are done and 3 tasks (8 points) are still open. Where should they go?"
-fn ask_text(done: u32, open: usize, left: u32) -> String {
-    let done = format!(
-        "{} {} done",
-        points_count(done),
-        if done == 1 { "is" } else { "are" }
-    );
+/// "12 points are done and 3 tasks (8 points) are still open. Where should they go?", counting
+/// the tasks alone while nothing has an estimate.
+fn ask_text((points, tasks): (u32, usize), open: usize, left: u32) -> String {
+    let estimated = points + left > 0;
+    let (count, one) = if estimated {
+        (points_count(points), points == 1)
+    } else {
+        (tasks_text(tasks), tasks == 1)
+    };
+    let done = format!("{count} {} done", if one { "is" } else { "are" });
     let (are, they) = if open == 1 {
         ("is", "it")
     } else {
@@ -613,6 +647,10 @@ fn ask_text(done: u32, open: usize, left: u32) -> String {
     };
     match open {
         0 => format!("{done} and nothing is still open."),
+        _ if !estimated => format!(
+            "{done} and {} {are} still open. Where should {they} go?",
+            tasks_text(open)
+        ),
         _ => format!(
             "{done} and {} ({}) {are} still open. Where should {they} go?",
             tasks_text(open),
@@ -641,7 +679,7 @@ pub(in crate::views) fn layer(
     let closing = this.closing.as_mut()?;
     // A sprint picked and then archived by someone else: the backlog it is.
     if !places.iter().any(|(to, ..)| *to == closing.to) {
-        closing.to = None;
+        closing.to = To::Backlog;
     }
     for (to, ..) in &places {
         let handle = || cx.focus_handle().tab_stop(true);
@@ -732,7 +770,7 @@ fn heading(title: String, ask: String, page: &tokens::PageColors) -> Div {
 /// The places as one group of radio buttons, each its name over what picking it means.
 fn choices(
     closing: &Closing,
-    places: Vec<(Option<CycleId>, String, String)>,
+    places: Vec<(To, String, String)>,
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
 ) -> Scroller {
@@ -763,7 +801,7 @@ fn choices(
             .border_1()
             .border_color(if on { page.tx } else { page.b2 })
             .bg(page.card)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(closing) = &mut this.closing {

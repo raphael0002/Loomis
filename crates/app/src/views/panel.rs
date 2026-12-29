@@ -96,6 +96,10 @@ pub(super) enum Aim {
     Ship(domain::MilestoneId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
+    /// What on GitHub to link to a task.
+    LinkGit(IssueId),
+    /// Which repo a new branch for a task goes in.
+    NewBranch(IssueId),
     /// The workspace time zone.
     TimeZone,
     /// The hours in a company working day.
@@ -118,12 +122,14 @@ pub(super) enum Aim {
     Sprint(super::sprints::change::Detail, domain::CycleId),
     /// A project's name, colour, lead or health.
     Project(ProjectId),
+    /// The folder these documents and folders go to.
+    Move(Vec<super::docs::Thing>),
     /// Which archived project to bring back.
     Restore,
 }
 
 pub(super) struct OpenPicker {
-    view: Entity<Picker>,
+    pub(super) view: Entity<Picker>,
     aim: Aim,
     pub(super) back: Option<FocusHandle>,
     /// The control it opened from.
@@ -422,7 +428,7 @@ impl Workspace {
                 Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
-                Aim::Log(id, _) => elsewhere(*id, &model),
+                Aim::Log(id, _) | Aim::LinkGit(id) | Aim::NewBranch(id) => elsewhere(*id, &model),
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
@@ -441,6 +447,7 @@ impl Workspace {
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_)
+                | Aim::Move(_)
                 | Aim::Team(_) => true,
                 Aim::Chat(_)
                 | Aim::Currency
@@ -645,6 +652,12 @@ impl Workspace {
             | Property::Parent => Aim::Issues(property, ids),
         };
         let slots = avatar_slots(&self.engine.model());
+        let kind = match property {
+            Property::Milestone => Some(MilestoneKind::Goal),
+            Property::Release => Some(MilestoneKind::Release),
+            _ => None,
+        };
+        let plan = kind.map(|kind| self.plan_dates(first, kind));
         let dated = (self.engine.model().issue(first)).and_then(|issue| match property {
             Property::Due => Some((issue.due, Some(issue.due_minute))),
             Property::Start => Some((issue.start, None)),
@@ -667,6 +680,9 @@ impl Workspace {
             }
             if property == Property::Assignee {
                 picker = picker.faces(slots);
+            }
+            if let Some(plan) = plan {
+                picker = picker.planned(current, plan);
             }
             match dated {
                 Some((chosen, Some(minute))) => {
@@ -739,7 +755,8 @@ impl Workspace {
             Aim::Field(property, _) | Aim::Issues(property, _) => {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
-            Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
+            Aim::Grouping => spots::named("group").or_else(|| spots::named("filter")),
+            Aim::Filter | Aim::Order => spots::named("filter"),
             Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
             Aim::Quiet => spots::named("own-picture"),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
@@ -764,6 +781,13 @@ impl Workspace {
         match &open.aim {
             Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                 let ids = ids.clone();
+                if let Value::OpenPlan(kind) = value {
+                    self.close_picker(window, cx);
+                    if let Some(&first) = ids.first() {
+                        self.show_plan(first, kind, window, cx);
+                    }
+                    return;
+                }
                 // Labels toggle, so their picker stays open for the next one.
                 if let Value::Label(label) = value {
                     return self.toggle_label(&ids, label, cx);
@@ -803,6 +827,18 @@ impl Workspace {
             }
             Aim::Planned(id) => return self.planned_task_picked(*id, value, cx),
             Aim::Ship(id) => self.ship_picked(*id, value, cx),
+            Aim::Move(things) => {
+                if let Value::Folder(into) = value {
+                    let things = things.clone();
+                    self.move_docs(&things, into, cx);
+                }
+            }
+            Aim::LinkGit(issue) => self.git_picked(*issue, value, cx),
+            Aim::NewBranch(issue) => {
+                if let Value::Repo(repo) = value {
+                    self.make_branch(*issue, repo, cx);
+                }
+            }
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
@@ -940,6 +976,7 @@ impl Workspace {
             }
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
+            Aim::LinkGit(issue) => self.typed_git(issue, text, cx),
             Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
             Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
             Aim::Project(project) => self.typed_project_name(project, text, cx),
@@ -947,6 +984,10 @@ impl Workspace {
                 self.close_picker(window, cx);
                 self.open_new_issue(text, None, window, cx);
                 return;
+            }
+            Aim::Chat(pick) => {
+                self.close_picker(window, cx);
+                return self.chat_typed(pick, text, window, cx);
             }
             _ => return,
         }
@@ -1164,6 +1205,12 @@ impl Workspace {
             | Value::Color(_)
             | Value::Health(_)
             | Value::Project(_)
+            | Value::Channel(_)
+            | Value::Shelf(_)
+            | Value::OpenPlan(_)
+            | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => return None,
         };
         Some(op)
@@ -1299,6 +1346,7 @@ pub(super) fn render(
     let open = this.panel.as_ref()?.issue;
     let linked = super::timeline::linked_tasks(this, open, &p, cx);
     let files = files::section(this, open, &p, cx);
+    let git = github::Development::of(this, this.engine.model().issue(open)?);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1322,7 +1370,6 @@ pub(super) fn render(
     let quick = quick_states(&model, issue);
     let grid = Grid::of(&model, issue);
     let subtasks = Subtasks::of(&model, issue);
-    let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread, said.as_ref());
@@ -1361,7 +1408,7 @@ pub(super) fn render(
         cx,
     );
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
-    let git = github::render_section(git, &mut panel.sections, &p, cx);
+    let git = git.render(&mut panel.sections, &p, cx);
     if panel.thread.pushed(&thread_view, window, cx) {
         panel.scroll.scroll_to_bottom();
     }

@@ -1,4 +1,5 @@
 //! How the preview looks.
+use crate::ui::Clickable as _;
 use std::{sync::Arc, time::Duration};
 
 use domain::{AttachmentId, CopySize, FileKind};
@@ -29,7 +30,7 @@ use crate::{
         chat::file_tile,
         files::card,
         people::kit::{self, stay_inside},
-        planning::{chat_clock_at, date_text, day_at, size_text, today},
+        planning::{clock_at, date_text, day_at, size_text, today},
         title_bar,
     },
 };
@@ -194,7 +195,7 @@ fn round(id: &'static str, label: impl Into<SharedString>, page: &PageColors) ->
         .gap(px(7.))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
 }
@@ -420,7 +421,7 @@ fn thumbs(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .clickable()
                 .focus_visible(|thumb| thumb.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_file(to.clone(), cx)))
                 .child(art)
@@ -690,6 +691,13 @@ fn pages(
     let from = card_on(viewer, stage);
     let sheet = shown(own, zoom, window);
     let step = sheet.height + px(PAGE_GAP);
+    if stage.size.height > px(0.)
+        && let Some(viewer) = &mut this.files.viewer
+        && let Some(first) = viewer.first.take()
+    {
+        let top = step * row(first.min(count - 1));
+        scroll.set_offset(point(scroll.offset().x, -top));
+    }
     let in_view = in_view(-scroll.offset().y, stage.size.height, step, count);
     let wide = own.width.max(own.height) * zoom;
     let size_of = if wide <= 1700. {
@@ -1117,7 +1125,7 @@ fn details(this: &Workspace, item: &Item, page: &PageColors) -> Stateful<Div> {
         } else {
             date_text(day, now)
         };
-        lines.push(("Added", format!("{day}, {}", chat_clock_at(at))));
+        lines.push(("Added", format!("{day}, {}", clock_at(at))));
     }
     lines.push(("Kind", kind_name(item)));
     lines.push(("Size", size_text(item.size)));

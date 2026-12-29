@@ -40,8 +40,9 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Looks without somebody's voice before it is asked for again, and without the own microphone
 /// before that is told: it starts a moment after its voice is sent.
 const PATIENCE: u8 = 3;
-/// Clear speech; the double sending that `LiveKit` does by default is off.
-const BITRATE: u64 = 32_000;
+/// Speech as clear as Opus makes it for one microphone. Lost packets are made good within it; the
+/// double sending that `LiveKit` does by default is off.
+const BITRATE: u64 = 48_000;
 
 type Events = UnboundedReceiver<RoomEvent>;
 

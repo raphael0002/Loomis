@@ -1,5 +1,7 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
+use std::collections::HashMap;
+
 use domain::{
     AttachmentId, CycleId, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind, ProjectId,
     held_days, issue_labels, milestone_about, milestone_name, overlaps, progress_step, unfinished,
@@ -185,19 +187,36 @@ impl Model {
         self.shown.milestones.get(&id)
     }
 
+    /// The live tasks that are in a milestone or release, each with the one it is in.
+    fn planned_tasks(&self, kind: MilestoneKind) -> impl Iterator<Item = (MilestoneId, &IssueRow)> {
+        let live = (self.shown.issues.values()).filter(|issue| !issue.archived && !issue.triage);
+        live.filter_map(move |issue| {
+            let inside = match kind {
+                MilestoneKind::Goal => issue.milestone,
+                MilestoneKind::Release => issue.release,
+            };
+            Some((inside?, issue))
+        })
+    }
+
+    /// The tasks of each milestone or release, by number, read in one pass.
+    pub fn tasks_by(&self, kind: MilestoneKind) -> HashMap<MilestoneId, Vec<&IssueRow>> {
+        let mut inside: HashMap<_, Vec<_>> = HashMap::new();
+        for (id, issue) in self.planned_tasks(kind) {
+            inside.entry(id).or_default().push(issue);
+        }
+        for tasks in inside.values_mut() {
+            tasks.sort_by_key(|issue| issue.number);
+        }
+        inside
+    }
+
     /// The tasks in a milestone or release, by number.
     pub fn tasks_of(&self, milestone: &MilestoneRow) -> Vec<&IssueRow> {
         let mut tasks: Vec<_> = self
-            .shown
-            .issues
-            .values()
-            .filter(|issue| {
-                let inside = match milestone.kind {
-                    MilestoneKind::Goal => issue.milestone,
-                    MilestoneKind::Release => issue.release,
-                };
-                inside == Some(milestone.id) && !issue.archived && !issue.triage
-            })
+            .planned_tasks(milestone.kind)
+            .filter(|(id, _)| *id == milestone.id)
+            .map(|(_, issue)| issue)
             .collect();
         tasks.sort_by_key(|issue| issue.number);
         tasks
@@ -335,18 +354,6 @@ impl Model {
             .filter(|a| a.issue == Some(issue) && !a.archived)
             .collect();
         files.sort_by_key(|a| (a.created_ms, a.id));
-        files
-    }
-
-    /// The project's own documents that are not removed, newest first.
-    pub fn documents(&self, project: ProjectId) -> Vec<&AttachmentRow> {
-        let mut files: Vec<_> = self
-            .shown
-            .attachments
-            .values()
-            .filter(|a| a.project == project && a.issue.is_none() && !a.archived)
-            .collect();
-        files.sort_by_key(|a| std::cmp::Reverse((a.created_ms, a.id)));
         files
     }
 }
@@ -592,19 +599,6 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. } => {
             change_cycle(rows, op);
-        }
-        Op::ArchiveAttachment { id, archived } => {
-            if let Some(file) = rows.attachments.get_mut(id) {
-                file.archived = *archived;
-            }
-        }
-        Op::RenameAttachment { id, name } => {
-            if let Some(file) = rows.attachments.get_mut(id) {
-                file.name.clone_from(name);
-            }
-        }
-        Op::EraseAttachment { id } => {
-            rows.attachments.remove(id);
         }
         // Only the issue goes: its comments, files and notifications go with the server's row.
         Op::PurgeIssue { id } => purge(rows, *id),

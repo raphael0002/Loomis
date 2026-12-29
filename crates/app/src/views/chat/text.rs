@@ -3,22 +3,25 @@
 use std::{ops::Range, rc::Rc};
 
 use client::format::{self, Block, Span};
-use domain::{IssueId, MessageId};
+use domain::{IssueId, MessageId, PictureId, custom_emoji};
 use gpui_kit::{
-    AnyElement, App, Bounds, ClipboardItem, Div, ElementId, FontStyle, FontWeight, GlobalElementId,
-    HighlightStyle, Hitbox, InspectorElementId, InteractiveText, LayoutId, MouseButton, Pixels,
-    Role, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, Window,
-    accesskit, canvas, combine_highlights, component::tooltip::Tooltip, div, point, prelude::*,
-    relative, size,
+    AnyElement, App, Bounds, ClipboardItem, Corners, Div, ElementId, FontStyle, FontWeight,
+    GlobalElementId, HighlightStyle, Hitbox, InspectorElementId, InteractiveText, LayoutId,
+    MouseButton, Pixels, Role, SharedString, StrikethroughStyle, StyledText, TextLayout,
+    UnderlineStyle, Window, accesskit, canvas, combine_highlights, component::tooltip::Tooltip,
+    div, point, prelude::*, relative, size,
 };
 
 use super::{Workspace, tool};
 use crate::{
     icons::Icon,
-    scale::px,
+    scale::{design, px},
     shell,
     theme::{self, Palette},
-    ui::tokens::{self, PageColors},
+    ui::{
+        pictures,
+        tokens::{self, PageColors},
+    },
 };
 
 /// How much of a text gets a fill behind it, in bytes: placing one looks up every letter in it.
@@ -45,6 +48,11 @@ pub(super) enum Mark {
     /// Words that lead somewhere else than they may say.
     Words(String),
     Message(MessageId),
+    /// One of the workspace's own.
+    Emoji {
+        name: String,
+        picture: PictureId,
+    },
     /// Text its author hid, by its place among the hidden parts of the message.
     Hidden(usize),
 }
@@ -103,37 +111,51 @@ impl Rich {
 
     /// The text without the room round its chips, and [`HIDDEN`] for what `open` does not show.
     fn plain(&self, open: &dyn Fn(usize) -> bool) -> String {
-        let mut plain = String::with_capacity(self.text.len());
-        let mut at = 0;
-        for (range, _) in self.hidden.iter().filter(|(_, which)| !open(*which)) {
-            plain.push_str(&self.text[at..range.start]);
-            plain.push_str(HIDDEN);
-            at = range.end;
-        }
-        plain.push_str(&self.text[at..]);
-        plain.retain(|c| c != PAD);
-        plain
+        let hidden = self.hidden.iter().filter(|(_, which)| !open(*which));
+        let hidden = hidden.map(|(range, _)| (range.clone(), HIDDEN.to_owned()));
+        self.swapped(hidden.chain(self.emoji()).collect())
     }
 
-    /// All of the text, each address after the words that lead to it.
-    fn whole(&self) -> String {
+    /// The emoji that are pictures, as they are written.
+    fn emoji(&self) -> impl Iterator<Item = (Range<usize>, String)> {
+        let marks = self.marks.iter();
+        marks.filter_map(|(range, mark)| match mark {
+            Mark::Emoji { name, .. } => Some((range.clone(), format!(":{name}:"))),
+            _ => None,
+        })
+    }
+
+    /// The text with other words in the place of some, and without the room round its chips.
+    fn swapped(&self, mut swaps: Vec<(Range<usize>, String)>) -> String {
+        swaps.sort_by_key(|(range, _)| (range.start, range.end));
         let mut whole = String::with_capacity(self.text.len());
         let mut at = 0;
-        for (place, (range, mark)) in self.marks.iter().enumerate() {
-            // Words that are bold in the middle are several marks.
-            let goes_on = (self.marks.get(place + 1))
-                .is_some_and(|(next, more)| next.start == range.end && more == mark);
-            if let Mark::Words(url) = mark
-                && !goes_on
-            {
-                whole.push_str(&self.text[at..range.end]);
-                whole.extend([" (", url, ")"]);
+        for (range, words) in swaps {
+            // An emoji in hidden text.
+            if range.start >= at {
+                whole.push_str(&self.text[at..range.start]);
+                whole.push_str(&words);
                 at = range.end;
             }
         }
         whole.push_str(&self.text[at..]);
         whole.retain(|c| c != PAD);
         whole
+    }
+
+    /// All of the text, each address after the words that lead to it.
+    fn whole(&self) -> String {
+        let marks = self.marks.iter().enumerate();
+        let addresses = marks.filter_map(|(place, (range, mark))| {
+            // Words that are bold in the middle are several marks.
+            let goes_on = (self.marks.get(place + 1))
+                .is_some_and(|(next, more)| next.start == range.end && more == mark);
+            match mark {
+                Mark::Words(url) if !goes_on => Some((range.end..range.end, format!(" ({url})"))),
+                _ => None,
+            }
+        });
+        self.swapped(addresses.chain(self.emoji()).collect())
     }
 }
 
@@ -203,14 +225,21 @@ impl Said {
 }
 
 /// Reads `raw`. `person` gives the first name behind a handle this message mentions, and whether
-/// it is this user; `task` the task behind a key they can see.
+/// it is this user; `task` the task behind a key they can see; `emoji` the picture of one of the
+/// workspace's own, by its name.
 pub(super) fn read(
     raw: &str,
     person: impl Fn(&str) -> Option<(String, bool)>,
     task: impl Fn(&str) -> Option<IssueId>,
+    emoji: impl Fn(&str) -> Option<PictureId>,
 ) -> Said {
     let mut hidden = 0;
-    let mut line = |spans: &[Span]| rich(spans, &mut hidden, &person, &task);
+    let known = Known {
+        person: &person,
+        task: &task,
+        emoji: &emoji,
+    };
+    let mut line = |spans: &[Span]| rich(spans, &mut hidden, &known);
     let parts = format::read(raw).into_iter().map(|block| match block {
         Block::Text(spans) => Part::Text(line(&spans)),
         Block::Quote(spans) => Part::Quote(line(&spans)),
@@ -226,18 +255,34 @@ pub(super) fn read(
         }
         Block::Code { language, text } => Part::Code { language, text },
     });
-    Said {
-        parts: parts.collect(),
-        large: format::only_emoji(raw),
-    }
+    let parts: Vec<_> = parts.collect();
+    let own = |part: &Part| matches!(part, Part::Text(rich) if rich.emoji().next().is_some());
+    let large = if parts.iter().any(own) {
+        // Any of the usual ones stands for them.
+        let faces = parts.iter().map(|part| match part {
+            Part::Text(rich) => {
+                let faces = rich
+                    .emoji()
+                    .map(|(range, _)| (range, "\u{1f600}".to_owned()));
+                rich.swapped(faces.collect())
+            }
+            _ => ".".to_owned(),
+        });
+        format::only_emoji(&faces.collect::<Vec<_>>().join(" "))
+    } else {
+        format::only_emoji(raw)
+    };
+    Said { parts, large }
 }
 
-fn rich(
-    spans: &[Span],
-    hidden: &mut usize,
-    person: &impl Fn(&str) -> Option<(String, bool)>,
-    task: &impl Fn(&str) -> Option<IssueId>,
-) -> Rich {
+/// What the names in a text stand for.
+struct Known<'a> {
+    person: &'a dyn Fn(&str) -> Option<(String, bool)>,
+    task: &'a dyn Fn(&str) -> Option<IssueId>,
+    emoji: &'a dyn Fn(&str) -> Option<PictureId>,
+}
+
+fn rich(spans: &[Span], hidden: &mut usize, known: &Known<'_>) -> Rich {
     let mut rich = Rich::default();
     let mut last: Option<char> = None;
     for (at, span) in spans.iter().enumerate() {
@@ -248,7 +293,7 @@ fn rich(
         } else if let Some(url) = link {
             rich.mark(&span.text, Mark::Words(url.to_owned()));
         } else {
-            words(&span.text, last, person, task, &mut rich);
+            words(&span.text, last, known, &mut rich);
         }
         // An address that cannot be opened is still read and copied.
         let next = spans.get(at + 1).and_then(|next| next.link.as_ref());
@@ -283,20 +328,15 @@ fn rich(
 }
 
 /// Adds `raw` with the people, tasks and links in it; `last` is the letter before it.
-fn words(
-    raw: &str,
-    mut last: Option<char>,
-    person: &impl Fn(&str) -> Option<(String, bool)>,
-    task: &impl Fn(&str) -> Option<IssueId>,
-    rich: &mut Rich,
-) {
+fn words(raw: &str, mut last: Option<char>, known: &Known<'_>, rich: &mut Rich) {
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
         let starts = last.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
         let taken = match c {
-            '@' if starts => mention(rest, person, rich),
+            '@' if starts => mention(rest, known.person, rich),
+            ':' => own_emoji(rest, known.emoji, rich),
             'h' | 'l' if starts => link(rest, rich),
-            'A'..='Z' if starts => key(rest, task, rich),
+            'A'..='Z' if starts => key(rest, known.task, rich),
             _ => 0,
         };
         let taken = if taken == 0 {
@@ -310,7 +350,20 @@ fn words(
     }
 }
 
-fn mention(rest: &str, person: &impl Fn(&str) -> Option<(String, bool)>, rich: &mut Rich) -> usize {
+fn own_emoji(rest: &str, emoji: &dyn Fn(&str) -> Option<PictureId>, rich: &mut Rich) -> usize {
+    let end = rest[1..].find(':').map_or(0, |at| at + 2);
+    let name = custom_emoji(&rest[..end]);
+    match name.and_then(|name| Some((name.to_owned(), emoji(name)?))) {
+        Some((name, picture)) => {
+            // The room its picture is painted in.
+            rich.chip("\u{2003}", Mark::Emoji { name, picture });
+            end
+        }
+        None => 0,
+    }
+}
+
+fn mention(rest: &str, person: &dyn Fn(&str) -> Option<(String, bool)>, rich: &mut Rich) -> usize {
     let handle = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let end = rest[1..]
         .find(|c| !handle(c))
@@ -344,7 +397,7 @@ fn link(rest: &str, rich: &mut Rich) -> usize {
     url.len()
 }
 
-fn key(rest: &str, task: &impl Fn(&str) -> Option<IssueId>, rich: &mut Rich) -> usize {
+fn key(rest: &str, task: &dyn Fn(&str) -> Option<IssueId>, rich: &mut Rich) -> usize {
     let head = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
     let Some(dash) = rest
         .find(|c| !head(c))
@@ -512,7 +565,7 @@ fn mark_style(mark: &Mark, page: &PageColors) -> HighlightStyle {
         Mark::Person { me: false } | Mark::Task(_) => {
             (page.info_fg, Some(FontWeight::MEDIUM), false)
         }
-        Mark::Code | Mark::Hidden(_) => (page.tx, None, false),
+        Mark::Code | Mark::Emoji { .. } | Mark::Hidden(_) => (page.tx, None, false),
         Mark::Link(_) | Mark::Words(_) | Mark::Message(_) => (page.info_fg, None, true),
     };
     HighlightStyle {
@@ -551,6 +604,30 @@ fn fills(
                 for bounds in boxes(&layout, range) {
                     window.paint_quad(gpui_kit::fill(bounds, *fill).corner_radii(px(5.)));
                 }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Paints emoji that are pictures in the room `layout` kept for them.
+fn faces(layout: TextLayout, faces: Vec<(Range<usize>, PictureId)>) -> impl IntoElement + use<> {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            for (range, picture) in &faces {
+                let Some(room) = boxes(&layout, range).into_iter().next() else {
+                    continue;
+                };
+                let side = room.size.width;
+                let Some(image) = pictures::image(*picture, design(side)) else {
+                    continue;
+                };
+                let top = room.top() + (room.size.height - side) / 2.;
+                let bounds = Bounds::new(point(room.left(), top), size(side, side));
+                // One that cannot be drawn leaves its room empty.
+                let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
             }
         },
     )
@@ -680,9 +757,15 @@ fn draw_line(id: impl Into<ElementId>, rich: &Rich, drawn: &Drawn<'_>) -> Div {
     let layout = text.layout().clone();
     let behind = fills(layout.clone(), behind);
     let covers = (!covers.is_empty()).then(|| fills(layout.clone(), covers));
+    let shown = marks.iter().filter_map(|(range, mark)| match mark {
+        Mark::Emoji { picture, .. } => Some((range.clone(), *picture)),
+        _ => None,
+    });
+    let shown: Vec<_> = shown.collect();
+    let shown = (!shown.is_empty()).then(|| faces(layout.clone(), shown));
     let mut pressed: Vec<(Range<usize>, Mark)> = marks
         .into_iter()
-        .filter(|(_, mark)| !matches!(mark, Mark::Code | Mark::Person { .. }))
+        .filter(|(_, mark)| !matches!(mark, Mark::Code | Mark::Person { .. } | Mark::Emoji { .. }))
         .collect();
     let hidden = closed
         .iter()
@@ -722,6 +805,7 @@ fn draw_line(id: impl Into<ElementId>, rich: &Rich, drawn: &Drawn<'_>) -> Div {
             text,
             heard: rich.plain(drawn.shown),
         })
+        .children(shown)
         .children(covers)
 }
 

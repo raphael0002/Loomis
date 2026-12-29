@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, picture_id, added_by FROM workspace_emoji ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_emoji",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "picture_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspace_emoji",
+            "name": "picture_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "added_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspace_emoji",
+            "name": "added_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "638fe10942b5f71dce2afcd68932c992323e88f1cf96f338312879f76398af94"
+}

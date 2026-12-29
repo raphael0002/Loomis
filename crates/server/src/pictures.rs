@@ -1,4 +1,4 @@
-//! Pictures of people and of workspaces: what is sent is opened, cut to a square and written anew at
+//! Pictures of people and of workspaces: what is sent is opened, made a square and written anew at
 //! one small size, so nothing of the sent file itself is ever handed out.
 use std::io::Cursor;
 
@@ -9,8 +9,11 @@ use axum::{
     http::{StatusCode, header},
     response::IntoResponse,
 };
-use domain::{PictureId, UserId, WORKSPACE_LOOKS, WorkspaceId, can_run_workspace};
-use image::{ImageFormat, ImageReader, Limits, imageops::FilterType};
+use domain::{
+    PictureId, UserId, WORKSPACE_EMOJI_MAX, WORKSPACE_LOOKS, WorkspaceId, can_add_emoji,
+    can_run_workspace, emoji_name,
+};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
 use protocol::{Change, Row};
 use uuid::Uuid;
 
@@ -20,6 +23,7 @@ use crate::{
     auth,
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    sync::Writer,
 };
 
 /// The apps cut and shrink a picture before they send it.
@@ -36,7 +40,7 @@ pub(crate) async fn set_mine(
     session: Authenticated,
     sent: Bytes,
 ) -> Result<Json<PictureId>, ApiError> {
-    let bytes = small(sent).await?;
+    let bytes = small(sent, cut).await?;
     let mut tx = state.pool.begin().await?;
     let id = keep(&mut tx, &bytes).await?;
     wear(&mut tx, session.user, Some(id)).await?;
@@ -63,7 +67,7 @@ pub(crate) async fn set_workspace(
     Path(workspace): Path<WorkspaceId>,
     sent: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let bytes = small(sent).await?;
+    let bytes = small(sent, cut).await?;
     dress(&state, &session, workspace, Dress::Picture(&bytes)).await
 }
 
@@ -139,6 +143,16 @@ async fn dress(
     .await?;
     forget(&mut tx, old).await?;
     audit::record(&mut tx, workspace, session.by(), Kind::Security, what).await?;
+    tell(session, workspace, tx, writer).await
+}
+
+/// Sends everyone the workspace as it is now.
+async fn tell(
+    session: &Authenticated,
+    workspace: WorkspaceId,
+    mut tx: Tx,
+    writer: Writer,
+) -> Result<StatusCode, ApiError> {
     let row = Row::Workspace(db::workspace_row(&mut tx).await?);
     let by = Some(session.user);
     let entity = workspace.as_uuid();
@@ -146,6 +160,76 @@ async fn dress(
     tx.commit().await.map_err(DbError::from)?;
     writer.publish(vec![Change { sync_id, row }]);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A small picture on a clear ground, for a line of text.
+const EMOJI_SIDE: u32 = 128;
+
+/// `PUT /workspaces/{workspace}/emoji/{name}`: adds a picture of the workspace's own under `name`,
+/// or changes the one there is.
+pub(crate) async fn set_emoji(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path((workspace, name)): Path<(WorkspaceId, String)>,
+    sent: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let name = emoji_name(&name).map_err(|_| ApiError::Invalid("name"))?;
+    let bytes = small(sent, fitted).await?;
+    own_emoji(&state, &session, workspace, name, Some(&bytes)).await
+}
+
+pub(crate) async fn remove_emoji(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Path((workspace, name)): Path<(WorkspaceId, String)>,
+) -> Result<StatusCode, ApiError> {
+    own_emoji(&state, &session, workspace, &name, None).await
+}
+
+async fn own_emoji(
+    state: &AppState,
+    session: &Authenticated,
+    workspace: WorkspaceId,
+    name: &str,
+    bytes: Option<&[u8]>,
+) -> Result<StatusCode, ApiError> {
+    let writer = state.hub.writer(workspace).await;
+    let mut tx = db::begin_write(&state.pool, workspace).await?;
+    let actor = db::acting(&mut tx, session.user, Some(session.id))
+        .await?
+        .ok_or(ApiError::NotMember)?;
+    if !can_add_emoji(&actor.0) {
+        return Err(ApiError::Forbidden);
+    }
+    let old = sqlx::query_scalar!(
+        "DELETE FROM workspace_emoji WHERE name = $1 RETURNING picture_id",
+        name
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    forget(&mut tx, old).await?;
+    if let Some(bytes) = bytes {
+        let count = sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM workspace_emoji"#)
+            .fetch_one(&mut *tx)
+            .await?;
+        if usize::try_from(count).is_ok_and(|count| count >= WORKSPACE_EMOJI_MAX) {
+            return Err(ApiError::Invalid("count"));
+        }
+        let picture = keep(&mut tx, bytes).await?;
+        sqlx::query!(
+            "INSERT INTO workspace_emoji (workspace_id, name, picture_id, added_by) \
+             VALUES ($1, $2, $3, $4)",
+            workspace.as_uuid(),
+            name,
+            picture.as_uuid(),
+            session.user.as_uuid()
+        )
+        .execute(&mut *tx)
+        .await?;
+    } else if old.is_none() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    tell(session, workspace, tx, writer).await
 }
 
 async fn keep(tx: &mut Tx, bytes: &[u8]) -> Result<PictureId, DbError> {
@@ -181,15 +265,15 @@ async fn forget(tx: &mut Tx, old: Option<Uuid>) -> Result<(), DbError> {
 }
 
 /// What was sent, as the apps show it.
-async fn small(sent: Bytes) -> Result<Vec<u8>, ApiError> {
-    tokio::task::spawn_blocking(move || shrink(&sent))
+async fn small(sent: Bytes, shape: fn(&DynamicImage) -> RgbaImage) -> Result<Vec<u8>, ApiError> {
+    tokio::task::spawn_blocking(move || shrink(&sent, shape))
         .await
         .ok()
         .flatten()
         .ok_or(ApiError::Invalid("picture"))
 }
 
-fn shrink(sent: &[u8]) -> Option<Vec<u8>> {
+fn shrink(sent: &[u8], shape: fn(&DynamicImage) -> RgbaImage) -> Option<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(sent))
         .with_guessed_format()
         .ok()?;
@@ -205,9 +289,23 @@ fn shrink(sent: &[u8]) -> Option<Vec<u8>> {
     limits.max_alloc = Some(UNPACKED_MAX);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let small = image
-        .resize_to_fill(SIDE, SIDE, FilterType::Lanczos3)
-        .into_rgba8();
-    let encoder = webp::Encoder::from_rgba(small.as_raw(), SIDE, SIDE);
+    let small = shape(&image);
+    let encoder = webp::Encoder::from_rgba(small.as_raw(), small.width(), small.height());
     Some(encoder.encode(QUALITY).to_vec())
+}
+
+/// Cut to a square.
+fn cut(image: &DynamicImage) -> RgbaImage {
+    let square = image.resize_to_fill(SIDE, SIDE, FilterType::Lanczos3);
+    square.into_rgba8()
+}
+
+/// Whole, in the middle of a square.
+fn fitted(image: &DynamicImage) -> RgbaImage {
+    let small = image.resize(EMOJI_SIDE, EMOJI_SIDE, FilterType::Lanczos3);
+    let mut square = RgbaImage::new(EMOJI_SIDE, EMOJI_SIDE);
+    let left = i64::from(EMOJI_SIDE - small.width()) / 2;
+    let top = i64::from(EMOJI_SIDE - small.height()) / 2;
+    image::imageops::overlay(&mut square, &small.into_rgba8(), left, top);
+    square
 }

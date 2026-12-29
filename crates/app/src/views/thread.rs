@@ -2,6 +2,7 @@
 //! first, then a composer. Comments are list items: R replies, Shift+R reacts, E edits and
 //! Shift+Delete deletes the focused one; M writes a new one from anywhere.
 use crate::keys;
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -1338,7 +1339,7 @@ fn chips(
                 .id(SharedString::from(format!("reaction-{index}")))
                 .role(Role::Button)
                 .aria_label(format!("{}, {count}{yours}", reaction.label()))
-                .cursor_pointer()
+                .clickable()
                 .px_2()
                 .rounded_full()
                 .border_1()
@@ -1367,7 +1368,7 @@ fn comment_actions(
             .id(name)
             .role(Role::Button)
             .aria_label(text)
-            .cursor_pointer()
+            .clickable()
             .text_size(px(12.))
             .child(motion::hover(
                 fill(name),

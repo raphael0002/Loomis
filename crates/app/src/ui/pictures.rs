@@ -62,17 +62,21 @@ pub(crate) fn drawn(mut picture: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(picture)]))
 }
 
-/// The picture numbered `id`, `size` px wide with corners of `round` px, once it is here.
-pub(crate) fn picture(id: Option<PictureId>, size: f32, round: f32) -> Option<Div> {
-    let id = id?;
-    let image = HERE.with_borrow(|here| {
+/// The picture numbered `id` to draw `size` px wide, once it is here.
+pub(crate) fn image(id: PictureId, size: f32) -> Option<Arc<RenderImage>> {
+    HERE.with_borrow(|here| {
         let sizes = here.get(&id)?.as_ref()?;
         Some(Arc::clone(if size < SMALL_UNDER {
             &sizes.small
         } else {
             &sizes.whole
         }))
-    })?;
+    })
+}
+
+/// The picture numbered `id`, `size` px wide with corners of `round` px, once it is here.
+pub(crate) fn picture(id: Option<PictureId>, size: f32, round: f32) -> Option<Div> {
+    let image = image(id?, size)?;
     let image = img(ImageSource::Render(image))
         .size_full()
         .rounded(px(round))

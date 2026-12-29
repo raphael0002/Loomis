@@ -2,7 +2,7 @@
 //! under both.
 use std::rc::Rc;
 
-use domain::{Day, minute_of_day, parse_clock, parse_dates, parse_day};
+use domain::{Day, day_clock_text, minute_of_day, parse_clock, parse_dates, parse_day};
 use gpui_kit::{
     Div, Entity, FocusHandle, Focusable as _, Role, SharedString, Stateful, Subscription, Toggled,
     Window,
@@ -23,7 +23,7 @@ use crate::{
     ui::{self, tokens},
     views::{
         FocusNext, FocusPrevious,
-        people::{clock, kit::stay_inside},
+        people::kit::stay_inside,
         planning::{full_date, next_day_at, today},
     },
 };
@@ -59,7 +59,12 @@ enum Takes {
         value: fn(Option<Day>) -> Value,
     },
     /// It goes with what is typed, or picked in the list.
-    With { day: Day, join: Join },
+    With {
+        day: Day,
+        join: Join,
+        /// The day alone is an answer too.
+        bare: bool,
+    },
     /// It is the first or the last of several days.
     Span(Span),
 }
@@ -96,8 +101,27 @@ impl Picker {
         let takes = Takes::With {
             day,
             join: Rc::new(join),
+            bare: false,
         };
         self.with_month(Some(day), allowed, takes, cx)
+    }
+
+    /// As [`Self::on_day`], where the day answers with nothing typed too.
+    pub(in crate::views) fn on_moment(
+        self,
+        day: Day,
+        allowed: Allowed,
+        join: impl Fn(&str, Day) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let takes = Takes::With {
+            day,
+            join: Rc::new(join),
+            bare: true,
+        };
+        let mut picker = self.with_month(Some(day), allowed, takes, cx);
+        picker.ask_again(cx);
+        picker
     }
 
     /// Shows a month to pick a first and a last day on. They are answered as typed text, as
@@ -179,7 +203,7 @@ impl Picker {
             Some(Takes::Answer { .. }) => {
                 parse_day(text, today()).map_or_else(|_| text.to_owned(), |day| day.to_string())
             }
-            Some(Takes::With { day, join }) if !text.is_empty() => join(text, *day),
+            Some(Takes::With { day, join, bare }) if *bare || !text.is_empty() => join(text, *day),
             Some(Takes::Span(span)) if text.is_empty() => span.text().unwrap_or_default(),
             _ => text.to_owned(),
         }
@@ -188,7 +212,7 @@ impl Picker {
     /// A row of the list goes with the month's day: the two as typed text.
     pub(super) fn picked_with_day(&self, label: &str) -> Option<String> {
         match &self.dates.as_ref()?.takes {
-            Takes::With { day, join } => Some(join(label, *day)),
+            Takes::With { day, join, .. } => Some(join(label, *day)),
             _ => None,
         }
     }
@@ -213,7 +237,9 @@ impl Picker {
     ) -> Self {
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Add a time"));
         if let Some(minute) = minute {
-            field.update(cx, |field, cx| field.set_value(clock(minute), window, cx));
+            field.update(cx, |field, cx| {
+                field.set_value(day_clock_text(minute), window, cx)
+            });
         }
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
@@ -315,7 +341,7 @@ impl Picker {
             return;
         };
         time.wrong = None;
-        let text = minute.map_or_else(String::new, clock);
+        let text = minute.map_or_else(String::new, day_clock_text);
         time.field
             .update(cx, |field, cx| field.set_value(text, window, cx));
         time.minute = minute;
@@ -396,7 +422,7 @@ impl Picker {
         let hov = page.hov;
         let chips = TIMES.map(|minute| {
             let on = time.minute == Some(minute);
-            let label = clock(minute);
+            let label = day_clock_text(minute);
             div()
                 .id(("time", u32::from(minute)))
                 .debug_selector(move || format!("time-{minute}"))

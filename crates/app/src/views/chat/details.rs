@@ -3,7 +3,7 @@
 //! away.
 use std::{collections::HashMap, rc::Rc};
 
-use domain::{ChannelId, ChannelKind, IssueId, MessageId, Notify, UserId};
+use domain::{ChannelId, ChannelKind, IssueId, MessageId, Notify, UserId, day_clock_text};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Role, Stateful, Window,
     component::input::{InputEvent, InputState},
@@ -24,7 +24,6 @@ use crate::{
         aside::{self, icon_button, pressable},
         confirm::{self, Question},
         files::Item,
-        people::clock,
         planning::{date_text, day_at, issue_key, today},
         scroll, status,
     },
@@ -318,7 +317,7 @@ fn other_of(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: User
         role: role(model, user),
         status: member.map_or_else(String::new, |_| status::line(&model.status(user))),
         email: member.map_or_else(String::new, |member| member.email.clone()),
-        day: day.map(|(from, to)| format!("{} – {}", clock(from), clock(to))),
+        day: day.map(|(from, to)| format!("{} – {}", day_clock_text(from), day_clock_text(to))),
     }
 }
 
@@ -515,7 +514,7 @@ fn actions(
         p,
         cx,
     )
-    .on_click(cx.listener(|this, _, window, cx| this.show_tab_for_search(window, cx)));
+    .on_click(cx.listener(|this, _, window, cx| this.search_this_channel(window, cx)));
     let invite = details.may.add.then(|| {
         action(
             this,

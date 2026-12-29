@@ -7,7 +7,7 @@ use domain::{
     can_create_channel, can_delete_message, can_edit_message, can_have_voice, can_manage_channel,
     can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
     can_remove_from_channel, can_reply, can_restore_message, can_shout, channel_name,
-    channel_topic, direct_channel, is_direct, message_emoji, message_text,
+    channel_topic, custom_emoji, direct_channel, is_direct, message_emoji, message_text,
 };
 use protocol::{
     Change, ChannelMemberRow, ChannelReadRow, MessageEvent, Op, RejectCode, RingsFromRow, Row,
@@ -15,7 +15,7 @@ use protocol::{
 };
 use uuid::Uuid;
 
-use super::{MutationError, Write, planning::NewAttachment, reject};
+use super::{MutationError, Write, later::Asks, planning::NewAttachment, reject};
 use crate::{
     audit::Kind,
     calls, chat,
@@ -54,10 +54,10 @@ pub(super) const fn joined(channel: ChannelId, user: UserId) -> ChannelMemberRow
 }
 
 /// A message in a channel the actor reads.
-struct Said {
-    channel: ChannelId,
-    place: Place,
-    author: UserId,
+pub(super) struct Said {
+    pub(super) channel: ChannelId,
+    pub(super) place: Place,
+    pub(super) author: UserId,
     number: i64,
     thread: Option<MessageId>,
     /// What happened, in a line that is about that and not something they wrote.
@@ -111,7 +111,7 @@ impl Write {
                 people,
             } => self.set_channel_writers(channel, writers, people).await,
             Op::UnreadFrom { id } => self.unread_from(id).await,
-            Op::PostMessage { .. } => self.post_message(op).await,
+            Op::PostMessage { .. } => self.post_message(op, None).await,
             Op::EditMessage { id, text, mentions } => self.edit_message(id, &text, &mentions).await,
             Op::DeleteMessage { id, deleted: true } => self.delete_message(id).await,
             Op::DeleteMessage { id, deleted: false } => self.restore_message(id).await,
@@ -178,7 +178,7 @@ impl Write {
 
     /// One that people can still do something with: not deleted, in an open channel, and written
     /// by someone.
-    async fn live_message(&mut self, id: MessageId) -> Result<Said, MutationError> {
+    pub(super) async fn live_message(&mut self, id: MessageId) -> Result<Said, MutationError> {
         let said = self.message(id).await?;
         if said.deleter.is_some() || said.place.archived {
             return Err(reject(RejectCode::NotFound));
@@ -656,7 +656,12 @@ impl Write {
         self.log_notify(channel, user).await
     }
 
-    async fn post_message(&mut self, op: Op) -> Result<(), MutationError> {
+    /// `asks` makes it a poll.
+    pub(super) async fn post_message(
+        &mut self,
+        op: Op,
+        asks: Option<Asks>,
+    ) -> Result<(), MutationError> {
         let Op::PostMessage {
             id,
             channel,
@@ -719,6 +724,10 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         self.take_files(id, channel, &files).await?;
+        if let Some(asks) = asks {
+            self.store_poll(id, asks).await?;
+        }
+        self.sent_now(id).await?;
         let mentioned = self.set_mentions(id, channel, &mentions).await?;
         let ids: Vec<Uuid> = [Some(id), thread]
             .into_iter()
@@ -1041,6 +1050,10 @@ impl Write {
         if !can_edit_message(&self.actor, said.place.room, said.author) {
             return Err(reject(RejectCode::Forbidden));
         }
+        // A vote is for the question as it was asked.
+        if self.poll(id).await?.is_some() {
+            return Err(reject(RejectCode::Invalid));
+        }
         let text = message_text(text, said.carries).map_err(|_| reject(RejectCode::Invalid))?;
         sqlx::query!(
             "UPDATE messages SET body = $2, edited_at = now() WHERE id = $1",
@@ -1206,7 +1219,20 @@ impl Write {
         if !can_post(&self.actor, said.place.room) {
             return Err(reject(RejectCode::Forbidden));
         }
-        let emoji = message_emoji(emoji).ok_or(reject(RejectCode::Invalid))?;
+        let own = custom_emoji(emoji);
+        if let (Some(name), true) = (own, on) {
+            let known = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM workspace_emoji WHERE name = $1) AS "known!""#,
+                name
+            );
+            if !known.fetch_one(&mut *self.tx).await? {
+                return Err(reject(RejectCode::NotFound));
+            }
+        }
+        let emoji = match own {
+            Some(_) => emoji,
+            None => message_emoji(emoji).ok_or(reject(RejectCode::Invalid))?,
+        };
         let user = self.actor.user.as_uuid();
         if on {
             let others = sqlx::query_scalar!(

@@ -25,6 +25,7 @@ use super::{
     films::pixels,
     glide::Place,
     grid::{GAP, Grid, LEAST},
+    menus::Which,
     peek,
     seat::{Alone, Quality, Seat, Spot},
     tile::{bars, rung_tile, screen_tile, tile},
@@ -809,8 +810,8 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         this.toggle_sound(cx);
     };
     let deafen = round(&bar::sound(this, "call-dock-sound"), &page, press, cx);
-    let mute = with_devices(mute, Line::Microphone, &page, cx);
-    let deafen = with_devices(deafen, Line::Speaker, &page, cx);
+    let mute = with_devices(this, mute, Line::Microphone, &page, cx);
+    let deafen = with_devices(this, deafen, Line::Speaker, &page, cx);
     let shows = shows(this, call.channel, &page, cx);
     let bar = div()
         .id("call-dock")
@@ -888,7 +889,7 @@ fn shows(
     channel: ChannelId,
     page: &PageColors,
     cx: &mut Context<Workspace>,
-) -> Vec<Stateful<Div>> {
+) -> Vec<Div> {
     let shown = this.own_shows();
     if !this.may_show(channel) && shown.is_empty() {
         return Vec::new();
@@ -908,20 +909,59 @@ fn shows(
     };
     let share = bar::share(shown.has(Show::Screen), "call-dock-share");
     let share = round(&share, page, press, cx);
-    vec![on(camera, Show::Camera), on(share, Show::Screen)]
+    let camera = on(camera, Show::Camera);
+    // The question where the camera is chosen is not asked any more.
+    let camera = if this.prefs.calls().camera_at_once {
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.choose_camera(window, cx);
+        };
+        let name = ("call-dock-cameras", "Choose the camera", true);
+        with_arrow(camera, name, press, page, cx)
+    } else {
+        div().child(camera)
+    };
+    let share = on(share, Show::Screen);
+    let share = if shown.has(Show::Screen) {
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.change_share(window, cx);
+        };
+        let name = ("call-dock-sources", "Share something else", true);
+        with_arrow(share, name, press, page, cx)
+    } else {
+        div().child(share)
+    };
+    vec![camera, share]
 }
 
 /// `button` with the arrow to the devices of `line` beside it.
 fn with_devices(
+    this: &Workspace,
     button: Stateful<Div>,
     line: Line,
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let (id, label) = match line {
-        Line::Microphone => ("call-dock-microphones", "Choose the microphone"),
-        Line::Speaker => ("call-dock-speakers", "Choose the loudspeaker, and how loud"),
+    let label = match line {
+        Line::Microphone => "Choose the microphone",
+        Line::Speaker => "Choose the loudspeaker, and how loud",
     };
+    let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        this.open_device_menu(line, window, cx);
+    };
+    // Its name would lie over the menu.
+    let named = !this.is_call_menu(Which::Device(line));
+    with_arrow(button, (line.button(), label, named), press, page, cx)
+}
+
+/// `button` with an arrow beside it to what it can be set to. Both together are named `id` for
+/// the menu that opens over them.
+fn with_arrow(
+    button: Stateful<Div>,
+    (id, label, named): (&'static str, &'static str, bool),
+    press: impl Press,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let hov = page.hov;
     let arrow = div()
         .id(id)
@@ -942,16 +982,16 @@ fn with_devices(
         .hover(move |arrow| arrow.bg(hov))
         .active(|arrow| arrow.opacity(tokens::PRESSED))
         .focus_visible(|arrow| arrow.border_color(FOCUS_RING))
-        .on_click(cx.listener(move |this, event, window, cx| {
-            spots::click(event);
-            this.open_device_menu(line, window, cx);
-        }))
-        .child(ui::icon(Icon::ChevronDown, 12., page.mu));
+        .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
+        // The menu opens over it.
+        .child(ui::icon(Icon::ChevronUp, 12., page.mu));
     div()
+        .relative()
+        .child(spots::name(id))
         .flex()
         .items_center()
         .child(button)
-        .child(tip(arrow, label))
+        .child(if named { tip(arrow, label) } else { arrow })
 }
 
 /// A line over the controls.

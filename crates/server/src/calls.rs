@@ -288,7 +288,7 @@ async fn going(tx: &mut Tx, by: UserId, now_ms: i64) -> Result<Vec<RingGoing>, D
     Ok(rings.collect())
 }
 
-async fn clock(tx: &mut Tx) -> Result<i64, DbError> {
+pub(crate) async fn clock(tx: &mut Tx) -> Result<i64, DbError> {
     let now = sqlx::query_scalar!(
         r#"SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS "now!""#
     )

@@ -70,7 +70,7 @@ fn covering((wide, high): (u32, u32)) -> (u32, u32) {
 }
 
 /// A frame as it is shown; without a room as large as it came.
-fn shot(film: Film, frame: &voice::Frame, room: Option<(u32, u32)>) -> Option<Shot> {
+pub(super) fn shot(film: Film, frame: &voice::Frame, room: Option<(u32, u32)>) -> Option<Shot> {
     match (film.show, room) {
         (Show::Camera, Some(room)) => Shot::middle(frame.picture(Some(covering(room))), room),
         (_, room) => Shot::new(frame.picture(room)),
@@ -83,6 +83,8 @@ pub(super) struct Films {
     /// The room each has on the page, in pixels, and when that was last drawn.
     rooms: BTreeMap<Film, (u32, u32)>,
     drawn: Option<Instant>,
+    /// What the small window shows, and its room there.
+    small: Option<(Film, (u32, u32))>,
     /// What this person put away.
     pub(super) hidden: BTreeSet<Film>,
     /// Takes in the pictures of the call.
@@ -90,10 +92,23 @@ pub(super) struct Films {
 }
 
 impl Films {
+    /// The room `film` has in pixels: on the page, or in the small window when that is all there is.
+    pub(super) fn room(&self, film: Film) -> Option<(u32, u32)> {
+        let small = self.small.filter(|(shown, _)| *shown == film);
+        let small = small.map(|(_, room)| room);
+        let page = self.rooms.get(&film).copied();
+        let page = page.filter(|_| small.is_none() || self.is_drawn(Instant::now()));
+        page.max(small)
+    }
+
+    fn is_drawn(&self, now: Instant) -> bool {
+        let drawn = self.drawn;
+        drawn.is_some_and(|at| now.saturating_duration_since(at) < SEEN)
+    }
+
     /// What is in sight, and how large.
     fn seen(&self, now: Instant) -> impl Iterator<Item = (Film, Size)> {
-        let fresh = |at: &Instant| now.saturating_duration_since(*at) < SEEN;
-        let rooms = self.drawn.filter(fresh).map(|_| &self.rooms);
+        let rooms = self.is_drawn(now).then_some(&self.rooms);
         let size = |(film, room): (&Film, &(u32, u32))| {
             let size = if room.0 > SMALL {
                 Size::Large
@@ -130,11 +145,22 @@ impl Workspace {
         let films = &self.calls.films;
         let shown = &call.state.shown;
         let mut watched: BTreeMap<Film, Size> = films.seen(Instant::now()).collect();
+        if let Some((film, _)) = films.small {
+            watched.entry(film).or_insert(Size::Small);
+        }
         if let Some(film) = self.calls.theater.as_ref().map(|theater| theater.film) {
             watched.insert(film, Size::Large);
         }
         watched.retain(|film, _| shown.contains(film) && !films.hidden.contains(film));
         watched
+    }
+
+    /// What the small window shows from now on.
+    pub(super) fn film_small(&mut self, film: Option<(Film, (u32, u32))>, cx: &mut Context<Self>) {
+        if self.calls.films.small != film {
+            self.calls.films.small = film;
+            self.follow_films(cx);
+        }
     }
 
     /// Asks the call for what is in sight, if that changed.
@@ -176,20 +202,21 @@ impl Workspace {
         self.calls.films.follow = Some(cx.spawn(async move |this, cx| {
             loop {
                 let came = pictures.next().await;
-                let Ok(rooms) = this.read_with(cx, |this, _| this.calls.films.rooms.clone()) else {
-                    return;
-                };
-                let theater = this
-                    .read_with(cx, |this, _| this.calls.theater.as_ref().map(|it| it.film))
-                    .ok()
-                    .flatten();
+                let came = this.read_with(cx, |this, _| {
+                    let theater = this.calls.theater.as_ref().map(|it| it.film);
+                    let came = came.into_iter().map(|(film, frame)| {
+                        // In a window of its own it is as large as it came.
+                        let room = this.calls.films.room(film);
+                        (film, frame, room.filter(|_| theater != Some(film)))
+                    });
+                    came.collect::<Vec<_>>()
+                });
+                let Ok(came) = came else { return };
                 // One after the other: what comes meanwhile replaces what waits.
                 let made = cx.background_executor().spawn(async move {
-                    let made = came.into_iter().filter_map(|(film, frame)| {
-                        // In two windows it is as large as it came.
-                        let room = rooms.get(&film).filter(|_| theater != Some(film));
-                        Some((film, shot(film, &frame, room.copied())?))
-                    });
+                    let made = came
+                        .into_iter()
+                        .filter_map(|(film, frame, room)| Some((film, shot(film, &frame, room)?)));
                     made.collect::<Vec<_>>()
                 });
                 let made = made.await;
@@ -203,7 +230,7 @@ impl Workspace {
         }));
     }
 
-    fn films_came(&mut self, made: Vec<(Film, Shot)>, cx: &mut Context<Self>) {
+    pub(super) fn films_came(&mut self, made: Vec<(Film, Shot)>, cx: &mut Context<Self>) {
         let mut seen = false;
         for (film, shot) in made {
             if let Some(theater) = &self.calls.theater
@@ -211,7 +238,7 @@ impl Workspace {
             {
                 theater.show(shot.clone(), cx);
             }
-            seen |= self.calls.films.rooms.contains_key(&film);
+            seen |= self.calls.films.room(film).is_some();
             // Each picture is a texture of its own, which stays until it is given back.
             if let Some(old) = self.calls.films.shots.insert(film, shot) {
                 cx.drop_image(old.image, None);
