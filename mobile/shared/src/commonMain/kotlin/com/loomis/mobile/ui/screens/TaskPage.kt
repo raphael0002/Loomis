@@ -486,12 +486,12 @@ private fun Facts(data: TaskData) {
     val (due, tint) = task.dueWord(data.today, false)
     val facts = listOf(
         Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
-        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, edit(Field.Due)),
+        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, dates(Field.Due)),
         Fact("Time logged", hm(data.loggedMinutes), colors.text, if (task.canTrack) ({ go.logTime(task.id) }) else null),
         Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
         Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
         Fact("Estimate", points(task.estimate), colors.text, edit(Field.Points)),
-        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, edit(Field.Start)),
+        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, dates(Field.Start)),
         Fact("Milestone", data.milestone?.name ?: "None", colors.text, plan(PlanKind.Milestone)),
         Fact("Release", data.release?.name ?: "None", colors.text, plan(PlanKind.Release)),
         Fact("Sprint", data.sprint?.name ?: "None", colors.text, if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null),
@@ -514,6 +514,7 @@ private fun Facts(data: TaskData) {
                 }
             }
         }
+    val dates = { field: Field -> if (task.canPlan) edit(field) else null }
     }
 }
 

@@ -1581,6 +1581,15 @@ impl Desk {
             }
             call @ (Call::MakePlan { .. } | Call::MakeSprint { .. }) => {
                 let ops = ops(&live.engine, call)?;
+            call @ (Call::EditTasks { .. } | Call::MoveTasks { .. }) => {
+                let ops = ops(&live.engine, call)?;
+                let changed = ops.len();
+                let Done { undo, .. } = self.edit(ops)?;
+                Ok(Done {
+                    undo,
+                    ..done(changed)?
+                })
+            }
                 self.make_plan(ops)
             }
             other => {

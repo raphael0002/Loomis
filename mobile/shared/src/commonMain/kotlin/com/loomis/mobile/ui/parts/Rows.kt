@@ -160,14 +160,14 @@ fun TaskRow(
     val (due, tint) = task.dueWord(today, done)
     Swiped(
         right = if (task.canEdit && chosen == null) Swipe(if (done) "Reopen" else "Done", SwipeGreen, leaves = true, toggle) else null,
-        left = if (task.canEdit && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, act = tomorrow) else null,
+        left = if (task.canPlan && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, act = tomorrow) else null,
         modifier.shakes(actions.refused[task.id]),
     ) {
         Row(
             Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).height(IntrinsicSize.Min).semantics {
-                customActions = if (!task.canEdit || chosen != null) emptyList() else listOf(
+                customActions = if (!task.canEdit || chosen != null) emptyList() else listOfNotNull(
                     CustomAccessibilityAction(if (done) "Reopen" else "Finish") { toggle(); true },
-                    CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true },
+                    if (task.canPlan) CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true } else null,
                 )
             },
         ) {

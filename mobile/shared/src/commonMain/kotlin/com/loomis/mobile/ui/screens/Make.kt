@@ -130,8 +130,8 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             priority = fields.priority.takeIf { it != Priority.None },
             assignee = who,
             labels = fields.labels.toList(),
-            due = fields.due,
-            dueMinute = fields.dueMinute,
+            due = fields.due.takeIf { options.canPlan },
+            dueMinute = fields.dueMinute.takeIf { options.canPlan },
         )
         sending.send(call, "Task added") {
             haptics.confirm()
@@ -149,7 +149,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
                 ChipButton(project.name, project.id == chosen.project.id, { draft = draft.copy(project = chosen.project.id).into(project.id) }, color = LoomisTheme.colors.chosen(project.color))
             }
         }
-        Group("Due") {
+        if (options.canPlan) Group("Due") {
             val days = likelyDays(today).filter { it.second != today + 14 }
             days.forEach { (name, day) -> ChipButton(name, fields.due == day, { set(fields.copy(due = day)) }) }
             val other = fields.due?.takeIf { day -> days.none { it.second == day } }

@@ -127,6 +127,8 @@ data class Task(
     val estimate: Int? = null,
     val subtasks: Progress,
     val canEdit: Boolean,
+    /** Whether this person may also change its dates. */
+    val canPlan: Boolean = false,
     val canTrack: Boolean,
     val timing: Boolean,
 )
@@ -311,7 +313,10 @@ data class ListData(
 
 /** Has at most one of the marks. */
 @Serializable
-data class ListGroup(val name: String, val state: State? = null, val person: Person? = null, val priority: Priority? = null, val tasks: List<Task>)
+data class ListGroup(val name: String, val state: State? = null, val person: Person? = null, val priority: Priority? = null, val plan: String? = null, val tasks: List<Task>) {
+    /** Names are no use: two milestones can have the same one. */
+    val key: String get() = state?.id ?: person?.id ?: priority?.name ?: plan ?: name
+}
 
 @Serializable
 data class SavedView(val id: String, val name: String, val showing: Showing, val layout: Layout)
@@ -427,6 +432,8 @@ data class Options(
     val releases: List<PlanRef> = emptyList(),
     val sprints: List<SprintRef> = emptyList(),
     val canLabel: Boolean = false,
+    /** Whether this person may give tasks dates. */
+    val canPlan: Boolean = false,
 )
 
 @Serializable

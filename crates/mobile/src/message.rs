@@ -631,7 +631,8 @@ pub enum Call {
         project: ProjectId,
         showing: Showing,
     },
-    /// The same change to each, taken back as one; those this person may not change stay as they are.
+    /// The same change to each, taken back as one; those this person may not change stay as they
+    /// are. Both reply with how many tasks changed.
     EditTasks {
         ids: Vec<IssueId>,
         change: TaskChange,
@@ -1341,6 +1342,10 @@ pub enum DueGroup {
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: IssueId,
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
     /// "WEB-12", or the project's key alone until the server numbers it.
     pub key: String,
     pub title: String,
@@ -1359,6 +1364,8 @@ pub struct Task {
     pub can_edit: bool,
     /// Whether this person may start a timer on it.
     pub can_track: bool,
+    /// Whether this person may also change its dates.
+    pub can_plan: bool,
     /// Their timer runs on it now.
     pub timing: bool,
 }
@@ -1624,6 +1631,8 @@ pub struct Options {
     pub can_label: bool,
 }
 
+    /// Whether this person may give tasks dates.
+    pub can_plan: bool,
 /// A milestone or release that a task can name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRef {
