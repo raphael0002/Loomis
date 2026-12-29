@@ -154,7 +154,7 @@ internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, pl
     if (project != null) ListSheets(project.id, sheets, place)
     TabPage("Tasks", LocalSession.current.loaded, list, fresh, scrolls = !dragging, bottom = 0.dp) {
         head()
-        if (data != null) item("show") { ShowBar(data.showing, sheets) }
+        if (project != null) item("show") { ShowBar(data?.showing, sheets, place) }
         item("board") { if (data == null) Skeleton() else key(data.card.project.id) { Board(data, list) { dragging = it } } }
     }
 }

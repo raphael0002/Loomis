@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -75,6 +77,7 @@ import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
@@ -161,8 +164,8 @@ internal fun ListingView(project: ProjectRef?, list: LazyListState, fresh: Any, 
     }
     TabPage("Tasks", LocalSession.current.loaded, list, fresh) {
         head()
+        if (project != null) item("show") { ShowBar(data?.showing, sheets, place) }
         if (data == null) return@TabPage item("wait list") { Skeleton() }
-        item("show") { ShowBar(data.showing, sheets, list = true) }
         if (data.groups.isEmpty()) item("nothing") { Nothing(data) }
         data.groups.forEach { group ->
             item("group ${group.key}") { GroupHead(group, data.showing.group, moves()) }
@@ -240,12 +243,14 @@ private fun Showing.cleared() = Showing(group = group, order = order)
 
 private fun Actions.show(project: String, showing: Showing) = send(Call.ShowAs(project, showing))
 
-/** What the tasks are narrowed to, and on a [list] how they are grouped and sorted. */
+/** Board or list, what the tasks are narrowed to, and on a list how they are grouped and sorted. */
 @Composable
-internal fun ShowBar(showing: Showing, sheets: Sheets<ListOver>, list: Boolean = false) {
-    LazyRow(Modifier.fillMaxWidth().padding(bottom = 18.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun ShowBar(showing: Showing?, sheets: Sheets<ListOver>, place: Place) = Row(Modifier.fillMaxWidth().padding(start = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+    val wide = 132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
+    Segments(TaskView.entries.map { it to it.title }, place.view, { place.view = it }, Modifier.width(wide))
+    if (showing != null) LazyRow(contentPadding = PaddingValues(start = 10.dp, end = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item { ChipButton(if (showing.on == 0) "Filter" else "Filter, ${showing.on}", showing.on > 0, { sheets.show(ListOver.Filter) }) }
-        if (list) {
+        if (place.view == TaskView.List) {
             item { ChipButton(if (showing.group == GroupBy.None) "No groups" else "By ${showing.group.title.lowercase()}", showing.group != GroupBy.Status, { sheets.show(ListOver.Group) }) }
             item { ChipButton(if (showing.order == Order.Manual) "Sort" else showing.order.title, showing.order != Order.Manual, { sheets.show(ListOver.Sort) }) }
         }

@@ -41,7 +41,6 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.OneLine
-import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
@@ -87,12 +86,7 @@ internal fun TasksScreen(place: Place) {
     }
     val head: LazyListScope.() -> Unit = {
         chips()
-        if (chosen != null) {
-            item("views") {
-                Segments(TaskView.entries.map { it to it.title }, place.view, { place.view = it }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp))
-            }
-            item("pages") { ProjectPages(chosen.id) }
-        }
+        if (chosen != null) item("pages") { ProjectPages(chosen.id) }
     }
     val fresh = place.view to chosen?.id
     when (place.view) {
@@ -125,7 +119,9 @@ private fun LazyListScope.mine(tasks: TasksData, go: Go) {
 @Composable
 private fun ProjectChips(data: ProjectsData, chosen: String?, onChoose: (String?) -> Unit) {
     val go = LocalGo.current
-    val row = rememberLazyListState(data.projects.indexOfFirst { it.project.id == chosen } + 1)
+    val at = data.projects.indexOfFirst { it.project.id == chosen }
+    // The first one leaves your own tasks in view beside it.
+    val row = rememberLazyListState(if (at > 0) at + 1 else 0)
     LazyRow(
         Modifier.fillMaxWidth().padding(bottom = 14.dp),
         row,
