@@ -10,7 +10,7 @@ sealed interface ScheduleCall : Call {
     /** Has [after] wait for [before], or changes how it does. Replies with how many others that moved. */
     @Serializable
     @SerialName("LinkPlan")
-    data class LinkPlan(val before: String, val after: String, val rule: LinkRule = LinkRule.FinishStart, val gap: Int = 0) : ScheduleCall
+    data class LinkPlan(val before: String, val after: String, val rule: LinkRule, val gap: Int) : ScheduleCall
 
     @Serializable
     @SerialName("UnlinkPlan")

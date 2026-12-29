@@ -238,6 +238,6 @@ private fun OtherPlan(data: ScheduleData, id: String, waits: Boolean, onClosed: 
     val goals = if (milestones.any { it.id == id }) emptyList() else milestones.filter { it.id !in had }.map { Option(it.id, it.name, "Milestone") { PlanMark(Icons.Milestone) } }
     Picker(if (waits) "Waits for…" else "Holds up…", tasks + goals, emptySet(), { other ->
         val (before, after) = if (waits) other to id else id to other
-        actions.plan(ScheduleCall.LinkPlan(before, after), "Linked")
+        actions.plan(ScheduleCall.LinkPlan(before, after, LinkRule.FinishStart, 0), "Linked")
     }, onClosed)
 }
