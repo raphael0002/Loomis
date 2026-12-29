@@ -344,6 +344,11 @@ pub enum Call {
         /// It is there to talk in: it has a call.
         #[serde(default)]
         voice: bool,
+        /// Guests can be in it, and `private` says nothing.
+        #[serde(default)]
+        client: bool,
+        #[serde(default)]
+        topic: String,
     },
     /// Joins, adds, leaves or takes out: `user` may be this person.
     SetChannelMember {
@@ -1705,6 +1710,8 @@ pub struct Colleague {
     /// Their title, or the name of their role.
     pub role: String,
     pub status: Status,
+    /// Of the channels, they can only be in those for clients.
+    pub guest: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

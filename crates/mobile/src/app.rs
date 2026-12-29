@@ -15,9 +15,9 @@ use client::{
     cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
-    AttachmentId, ChannelId, ChosenStatus, MessageId, PictureId, ProjectId, QUICK_STATUS,
-    STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS, WorkspaceId,
-    can_run_workspace, workspace_look,
+    AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
+    QUICK_STATUS, STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS,
+    WorkspaceId, can_run_workspace, workspace_look,
 };
 use protocol::{
     CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
@@ -1513,8 +1513,16 @@ impl Desk {
                 private,
                 members,
                 voice,
+                client,
+                topic,
             } => {
-                let (id, op) = create_channel(&live.engine, &name, private, members, voice)?;
+                let kind = match (client, private) {
+                    (true, _) => ChannelKind::Client,
+                    (false, true) => ChannelKind::Private,
+                    (false, false) => ChannelKind::Public,
+                };
+                let words = (&*name, &*topic);
+                let (id, op) = create_channel(&live.engine, words, kind, members, voice)?;
                 let Done { undo, .. } = self.edit(vec![op])?;
                 Ok(Done { undo, ..done(id)? })
             }
