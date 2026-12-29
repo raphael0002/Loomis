@@ -177,12 +177,6 @@ pub enum Call {
         task: IssueId,
     },
     StopTimer,
-    /// `text` as people write it: "1h 30m yesterday fixing the login".
-    LogTime {
-        task: IssueId,
-        text: String,
-    },
-    /// As the stepper on the sheet gives it, without anything to read.
     LogMinutes {
         task: IssueId,
         minutes: u32,
