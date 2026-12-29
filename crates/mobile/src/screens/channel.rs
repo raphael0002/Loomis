@@ -101,7 +101,9 @@ impl View<'_> {
         let mut people: Vec<_> = members
             .filter(|member| {
                 let kind = self.model.held(member).kind;
-                !inside.contains(&member.user) && can_add_to_channel(me, room, kind, member.status)
+                !inside.contains(&member.user)
+                    && !self.model.is_banned(channel, member.user)
+                    && can_add_to_channel(me, room, kind, member.status)
             })
             .filter_map(|member| self.person(member.user))
             .collect();

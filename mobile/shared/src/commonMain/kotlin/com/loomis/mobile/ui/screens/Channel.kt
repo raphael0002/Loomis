@@ -283,8 +283,9 @@ private fun ChannelSheets(data: ChannelData, sheets: Sheets<ChannelOver>) {
         ChannelOver.Writers -> data.writers?.let { WritersSheet(chat.id, it, sheets::closed) }
         ChannelOver.Pins -> KeptSheet(chat.id, null, sheets::closed)
         ChannelOver.Add -> ChoosePeople("Add people", data.others, "Add", sheets::closed) { ids, close ->
+            // Not that they are in: the server has the last word, and a refusal is told after this.
+            actions.say(if (ids.size == 1) "Adding ${data.others.find { it.id == ids.single() }?.first} to ${chat.name}" else "Adding ${ids.size} people to ${chat.name}")
             ids.forEach { actions.send(Call.SetChannelMember(chat.id, it, true)) }
-            actions.say(if (ids.size == 1) "${data.others.find { it.id == ids.single() }?.first} is in ${chat.name}" else "${ids.size} people are in ${chat.name}")
             close()
         }
         is ChannelOver.LetIn -> {

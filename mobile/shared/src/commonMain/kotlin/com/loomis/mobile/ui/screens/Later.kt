@@ -27,6 +27,7 @@ import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Message
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.Waiting
+import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.DayTile
@@ -150,9 +151,13 @@ internal fun WaitingLine(waiting: Int, onShow: () -> Unit) = Row(
     TextAction("Show", onShow)
 }
 
-/** The messages of one chat that wait. [onRewrite] gets the words of one that is not sent after all. */
+/** Takes a waiting message off the list; [then] gets its words, which are nowhere else from now on. */
+internal fun Actions.takeBack(one: Waiting, then: (Unsent) -> Unit) =
+    send(Extra.DropLater(one.id), "It is not sent by itself any more.") { reply -> reply.read(Unsent.serializer())?.let(then) }
+
+/** The messages of one chat that wait. [onRewrite] is told of the one whose words are to be changed, once this is closed. */
 @Composable
-internal fun WaitingSheet(channel: String, thread: String?, onRewrite: (Unsent) -> Unit, onClosed: () -> Unit) {
+internal fun WaitingSheet(channel: String, thread: String?, onRewrite: (Waiting) -> Unit, onClosed: () -> Unit) {
     Watch(Screen.Saved)
     val all by LocalActions.current.loomis.kept.collectAsStateWithLifecycle()
     val waiting = all[null]?.waiting?.filter { it.place.channel == channel && it.place.thread == thread }
@@ -163,7 +168,7 @@ internal fun WaitingSheet(channel: String, thread: String?, onRewrite: (Unsent) 
             items(waiting.orEmpty(), key = { it.id }) { one ->
                 WaitingRow(one, where = false) {
                     close()
-                    onRewrite(it)
+                    onRewrite(one)
                 }
             }
         }
@@ -172,7 +177,7 @@ internal fun WaitingSheet(channel: String, thread: String?, onRewrite: (Unsent) 
 
 /** A message that waits for its time. A press shows what can be done with it. */
 @Composable
-internal fun WaitingRow(one: Waiting, where: Boolean, onRewrite: (Unsent) -> Unit) {
+internal fun WaitingRow(one: Waiting, where: Boolean, onRewrite: () -> Unit) {
     val colors = LoomisTheme.colors
     val actions = LocalActions.current
     val here = LocalHere.current
@@ -198,7 +203,7 @@ internal fun WaitingRow(one: Waiting, where: Boolean, onRewrite: (Unsent) -> Uni
                     }
                     SheetRow("Change what it says") {
                         close()
-                        actions.send(Extra.DropLater(one.id), "It is not sent by itself any more.") { reply -> reply.read(Unsent.serializer())?.let(onRewrite) }
+                        onRewrite()
                     }
                     SheetRow("Do not send it", color = colors.bad.text) {
                         next = WaitingOver.Drop

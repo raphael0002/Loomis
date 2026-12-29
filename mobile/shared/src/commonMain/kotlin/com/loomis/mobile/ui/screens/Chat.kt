@@ -336,6 +336,11 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         opened = true
         if (firstNew != null && low && !held) loomis.call(Call.ReadChat(channel))
     }
+    // Reading a channel does not read the answers in its threads.
+    val told = if (thread != null && data?.loaded == true) data.news else 0
+    LaunchedEffect(told, low) {
+        if (told > 0 && low) loomis.call(Call.ReadChat(channel, thread))
+    }
     val newest = data?.messages?.lastOrNull()
     LaunchedEffect(newest?.id) {
         if (newest == null || newest.id == seen) return@LaunchedEffect
@@ -565,6 +570,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
 
         override fun edit(message: Message) {
             stopEdit {
+                tape.finish()
                 aside = unsent()
                 about = message.id
                 edits = true
@@ -667,7 +673,8 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             focus,
             gap = 2.dp,
             onLater = if (edits) null else ::askLater,
-            instead = if (tape.on) {
+            // Behind a message being changed a recording waits.
+            instead = if (tape.on && !edits) {
                 { TapeBar(tape, grip) }
             } else {
                 null
@@ -735,7 +742,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             ChatOver.Poll -> PollSheet(channel, thread, sheets::closed)
             is ChatOver.Remind -> RemindSheet(sheet.message, sheets::closed)
             ChatOver.Later -> WhenSheet("Send later", "Send it then", null, ::later, sheets::closed)
-            ChatOver.Waiting -> WaitingSheet(channel, thread, { old -> stopEdit { rewrite(old) } }, sheets::closed)
+            ChatOver.Waiting -> WaitingSheet(channel, thread, { one -> stopEdit { actions.takeBack(one, ::rewrite) } }, sheets::closed)
             ChatOver.Pins -> KeptSheet(channel, deeds::jump, sheets::closed)
         }
     }

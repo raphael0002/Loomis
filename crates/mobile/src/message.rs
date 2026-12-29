@@ -487,9 +487,11 @@ pub enum Call {
         id: MessageId,
         project: ProjectId,
     },
-    /// Everything in the channel is read.
+    /// Everything in the channel is read, or everything that told of the answers to `thread`.
     ReadChat {
         channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
     },
     Typing {
         channel: ChannelId,
@@ -1340,12 +1342,12 @@ pub enum DueGroup {
 /// A task as every list and card shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Task {
-    pub id: IssueId,
 #[expect(
     clippy::struct_excessive_bools,
     reason = "separate facts the app draws"
 )]
+pub struct Task {
+    pub id: IssueId,
     /// "WEB-12", or the project's key alone until the server numbers it.
     pub key: String,
     pub title: String,
@@ -1362,10 +1364,10 @@ pub struct Task {
     pub subtasks: Progress,
     /// Whether this person may change it.
     pub can_edit: bool,
-    /// Whether this person may start a timer on it.
-    pub can_track: bool,
     /// Whether this person may also change its dates.
     pub can_plan: bool,
+    /// Whether this person may start a timer on it.
+    pub can_track: bool,
     /// Their timer runs on it now.
     pub timing: bool,
 }
@@ -1629,10 +1631,10 @@ pub struct Options {
     pub sprints: Vec<SprintRef>,
     /// Whether this person can add a label.
     pub can_label: bool,
-}
-
     /// Whether this person may give tasks dates.
     pub can_plan: bool,
+}
+
 /// A milestone or release that a task can name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRef {
