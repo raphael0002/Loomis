@@ -38,7 +38,6 @@ pub(crate) use planning::moment;
 mod portraits;
 mod project_header;
 mod project_menu;
-mod project_tabs;
 mod reports;
 mod scroll;
 mod shapes;
@@ -367,8 +366,8 @@ pub(crate) struct Workspace {
     layout: Layout,
     view: view_bar::ViewState,
     bar: view_bar::Bar,
-    /// The tabs under the project's name, and More.
-    layout_tabs: [FocusHandle; project_tabs::TABS.len()],
+    /// Board and List in the toolbar.
+    layout_tabs: [FocusHandle; 2],
     /// The menus of the pages that keep none of their own: the board, the list and Documents.
     page_menu: sprints::menu::Menus,
     panel: Option<panel::Panel>,
@@ -605,7 +604,7 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [(); project_tabs::TABS.len()].map(|()| cx.focus_handle().tab_stop(true)),
+            layout_tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             page_menu: sprints::menu::Menus::default(),
             panel: None,
             comments: HashMap::new(),

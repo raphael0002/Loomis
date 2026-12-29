@@ -1,4 +1,4 @@
-//! The top of a project's pages: its name, people and tabs. Over its board and list also its
+//! The top of a project's pages: its name, the page's name and people. Over its board and list also its
 //! figures (progress, schedule, hours and, for finance members, money) and the view bar. Figures come from `domain` and the same model reads as Time & budget.
 use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use super::{
     budget::{Card, MoneyFigures},
     planning::{date_text, today},
     project_menu::project_menu,
-    project_tabs, team,
+    team,
 };
 use crate::{icons::Icon, spots, theme::Palette, ui, ui::tokens};
 
@@ -38,27 +38,18 @@ pub(super) fn render(
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
             .into_any_element()
     });
+    let layouts = [Layout::Board, Layout::List].into_iter();
+    let layouts = layouts.zip(&this.layout_tabs).map(|(layout, focus)| {
+        layout_tab(layout, this.layout == layout, focus, p)
+            .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
+    });
+    let layouts = segmented::track("layout", "Layout", Size::Large, p.mode).children(layouts);
+    let row = div().flex().items_center().gap(px(10.)).child(layouts);
+    let fit = Fit::of(this.page_width(window), 740.);
     frame()
         .child(top(this, project, ("project-people", new), p, cx))
         .child(figures(this, project, p))
-        .child(bar)
-}
-
-/// The top of every page of a project: its name with its menu and health, its people, Invite and
-/// the page's own main button, then Board and List where its tasks are.
-pub(super) fn top(
-    this: &mut Workspace,
-    project: ProjectId,
-    (people, main): (&'static str, Option<AnyElement>),
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(title(this, project, (people, main), p, cx))
-        .children(project_tabs::render(this, p, cx))
+        .child(tool_rows(row, bar, None, fit))
 }
 
 /// The top of a page of tasks: the title, the figures and the toolbar go in it.
@@ -144,8 +135,9 @@ pub(super) fn end_button(
         .gap(px(7.))
 }
 
-/// The project's name, its menu and health, then its people, Invite and `main`.
-fn title(
+/// The top of every page of a project: its name with its menu and health, its people, Invite and
+/// the page's own main button.
+pub(super) fn top(
     this: &mut Workspace,
     project: ProjectId,
     (people, main): (&'static str, Option<AnyElement>),
