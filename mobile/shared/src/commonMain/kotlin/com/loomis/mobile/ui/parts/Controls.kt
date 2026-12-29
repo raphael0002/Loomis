@@ -289,6 +289,7 @@ internal fun Plain(
     modifier: Modifier = Modifier,
     keyboard: KeyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
     onDone: (() -> Unit)? = null,
+    name: String = hint,
 ) {
     val colors = LoomisTheme.colors
     val state = remember { TextFieldState(value) }
@@ -312,7 +313,7 @@ internal fun Plain(
     }
     BasicTextField(
         state,
-        modifier.fillMaxWidth().semantics { contentDescription = hint },
+        modifier.fillMaxWidth().semantics { contentDescription = name },
         textStyle = style.copy(color = colors.text),
         keyboardOptions = keyboard.copy(imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default),
         inputTransformation = if (onDone == null) null else InputTransformation {

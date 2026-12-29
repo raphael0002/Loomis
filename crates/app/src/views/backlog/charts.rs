@@ -1,11 +1,12 @@
 //! How many tasks the project had open week by week, and what the backlog holds by type
 //! (`Backlog.dc.html:126-160`).
+use client::insights::week_starts;
 use client::{Insights, InsightsOf};
 use domain::{ProjectId, axis_top, sprints_left, weekly_open};
 use gpui_kit::{App, Div, Stateful, Window, div, prelude::*};
 
 use super::{
-    super::{Workspace, insights::week_starts, planning::date_text},
+    super::{Workspace, planning::date_text},
     Item, KINDS, Kind, Plan, count,
 };
 use crate::{

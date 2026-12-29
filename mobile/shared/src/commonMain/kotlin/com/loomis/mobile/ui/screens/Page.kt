@@ -163,6 +163,15 @@ interface Go {
     /** The sprints of a project, and what waits for one. */
     fun sprints(project: String)
 
+    /** What a project may cost and costs, for people who may see money. */
+    fun budget(project: String)
+
+    /** What an hour of everyone costs, for those who set it. */
+    fun rates()
+
+    /** How work moves through a project, or through all of them. */
+    fun insights(project: String? = null)
+
     /** Every project, archived ones too, to look after them. */
     fun projects()
 

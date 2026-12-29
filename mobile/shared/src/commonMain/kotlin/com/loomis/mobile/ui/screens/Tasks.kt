@@ -143,17 +143,19 @@ private fun ProjectPages(project: String) {
     Watch(Screen.Plans(project))
     val go = LocalGo.current
     val open by LocalActions.current.loomis.openPlans.collectAsStateWithLifecycle()
+    val money = LocalSession.current.seesMoney
     val late = open[project]?.run { milestones + releases }?.any { it.reach == Reach.Late } == true
     FlowRow(
         Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         Arrangement.spacedBy(8.dp),
         Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 3 else 5,
+        maxItemsInEachRow = if (money || LocalDensity.current.fontScale > 1.15f) 3 else 5,
     ) {
         PageTile(Icons.Sprint, "Sprints") { go.sprints(project) }
         PageTile(Icons.Timeline, "Timeline") { go.timeline(project) }
         PageTile(Icons.Milestone, "Milestones", late) { go.plans(project) }
         PageTile(Icons.Folder, "Documents") { go.documents(project) }
+        if (money) PageTile(Icons.Coins, "Budget") { go.budget(project) }
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
     }
 }

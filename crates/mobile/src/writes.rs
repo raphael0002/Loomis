@@ -21,6 +21,7 @@ mod documents;
 mod extras;
 mod files;
 mod listing;
+mod money;
 mod people;
 mod plans;
 mod project;
@@ -41,7 +42,7 @@ pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};
 pub(crate) use team::save_role;
 
-const NOT_ALLOWED: &str = "You're not allowed to do that here.";
+pub(crate) const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";
 pub(crate) const UNEXPECTED: &str = "Loomis did not expect that here.";
 
@@ -155,6 +156,11 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::EditSprint { .. }
         | Call::CompleteSprint { .. }
         | Call::RemoveSprint { .. }) => sprints::ops(&model, &view, call)?,
+        call @ (Call::SetBudget { .. }
+        | Call::SaveExpense { .. }
+        | Call::RemoveExpense { .. }
+        | Call::SaveRate { .. }
+        | Call::RemoveRate { .. }) => money::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })
 }

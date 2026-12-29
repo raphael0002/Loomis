@@ -1,5 +1,7 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.model.Billed
+import com.loomis.mobile.ui.model.BudgetData
 import com.loomis.mobile.ui.model.CallAction
 import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.ChannelData
@@ -13,6 +15,7 @@ import com.loomis.mobile.ui.model.FileKind
 import com.loomis.mobile.ui.model.Grant
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.InsightsData
 import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Layout
@@ -24,6 +27,7 @@ import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Mark
 import com.loomis.mobile.ui.model.MemberData
 import com.loomis.mobile.ui.model.Notify
+import com.loomis.mobile.ui.model.OwnEmoji
 import com.loomis.mobile.ui.model.OwnStatus
 import com.loomis.mobile.ui.model.PeopleData
 import com.loomis.mobile.ui.model.Person
@@ -34,11 +38,13 @@ import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
+import com.loomis.mobile.ui.model.RatesData
 import com.loomis.mobile.ui.model.Reaction
+import com.loomis.mobile.ui.model.ReportOf
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
-import com.loomis.mobile.ui.model.Same
 import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.Same
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
@@ -67,7 +73,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import com.loomis.mobile.ui.model.OwnEmoji
 
 val LoomisJson = Json {
     classDiscriminator = "t"
@@ -351,6 +356,34 @@ sealed interface Call {
     @Serializable
     @SerialName("RemoveSprint")
     data class RemoveSprint(val id: String) : Call
+
+    /** Budgets as they were typed: an empty one is taken away, null stays as it is. */
+    @Serializable
+    @SerialName("SetBudget")
+    data class SetBudget(val project: String, val hours: String? = null, val money: String? = null, val billed: Billed? = null) : Call
+
+    /** A new expense, or a change to the one with this [id]. */
+    @Serializable
+    @SerialName("SaveExpense")
+    data class SaveExpense(val project: String, val id: String? = null, val day: Int, val amount: String, val category: String, val note: String, val billable: Boolean) : Call
+
+    @Serializable
+    @SerialName("RemoveExpense")
+    data class RemoveExpense(val id: String) : Call
+
+    /** What an hour of someone costs and is billed at [from] a day on, in one project or in every one without its own. */
+    @Serializable
+    @SerialName("SaveRate")
+    data class SaveRate(val user: String, val project: String? = null, val cost: String, val bill: String, val from: Int) : Call
+
+    @Serializable
+    @SerialName("RemoveRate")
+    data class RemoveRate(val id: String) : Call
+
+    /** Replies with a [com.loomis.mobile.ui.model.SharedReport]. */
+    @Serializable
+    @SerialName("ShareReport")
+    data class ShareReport(val of: ReportOf) : Call
 
     /** Marks a release as out today. Its unfinished tasks go to the release [rest]: itself keeps them, null takes them out. */
     @Serializable
@@ -914,6 +947,21 @@ sealed interface Screen {
     @SerialName("Sprints")
     data class Sprints(val id: String, val order: WaitingOrder = WaitingOrder.Yours) : Screen
 
+    /** What the project [id] may cost and costs, for people who may see money. */
+    @Serializable
+    @SerialName("Budget")
+    data class Budget(val id: String) : Screen
+
+    /** What an hour of everyone costs, for those who set it. */
+    @Serializable
+    @SerialName("Rates")
+    data object Rates : Screen
+
+    /** How work moves through a [project], or through all of them, over four [weeks] or eight. */
+    @Serializable
+    @SerialName("Insights")
+    data class Insights(val project: String? = null, val weeks: Int) : Screen
+
     /** What a project is and who is in it. */
     @Serializable
     @SerialName("Settings")
@@ -1002,6 +1050,9 @@ sealed interface Session {
         val emoji: List<OwnEmoji> = emptyList(),
         /** Whether this person may add and remove them. */
         val addsEmoji: Boolean = false,
+        /** Whether this person may see money, and whether they set what an hour of everyone costs. */
+        val seesMoney: Boolean = false,
+        val setsRates: Boolean = false,
         val me: Person,
         val status: OwnStatus = OwnStatus(),
         val statusTexts: StatusTexts,
@@ -1029,6 +1080,9 @@ sealed interface Event {
     data class Plans(val data: PlansData) : Event
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
+    data class Budget(val data: BudgetData) : Event
+    data class Rates(val data: RatesData) : Event
+    data class Insights(val data: InsightsData) : Event
     data class Settings(val data: SettingsData) : Event
     data class People(val data: PeopleData) : Event
     data class Member(val data: MemberData) : Event
@@ -1069,6 +1123,9 @@ sealed interface Event {
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
+                "Budget" -> Budget(read(BudgetData.serializer()))
+                "Rates" -> Rates(read(RatesData.serializer()))
+                "Insights" -> Insights(read(InsightsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))
                 "People" -> People(read(PeopleData.serializer()))
                 "Member" -> Member(read(MemberData.serializer()))

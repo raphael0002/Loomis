@@ -42,6 +42,8 @@ object Icons {
     val Next = stroke("M9 6l6 6l-6 6", 2.2f)
     val Down = stroke("M6 9l6 6l6-6", 2.2f)
     val Reports = stroke("M5 20v-6M12 20V5M19 20v-9")
+    val Coins = stroke("M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM15 9.2A3 2.2 0 0 0 12 7.5c-1.7 0-3 .9-3 2.2c0 3 6 1.6 6 4.6c0 1.3-1.3 2.2-3 2.2a3 2.2 0 0 1-3-1.7M12 6v1.5M12 16.5V18")
+    val Share = stroke("M12 15V4M8 7.5L12 3.5L16 7.5M6 11H5v9h14v-9h-1")
     val Bell = stroke("M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4")
     val Warning = stroke("M12 8v5M12 17h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z")
     val Offline = stroke("M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9zM4 4l16 16")

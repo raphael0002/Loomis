@@ -1434,6 +1434,10 @@ impl Desk {
                 let model = live.engine.model();
                 done(View::new(&model).addressed(&text))
             }
+            Call::ShareReport { of } => {
+                let model = live.engine.model();
+                done(View::new(&model).shared(of)?)
+            }
             Call::FindTask { key } => match live.engine.model().issue_by_key(&key) {
                 None if live.settled() => Err("That task is no longer here.".into()),
                 found => done(found),
@@ -1725,6 +1729,8 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         unread: inbox.unread,
         chats: view.unread_chats().len() + elsewhere,
         approvals: view.sent_weeks().len(),
+        sees_money: view.currency().is_some(),
+        sets_rates: view.sets_rates(),
     }
 }
 
@@ -1764,13 +1770,23 @@ fn insights(screens: &[Screen], live: &Live) -> Vec<InsightsOf> {
             .chain(projects)
             .collect();
     }
-    let projects = screens.iter().filter_map(|screen| match screen {
-        Screen::Project { id, facts: true } | Screen::Sprints { id, .. } => {
-            Some(InsightsOf::Project(*id))
+    let mut wanted = Vec::new();
+    for screen in screens {
+        let of = match screen {
+            Screen::Project { id, facts: true }
+            | Screen::Sprints { id, .. }
+            | Screen::Budget { id }
+            | Screen::Insights {
+                project: Some(id), ..
+            } => InsightsOf::Project(*id),
+            Screen::Insights { project: None, .. } => InsightsOf::Workspace,
+            _ => continue,
+        };
+        if !wanted.contains(&of) {
+            wanted.push(of);
         }
-        _ => None,
-    });
-    projects.collect()
+    }
+    wanted
 }
 
 /// How long the parts of a catch-up may be apart.

@@ -158,6 +158,23 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
         }
     }
 
+    override fun share(name: String, text: String): Boolean {
+        val file = File(outbox("reports"), name)
+        try {
+            file.parentFile?.mkdirs()
+            file.writeText(text)
+        } catch (_: IOException) {
+            return false
+        }
+        val uri = shared(file)
+        val send = Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_SUBJECT, name)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // The phone's own sheet shows the file's name from here.
+        send.clipData = ClipData.newRawUri(name, uri)
+        activity.startActivity(Intent.createChooser(send, null))
+        return true
+    }
+
     override fun keep(path: String, then: (Boolean) -> Unit) {
         val file = File(path)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

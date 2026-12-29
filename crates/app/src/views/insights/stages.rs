@@ -1,15 +1,14 @@
 //! Where a project's tasks spend their time, which are longest at each stage, and who has how much in progress
 //! (`Insights.dc.html:138-143`).
 use crate::ui::Clickable as _;
-use std::collections::{BTreeMap, HashSet};
 
 use crate::scale::px;
-use domain::{IssueId, ProjectId, StageTime, StatusCategory, UserId, WIP_LIMIT, stage_shares};
+use client::insights::{Stage, Stages, Stay};
+use domain::{ProjectId, WIP_LIMIT};
 use gpui_kit::{
     BoxShadow, Context, Div, FontWeight, Rgba, Role, SharedString, Stateful, Toggled, div,
     prelude::*, relative, transparent_black,
 };
-use protocol::Report;
 
 use super::{
     super::{Workspace, project_header::avatar_slots},
@@ -33,118 +32,32 @@ pub(super) struct Person {
     total: usize,
 }
 
-/// The stages a task goes through before it is done.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Stage {
-    Doing,
-    Review,
-    Waiting,
-}
-
-impl Stage {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Doing => "In progress",
-            Self::Review => "In review",
-            Self::Waiting => "Waiting before work starts",
-        }
-    }
-
-    const fn list(self) -> &'static str {
-        match self {
-            Self::Doing => "Longest in progress",
-            Self::Review => "Longest in review",
-            Self::Waiting => "Longest waiting to start",
-        }
-    }
-
-    fn ink(self, page: &PageColors) -> Rgba {
-        match self {
-            Self::Doing => tokens::MARK_DOING,
-            Self::Review => page.acc_fill,
-            Self::Waiting => page.b4,
-        }
+const fn name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Doing => "In progress",
+        Stage::Review => "In review",
+        Stage::Waiting => "Waiting before work starts",
     }
 }
 
-/// An open task and how long it has been at its stage.
-struct Stay {
-    issue: IssueId,
-    key: String,
-    title: String,
-    minutes: u64,
+const fn list(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Doing => "Longest in progress",
+        Stage::Review => "Longest in review",
+        Stage::Waiting => "Longest waiting to start",
+    }
+}
+
+fn mark(stage: Stage, page: &PageColors) -> Rgba {
+    match stage {
+        Stage::Doing => tokens::MARK_DOING,
+        Stage::Review => page.acc_fill,
+        Stage::Waiting => page.b4,
+    }
 }
 
 /// How many of a stage's longest tasks are listed.
 const LISTED: usize = 3;
-
-/// Where the project's tasks spent their time.
-pub(super) struct Stages {
-    /// Percent of the time from start to done spent in progress; the rest was in review.
-    pub(super) working: Option<u32>,
-    /// Hours a task waits before work starts.
-    waiting: Option<u32>,
-    /// The open tasks longest at their stage, the longest first.
-    stays: Vec<(Stage, Stay)>,
-    /// The server names such tasks: one of an older version does not.
-    named: bool,
-}
-
-pub(super) fn stages(report: &Report, model: &client::Model) -> Stages {
-    let spent: Vec<_> = report
-        .status_time
-        .iter()
-        .filter_map(|spent| {
-            let state = model.states().find(|state| state.id == spent.state)?;
-            Some(StageTime {
-                project: state.project,
-                category: state.category,
-                review: state.name == domain::REVIEW_STATE,
-                minutes: spent.minutes,
-                issues: spent.issues,
-            })
-        })
-        .collect();
-    let (working, waiting) = stage_shares(&spent);
-    let mut stays: Vec<_> = report
-        .status_time
-        .iter()
-        .filter_map(|spent| {
-            let status = model.states().find(|row| row.id == spent.state)?;
-            let stage = if status.category != StatusCategory::InProgress {
-                Stage::Waiting
-            } else if status.name == domain::REVIEW_STATE {
-                Stage::Review
-            } else {
-                Stage::Doing
-            };
-            Some((stage, status.id, &spent.longest))
-        })
-        .flat_map(|(stage, state, longest)| {
-            longest.iter().filter_map(move |(issue, minutes)| {
-                // The task may have moved on since the report.
-                let row = model
-                    .issue(*issue)
-                    .filter(|row| row.state == state && !row.archived)?;
-                let project = model.project(row.project)?;
-                let stay = Stay {
-                    issue: *issue,
-                    key: format!("{}-{}", project.key, row.number),
-                    title: row.title.clone(),
-                    minutes: *minutes,
-                };
-                Some((stage, stay))
-            })
-        })
-        .collect();
-    stays.sort_by(|(_, a), (_, b)| b.minutes.cmp(&a.minutes).then_with(|| a.key.cmp(&b.key)));
-    Stages {
-        working,
-        waiting,
-        stays,
-        named: report.status_time.iter().any(|s| !s.longest.is_empty()),
-    }
-}
 
 impl Workspace {
     fn pick_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
@@ -157,38 +70,16 @@ impl Workspace {
 
 /// Everyone with work in progress in `project`, or in any, the busiest first.
 pub(super) fn people(project: Option<ProjectId>, model: &client::Model) -> Vec<Person> {
-    let doing: HashSet<_> = model
-        .states()
-        .filter(|state| state.category == StatusCategory::InProgress)
-        .map(|state| state.id)
-        .collect();
-    let mut counts: BTreeMap<UserId, (usize, usize)> = BTreeMap::new();
-    for issue in model.issues() {
-        if let Some(user) = issue.assignee
-            && !issue.archived
-            && doing.contains(&issue.state)
-            && model.project(issue.project).is_some_and(|p| !p.archived)
-        {
-            let (here, total) = counts.entry(user).or_default();
-            *here += usize::from(project.is_none_or(|only| only == issue.project));
-            *total += 1;
-        }
-    }
     let slots = avatar_slots(model);
-    let mut people: Vec<_> = counts
+    client::insights::people(project, model)
         .into_iter()
-        .filter(|(_, (here, _))| *here > 0)
-        .map(|(user, (here, total))| Person {
-            name: model
-                .member(user)
-                .map_or_else(|| "Former member".to_owned(), |m| m.name.clone()),
-            slot: slots.get(&user).copied().unwrap_or_default(),
-            here,
-            total,
+        .map(|person| Person {
+            slot: slots.get(&person.user).copied().unwrap_or_default(),
+            name: person.name,
+            here: person.here,
+            total: person.total,
         })
-        .collect();
-    people.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.name.cmp(&b.name)));
-    people
+        .collect()
 }
 
 /// The share of the time in progress beside the share in review, the wait before them, which the
@@ -259,7 +150,7 @@ fn longest_list(
     div()
         .id("insights-longest")
         .role(Role::List)
-        .aria_label(stage.list())
+        .aria_label(list(stage))
         .flex()
         .flex_col()
         .gap(px(2.))
@@ -276,9 +167,9 @@ fn longest_list(
                         .flex_none()
                         .size(px(8.))
                         .rounded(px(3.))
-                        .bg(stage.ink(page)),
+                        .bg(mark(stage, page)),
                 )
-                .child(stage.list()),
+                .child(list(stage)),
         )
         .children(rows)
 }
@@ -344,7 +235,7 @@ fn stage_chip(
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let (name, fill, on) = (stage.name(), stage.ink(page), stage == picked);
+    let (name, fill, on) = (name(stage), mark(stage, page), stage == picked);
     let ring = |spread: f32, ink: Rgba| {
         BoxShadow::new(px(0.), px(0.), ink.into()).spread_radius(px(spread))
     };

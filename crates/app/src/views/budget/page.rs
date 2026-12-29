@@ -191,7 +191,7 @@ impl Workspace {
             .as_ref()
             .map(|report| split::split(Some(project), manages, report, &model));
         let currency = model.currency().filter(|_| model.finance());
-        let finance = currency.map(|currency| self.finance_shown(&model, project, currency));
+        let finance = currency.map(|currency| finance_shown(&model, project, currency));
         Some(Shown {
             project,
             name: row.name.clone(),
@@ -209,35 +209,31 @@ impl Workspace {
             },
         })
     }
+}
 
-    fn finance_shown(
-        &self,
-        model: &client::Model,
-        project: ProjectId,
-        currency: Currency,
-    ) -> Finance {
-        let cost = model.project_cost(project);
-        let billing = model.billing(project);
-        let profit = model.project_profit(project);
-        Finance {
-            currency,
-            spent: Gauge::new(
-                cost.map_or(0, |cost| cost.cost_minor),
-                model.budget(project, BudgetKind::Money),
-            ),
-            unrated: cost.map_or(0, |cost| cost.unrated_minutes),
-            unbilled: profit.map_or(0, |row| row.unrated_minutes),
-            earned: self.project_profit(project, currency),
-            billing: billing.map_or(Some(DomainBilling::NonBillable), |row| match row.billing {
-                protocol::Billing::NonBillable => Some(DomainBilling::NonBillable),
-                protocol::Billing::TimeMaterials => Some(DomainBilling::TimeMaterials),
-                protocol::Billing::FixedFee => Some(DomainBilling::FixedFee),
-                protocol::Billing::Unknown => None,
-            }),
-            fee: billing.and_then(|row| row.fee_minor),
-            expenses: model.expenses(project).into_iter().cloned().collect(),
-            rates: rated(model, project),
-        }
+/// What the page shows of the money, for those who may see it.
+fn finance_shown(model: &client::Model, project: ProjectId, currency: Currency) -> Finance {
+    let cost = model.project_cost(project);
+    let billing = model.billing(project);
+    let profit = model.project_profit(project);
+    Finance {
+        currency,
+        spent: Gauge::new(
+            cost.map_or(0, |cost| cost.cost_minor),
+            model.budget(project, BudgetKind::Money),
+        ),
+        unrated: cost.map_or(0, |cost| cost.unrated_minutes),
+        unbilled: profit.map_or(0, |row| row.unrated_minutes),
+        earned: client::report::project_profit(model, project, currency),
+        billing: billing.map_or(Some(DomainBilling::NonBillable), |row| match row.billing {
+            protocol::Billing::NonBillable => Some(DomainBilling::NonBillable),
+            protocol::Billing::TimeMaterials => Some(DomainBilling::TimeMaterials),
+            protocol::Billing::FixedFee => Some(DomainBilling::FixedFee),
+            protocol::Billing::Unknown => None,
+        }),
+        fee: billing.and_then(|row| row.fee_minor),
+        expenses: model.expenses(project).into_iter().cloned().collect(),
+        rates: rated(model, project),
     }
 }
 

@@ -2,16 +2,14 @@
 use crate::ui::Clickable as _;
 use std::collections::HashSet;
 
-use domain::{Money, ProjectId, review_is_slowest, stands_out};
+use client::insights::{Finding, Kind};
+use domain::ProjectId;
 use gpui_kit::{
     Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, relative,
     transparent_black,
 };
 
-use super::{
-    super::{Workspace, reports},
-    Measure, Metric,
-};
+use super::super::Workspace;
 use crate::{
     components::charts::card::{card, title},
     icons::Icon,
@@ -26,14 +24,6 @@ use crate::{
 /// The findings put away: the project picked then, and the title.
 pub(super) type Dismissed = HashSet<(Option<ProjectId>, String)>;
 
-/// How a finding reads: something to act on soon, now, or be glad of.
-#[derive(Clone, Copy)]
-enum Tone {
-    Warn,
-    Bad,
-    Good,
-}
-
 /// Where a finding leads.
 #[derive(Clone, Copy)]
 enum To {
@@ -43,102 +33,16 @@ enum To {
     Sprint,
 }
 
-pub(super) struct Finding {
-    title: String,
-    text: String,
-    icon: Icon,
-    tone: Tone,
-    to: To,
-}
-
-/// A project past its budget, worst first.
-fn over_budget(project: Option<ProjectId>, model: &client::Model) -> Vec<Finding> {
-    if !model.budgets() {
-        return Vec::new();
+impl To {
+    /// Where finding `kind` leads from the page of `project`, or of all of them.
+    fn of(kind: Kind, project: Option<ProjectId>) -> Self {
+        match (kind, project) {
+            (Kind::OverBudget(over), _) => Self::Report(Some(over)),
+            (_, None) => Self::Report(None),
+            (Kind::SlowReviews, Some(_)) => Self::PullRequests,
+            (Kind::MoreFinished | Kind::FewerFinished, Some(_)) => Self::Sprint,
+        }
     }
-    let currency = model.currency().filter(|_| model.finance());
-    let mut over: Vec<(u32, Finding)> = model
-        .projects()
-        .filter(|row| !row.archived && project.is_none_or(|only| only == row.id))
-        .filter_map(|row| {
-            let spend = reports::spend(model, row.id, currency);
-            let percent = spend.budget_percent().filter(|percent| *percent > 100)?;
-            let (used, of) = match (currency, spend.money_budget) {
-                (Some(currency), Some(budget)) if budget > 0 => (
-                    Money::new(spend.cost, currency).short(),
-                    Money::new(budget, currency).short(),
-                ),
-                _ => (
-                    reports::hours(spend.minutes),
-                    reports::hours(spend.hours_budget.unwrap_or(0)),
-                ),
-            };
-            let finding = Finding {
-                title: format!("{} is over budget", row.name),
-                text: format!("It has used {used} of {of}."),
-                icon: Icon::Dollar,
-                tone: Tone::Bad,
-                to: To::Report(Some(row.id)),
-            };
-            Some((percent, finding))
-        })
-        .collect();
-    over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-    over.into_iter().map(|(_, finding)| finding).collect()
-}
-
-/// Everything that stands out, the slowest step first.
-pub(super) fn findings(
-    project: Option<ProjectId>,
-    working: Option<u32>,
-    measures: &[Measure],
-    model: &client::Model,
-) -> Vec<Finding> {
-    let review = working
-        .filter(|working| review_is_slowest(*working))
-        .map(|working| Finding {
-            title: "Reviews are the slowest step".to_owned(),
-            text: format!(
-                "{}% of the time from start to done goes to waiting for a review.",
-                100 - working
-            ),
-            icon: Icon::Warning,
-            tone: Tone::Warn,
-            to: project.map_or(To::Report(None), |_| To::PullRequests),
-        });
-    let finished = measures.iter().find(|m| m.metric == Metric::Finished);
-    let pace = finished.and_then(|m| {
-        let (now, before) = m.halves?;
-        let change = domain::change(before.into(), now.into()).filter(|c| stands_out(*c))?;
-        let (title, from, icon, tone) = if change.up {
-            (
-                "The team is finishing more",
-                "up from",
-                Icon::TrendUp,
-                Tone::Good,
-            )
-        } else {
-            (
-                "The team is finishing less",
-                "down from",
-                Icon::TrendDown,
-                Tone::Warn,
-            )
-        };
-        Some(Finding {
-            title: title.to_owned(),
-            text: format!(
-                "{} tasks a week over the last month, {from} {}.",
-                super::tenths_text(now),
-                super::tenths_text(before)
-            ),
-            icon,
-            tone,
-            to: project.map_or(To::Report(None), |_| To::Sprint),
-        })
-    });
-    let over = over_budget(project, model);
-    review.into_iter().chain(over).chain(pace).collect()
 }
 
 impl To {
@@ -217,16 +121,17 @@ fn dismiss_button(
 /// One finding: what it is, what it says, the way on, and a cross that puts it away.
 fn finding_row(
     at: usize,
-    finding: Finding,
+    (finding, project): (Finding, Option<ProjectId>),
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
-    let (fill, ink) = match finding.tone {
-        Tone::Warn => (page.warn_bg, page.warn_fg),
-        Tone::Bad => (page.bad_bg, page.bad_fg),
-        Tone::Good => (page.ok_bg, page.ok_fg),
+    let (icon, fill, ink) = match finding.kind {
+        Kind::SlowReviews => (Icon::Warning, page.warn_bg, page.warn_fg),
+        Kind::OverBudget(_) => (Icon::Dollar, page.bad_bg, page.bad_fg),
+        Kind::MoreFinished => (Icon::TrendUp, page.ok_bg, page.ok_fg),
+        Kind::FewerFinished => (Icon::TrendDown, page.warn_bg, page.warn_fg),
     };
-    let to = finding.to;
+    let to = To::of(finding.kind, project);
     let group = SharedString::from(format!("insights-finding-{at}"));
     let way_on = div()
         .id(("insights-finding-open", at))
@@ -276,7 +181,7 @@ fn finding_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(ui::icon(finding.icon, 15., ink)),
+                .child(ui::icon(icon, 15., ink)),
         )
         .child(
             div()
@@ -318,7 +223,7 @@ pub(super) fn looks_card(
         .filter(|finding| !dismissed.contains(&(project, finding.title.clone())));
     let rows: Vec<_> = shown
         .enumerate()
-        .map(|(at, finding)| finding_row(at, finding, &page, cx))
+        .map(|(at, finding)| finding_row(at, (finding, project), &page, cx))
         .collect();
     let count = rows.len();
     let head = div().pt(px(13.)).px(px(16.)).pb(px(12.)).child(

@@ -4,13 +4,13 @@
 //! may do what comes from `domain`; costs are worked out by the server.
 use std::collections::HashMap;
 
+use client::report;
 use domain::{
-    Action, Billing as DomainBilling, Currency, Expense, ExpenseId, IssueWork, Money, ProfitInput,
-    ProjectId, RateId, StatusCategory, Target, Visibility, burn, can, duration_text, forecast,
-    profitability, progress_percent, progress_step,
+    Action, Currency, ExpenseId, Money, ProjectId, RateId, Target, Visibility, burn, can,
+    duration_text,
 };
 use gpui_kit::{Div, FocusHandle, ScrollHandle, Stateful, Window, prelude::*};
-use protocol::{Billing, BudgetKind, Op};
+use protocol::{BudgetKind, Op};
 
 use super::{
     AddExpense, AddRate, ChangeCurrency, ExportProfit, OpenBudget, RemoveExpense, RemoveRate,
@@ -308,112 +308,18 @@ impl Workspace {
 
     /// Writes the profitability report as CSV and PDF, or says why not.
     fn export_profit(&mut self, cx: &mut Context<Self>) {
-        let Some(lines) = self.report_lines() else {
+        let report = report::profit_lines(&self.engine.model());
+        let Some((lines, currency)) = report else {
             return self.show_toast("Nothing to export: no project is priced yet.", cx);
         };
-        let Some(currency) = self.engine.model().currency() else {
-            return;
-        };
         let day = today();
-        let csv = export::csv(&lines, currency);
+        let csv = report::csv(&lines, currency);
         let pdf = export::pdf("Loomis profitability", day, &lines, currency);
         Self::save_export(
             &format!("loomis-profitability-{day}"),
             vec![("csv", csv.into_bytes()), ("pdf", pdf)],
             cx,
         );
-    }
-
-    /// One line per project for the export, or `None` when no project has money rows.
-    fn report_lines(&self) -> Option<Vec<export::Line>> {
-        let model = self.engine.model();
-        let currency = model.currency().filter(|_| model.finance())?;
-        let mut lines = Vec::new();
-        for project in model.projects().filter(|p| !p.archived) {
-            let Some(row) = model.project_profit(project.id) else {
-                continue;
-            };
-            let (profit, done) = self.project_profit(project.id, currency)?;
-            lines.push(export::Line {
-                project: format!("{} {}", project.key, project.name),
-                minutes: row.minutes,
-                cost: row.labor_cost_minor,
-                expenses: row.expenses_minor,
-                revenue: profit.revenue.minor(),
-                profit: profit.profit().minor(),
-                margin: profit.margin_percent(),
-                forecast_cost: done.cost.minor(),
-                forecast_revenue: done.revenue.minor(),
-            });
-        }
-        Some(lines)
-    }
-
-    /// The open project's profit and forecast, from the server's row and what the app knows.
-    fn project_profit(
-        &self,
-        project: ProjectId,
-        currency: Currency,
-    ) -> Option<(domain::Profit, domain::Forecast)> {
-        let model = self.engine.model();
-        let row = model.project_profit(project)?;
-        let billing_row = model.billing(project);
-        let billing = match billing_row.map(|b| b.billing) {
-            Some(Billing::TimeMaterials) => DomainBilling::TimeMaterials,
-            Some(Billing::FixedFee) => DomainBilling::FixedFee,
-            _ => DomainBilling::NonBillable,
-        };
-        let fee = billing_row
-            .and_then(|b| b.fee_minor)
-            .map(|minor| Money::new(minor, currency));
-        let expenses: Vec<Expense> = model
-            .expenses(project)
-            .into_iter()
-            .map(|expense| Expense {
-                amount: Money::new(expense.amount_minor, currency),
-                billable: expense.billable,
-            })
-            .collect();
-        let (issues, progress) = self.issue_work(project);
-        let input = ProfitInput {
-            labor_cost: Money::new(row.labor_cost_minor, currency),
-            time_revenue: Money::new(row.time_revenue_minor, currency),
-            expenses: &expenses,
-            issues: &issues,
-            billing,
-            fee,
-        };
-        let profit = profitability(currency, &input);
-        let fixed_fee = (billing == DomainBilling::FixedFee)
-            .then_some(fee)
-            .flatten();
-        Some((profit, forecast(&profit, progress, fixed_fee)))
-    }
-
-    /// Every issue of `project` for a fee spread, and how far it is done (a percent).
-    fn issue_work(&self, project: ProjectId) -> (Vec<IssueWork>, u32) {
-        let model = self.engine.model();
-        let category: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
-        let (mut done, mut total) = (0_u32, 0_u32);
-        let mut issues = Vec::new();
-        for issue in model
-            .issues()
-            .filter(|issue| issue.project == project && !issue.archived)
-        {
-            let Some(&category) = category.get(&issue.state) else {
-                continue;
-            };
-            let (d, t) = progress_step(category);
-            done += d;
-            total += t;
-            if category != StatusCategory::Canceled {
-                issues.push(IssueWork {
-                    minutes: issue.logged_minutes,
-                    done: category == StatusCategory::Done,
-                });
-            }
-        }
-        (issues, u32::from(progress_percent(done, total)))
     }
 
     pub(super) fn open_currency(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,12 +418,8 @@ impl Workspace {
         let budget = model
             .budget(project, BudgetKind::Money)
             .map(|b| Money::new(b.amount, currency));
-        let priced = model.project_profit(project).is_some();
-        drop(model);
-        let forecast = priced
-            .then(|| self.project_profit(project, currency))
-            .flatten()
-            .map(|(_, at_end)| at_end.cost);
+        let forecast =
+            report::project_profit(&model, project, currency).map(|(_, at_end)| at_end.cost);
         Some(MoneyFigures {
             spent,
             budget,

@@ -8,7 +8,7 @@ mod rate;
 
 use std::rc::Rc;
 
-use domain::{ChannelId, Currency, Money, ProjectId, spent_on};
+use domain::{ChannelId, Currency, ProjectId, spent_on};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, MouseDownEvent, Rgba,
     Role, SharedString, Stateful, Subscription, Window,
@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 
 pub(in crate::views) use budget::Start;
+pub(in crate::views) use client::report::{rates_of, typed_amount};
 pub(in crate::views) use moderate::Step;
-pub(in crate::views) use rate::rates_of;
 
 use super::{
     super::{
@@ -308,17 +308,6 @@ impl Form {
         if let Some(field) = self.fields.iter().find(|field| field.name == name) {
             field.input.update(cx, |input, cx| input.focus(window, cx));
         }
-    }
-}
-
-/// An amount as someone would type it: `1,250` or `75.50`.
-fn typed_amount(money: Money) -> String {
-    let text = money.to_string();
-    let amount = text.split_once(' ').map_or(text.as_str(), |(at, _)| at);
-    match amount.split_once('.') {
-        // Whole units need no minor digits.
-        Some((whole, minor)) if minor.bytes().all(|digit| digit == b'0') => whole.to_owned(),
-        _ => amount.to_owned(),
     }
 }
 

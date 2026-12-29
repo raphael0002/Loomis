@@ -118,6 +118,12 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                 go.projects()
                 close()
             }
+            if (session.setsRates) {
+                SheetRow("Rates", "What an hour of everyone costs and is billed at") {
+                    go.rates()
+                    close()
+                }
+            }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace
                 SheetRow(workspace.name, chosen = here, mark = {
