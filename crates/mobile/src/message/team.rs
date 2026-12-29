@@ -92,6 +92,8 @@ pub struct InProject {
     pub project: ProjectRef,
     pub role: Option<ProjectRole>,
     pub can_change: bool,
+    /// They may be made its lead.
+    pub can_lead: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

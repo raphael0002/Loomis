@@ -100,6 +100,10 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     close()
                 }
             }
+            SheetRow("People", "Members, invitations and roles") {
+                go.people()
+                close()
+            }
             SheetRow("Projects", "Their names, leads, dates and people") {
                 go.projects()
                 close()

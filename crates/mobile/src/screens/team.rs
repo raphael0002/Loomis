@@ -144,11 +144,14 @@ impl View<'_> {
         let mut found: Vec<_> = live
             .map(|project| {
                 let me = self.model.actor(Some(project.id));
-                let gives = |me: &Actor| can_set_project_role(me, kind, Some(ProjectRole::Member));
+                let gives = |role: ProjectRole| {
+                    (me.as_ref()).is_some_and(|me| can_set_project_role(me, kind, Some(role)))
+                };
                 InProject {
                     project: project_ref(project),
                     role: self.model.project_role(project.id, user),
-                    can_change: me.as_ref().is_some_and(gives),
+                    can_change: gives(ProjectRole::Member),
+                    can_lead: gives(ProjectRole::Lead),
                 }
             })
             .filter(|one| one.role.is_some() || one.can_change)

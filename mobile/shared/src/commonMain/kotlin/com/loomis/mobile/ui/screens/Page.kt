@@ -122,6 +122,8 @@ sealed interface Over {
     /** Whom to call together. */
     data object CallPeople : Over
     data object NewProject : Over
+    data object InvitePeople : Over
+    data object InviteLink : Over
     data object Switch : Over
     data object Alerts : Over
     data class Update(val found: Event.Update) : Over
@@ -160,6 +162,14 @@ interface Go {
 
     /** The name, lead, dates and people of a project. */
     fun settings(project: String)
+
+    /** Everyone in the workspace, and who is asked to join. */
+    fun people()
+    fun member(user: String)
+    fun roles()
+
+    /** A role, or a new one that starts [from] another. */
+    fun role(id: String?, from: String? = null)
     fun spot(spot: Spot, day: Int? = null)
 
     /** What a channel is, and what is kept in it. */

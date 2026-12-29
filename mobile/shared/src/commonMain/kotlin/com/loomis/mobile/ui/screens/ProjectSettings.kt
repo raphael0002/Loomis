@@ -33,6 +33,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.ProjectChange
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Health
+import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.SettingsData
@@ -230,10 +231,8 @@ private fun SettingsSheets(data: SettingsData, sheets: Sheets<SettingsOver>) {
             actions.say(if (ids.size == 1) "${data.others.find { it.id == ids.single() }?.first} joined $name" else "${ids.size} people joined $name")
             close()
         }
-        is SettingsOver.Role -> RoleSheet(data, sheet.who, { sheets.show(SettingsOver.Out(sheet.who)) }, sheets::closed)
-        is SettingsOver.Out -> Confirm("Remove ${sheet.who.person.name} from $name?", "They can no longer open the project. Their tasks and time stay in it.", "Remove", {
-            actions.send(Call.SetProjectRole(project.id, sheet.who.person.id, null), "${sheet.who.person.first} left $name")
-        }, sheets::closed)
+        is SettingsOver.Role -> RoleSheet(project, sheet.who, { sheets.show(SettingsOver.Out(sheet.who)) }, sheets::closed)
+        is SettingsOver.Out -> LeaveSheet(project, sheet.who.person, sheets::closed)
         SettingsOver.Archive -> Confirm("Archive $name?", "Nobody sees it in their list any more. Its tasks and time are kept, and you can restore it later.", "Archive project", {
             actions.send(Call.EditProject(project.id, ProjectChange.Archived(true)), "Archived $name. Its tasks and time are kept.") { go.back() }
         }, sheets::closed)
@@ -264,16 +263,24 @@ private fun RenameSheet(project: ProjectRef, onClosed: () -> Unit) {
     }
 }
 
+@Composable
+internal fun LeaveSheet(project: ProjectRef, person: Person, onClosed: () -> Unit) {
+    val actions = LocalActions.current
+    Confirm("Remove ${person.name} from ${project.name}?", "They can no longer open the project. Their tasks and time stay in it.", "Remove", {
+        actions.send(Call.SetProjectRole(project.id, person.id, null), "${person.first} left ${project.name}")
+    }, onClosed)
+}
+
 /** Another role for someone in the project, or none. */
 @Composable
-private fun RoleSheet(data: SettingsData, who: Teammate, onOut: () -> Unit, onClosed: () -> Unit) {
+internal fun RoleSheet(project: ProjectRef, who: Teammate, onOut: () -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val roles = ProjectRole.entries.filter { it != ProjectRole.Lead || who.canLead }
     Picker(
         who.person.name,
         roles.map { Option(it, it.name, it.about) {} },
         setOf(who.role),
-        { if (it != who.role) actions.send(Call.SetProjectRole(data.project.id, who.person.id, it), "${who.person.first} is now a ${it.name.lowercase()} in ${data.project.name}") },
+        { if (it != who.role) actions.send(Call.SetProjectRole(project.id, who.person.id, it), "${who.person.first} is now a ${it.name.lowercase()} in ${project.name}") },
         onClosed,
         foot = { close ->
             SheetRow("Remove from the project", color = LoomisTheme.colors.bad.text, mark = { Icon(Icons.Close, null, Modifier.size(20.dp), tint = LoomisTheme.colors.bad.text) }) {

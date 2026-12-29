@@ -8,31 +8,36 @@ import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
 import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.EmailChoices
+import com.loomis.mobile.ui.model.Grant
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.Keep
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.LinkChange
 import com.loomis.mobile.ui.model.ListData
 import com.loomis.mobile.ui.model.Mark
+import com.loomis.mobile.ui.model.MemberData
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.OwnStatus
+import com.loomis.mobile.ui.model.PeopleData
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Priority
-import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectData
+import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
+import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.SprintTo
-import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
@@ -263,6 +268,58 @@ sealed interface Call {
     @Serializable
     @SerialName("SetProjectRole")
     data class SetProjectRole(val project: String, val user: String, val role: ProjectRole?) : Call
+
+    /** Gives someone another role in the workspace. */
+    @Serializable
+    @SerialName("SetRole")
+    data class SetRole(val user: String, val role: String) : Call
+
+    /** Puts someone in another person's team, or in none. */
+    @Serializable
+    @SerialName("SetTeamLead")
+    data class SetTeamLead(val user: String, val lead: String?) : Call
+
+    /** Lets someone see budgets and rates. */
+    @Serializable
+    @SerialName("SetFinance")
+    data class SetFinance(val user: String, val on: Boolean) : Call
+
+    /** On every device they use. */
+    @Serializable
+    @SerialName("SignOutMember")
+    data class SignOutMember(val user: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.Addressed]. */
+    @Serializable
+    @SerialName("CheckAddresses")
+    data class CheckAddresses(val text: String) : Call
+
+    @Serializable
+    @SerialName("Invite")
+    data class Invite(val emails: List<String>, val role: String, val projects: List<String>) : Call
+
+    @Serializable
+    @SerialName("ResendInvitation")
+    data class ResendInvitation(val id: String) : Call
+
+    @Serializable
+    @SerialName("CancelInvitation")
+    data class CancelInvitation(val id: String) : Call
+
+    /** Replies with [com.loomis.mobile.ui.model.InviteLink]. */
+    @Serializable
+    @SerialName("InviteLink")
+    data object InviteLink : Call
+
+    /** Replies with the link as it is then. */
+    @Serializable
+    @SerialName("ChangeInviteLink")
+    data class ChangeInviteLink(val change: LinkChange) : Call
+
+    /** Without an [id] it is a new one, made from [copyOf]. Replies with its id. */
+    @Serializable
+    @SerialName("SaveRole")
+    data class SaveRole(val id: String?, val copyOf: String?, val name: String, val about: String, val rights: List<Grant>) : Call
 
     /** A new sprint, two weeks from the first free day. Replies with its id. */
     @Serializable
@@ -783,6 +840,19 @@ sealed interface Screen {
     @SerialName("Settings")
     data class Settings(val id: String) : Screen
 
+    /** The people of the workspace, and who is asked to join. */
+    @Serializable
+    @SerialName("People")
+    data object People : Screen
+
+    @Serializable
+    @SerialName("Member")
+    data class Member(val user: String) : Screen
+
+    @Serializable
+    @SerialName("Roles")
+    data object Roles : Screen
+
     @Serializable
     @SerialName("Inbox")
     data object Inbox : Screen
@@ -877,6 +947,9 @@ sealed interface Event {
 
     data class Sprints(val data: SprintsData) : Event
     data class Settings(val data: SettingsData) : Event
+    data class People(val data: PeopleData) : Event
+    data class Member(val data: MemberData) : Event
+    data class Roles(val data: RolesData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -913,6 +986,9 @@ sealed interface Event {
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))
+                "People" -> People(read(PeopleData.serializer()))
+                "Member" -> Member(read(MemberData.serializer()))
+                "Roles" -> Roles(read(RolesData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))
