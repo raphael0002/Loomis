@@ -35,7 +35,7 @@ pub(super) fn sort_op(model: &Model, call: Extra) -> Result<Option<Op>, String> 
             }
         }
         Extra::MoveInGroup { channel, up } => {
-            step(&mut layout, channel, up, |other| known(other).is_ok())
+            step(&mut layout, channel, up, |other| known(other).is_ok());
         }
         Extra::MakeGroup { name, channel } => {
             if layout.groups.len() >= CHANNEL_GROUPS_MAX {

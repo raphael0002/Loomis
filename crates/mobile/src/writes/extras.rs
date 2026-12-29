@@ -29,7 +29,7 @@ pub(crate) fn extra_op(engine: &Engine, call: Extra) -> Result<Option<Op>, Strin
                 .thread
                 .map(|id| root_of(&model, poll.channel, id))
                 .transpose()?;
-            post_poll(poll, thread, now)?
+            post_poll(&poll, thread, now)?
         }
         Extra::Vote { id, option } => {
             let row = message(&model, id, |me, room, _| can_vote(me, room))?;
@@ -184,7 +184,7 @@ fn after_tap(mut chosen: Vec<u8>, option: u8, many: bool) -> Vec<u8> {
     chosen
 }
 
-fn post_poll(poll: NewPoll, thread: Option<MessageId>, now: i64) -> Result<Op, String> {
+fn post_poll(poll: &NewPoll, thread: Option<MessageId>, now: i64) -> Result<Op, String> {
     let question = poll_question(&poll.question).map_err(|error| match error {
         DomainError::EmptyMessage => "Write a question.".to_owned(),
         _ => format!("A question can have at most {POLL_QUESTION_MAX} letters."),
