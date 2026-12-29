@@ -514,7 +514,7 @@ impl Workspace {
             }
             self.panel = None;
             self.release_thread();
-            self.show_toast("That issue was archived or deleted, so it was closed.", cx);
+            self.show_toast("That task was archived or deleted, so it was closed.", cx);
         }
     }
 
@@ -546,7 +546,7 @@ impl Workspace {
                 let reason = if error == DomainError::TitleTooLong {
                     format!("Titles can be at most {TITLE_MAX} characters. The old one is back.")
                 } else {
-                    "An issue needs a title. The old one is back.".to_owned()
+                    "A task needs a title. The old one is back.".to_owned()
                 };
                 self.show_toast(reason, cx);
                 current
@@ -926,7 +926,7 @@ impl Workspace {
         if let Some(step) = self.edit(ops, cx)
             && count > 1
         {
-            self.show_undo(format!("Changed {count} issues."), step, cx);
+            self.show_undo(format!("Changed {count} tasks."), step, cx);
         }
     }
 

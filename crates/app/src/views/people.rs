@@ -243,7 +243,7 @@ const PROJECT_ROLES: [(Option<ProjectRole>, &str, &str); 4] = [
     (
         Some(ProjectRole::Member),
         "Member",
-        "Creates and edits issues",
+        "Creates and edits tasks",
     ),
     (Some(ProjectRole::Viewer), "Viewer", "Reads and comments"),
     (None, "Not in project", "No access to a private project"),

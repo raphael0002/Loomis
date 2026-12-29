@@ -1782,9 +1782,9 @@ pub(super) fn render(
     let bare = bare.then(|| nothing_yet(&p, cx));
     card.when(count == 0 && has_target && (searched || filtered), |card| {
         let text = match (searched, filtered) {
-            (true, true) => hint("No issues match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
-            (true, false) => "No issues match this search.",
-            (false, _) => hint("No issues match these filters. Press Shift+F to clear them."),
+            (true, true) => hint("No tasks match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
+            (true, false) => "No tasks match this search.",
+            (false, _) => hint("No tasks match these filters. Press Shift+F to clear them."),
         };
         card.child(
             div()
@@ -1850,7 +1850,7 @@ pub(super) fn table(
         .id("issue-list")
         .debug_selector(|| "issue-list".to_owned())
         .role(Role::List)
-        .aria_label("Issues")
+        .aria_label("Tasks")
         .flex_1()
         .min_h_0()
         .child(rows);

@@ -343,12 +343,12 @@ fn offer_label(query: &str) -> Option<String> {
         .map(|name| format!("Create label “{name}”"))
 }
 
-/// "Cycle 3, Jan 5 to Jan 18", or by its own name; "Cycle …" until the server numbers it.
+/// "Sprint 3, Jan 5 to Jan 18", or by its own name; "Sprint …" until the server numbers it.
 pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
     let name = match cycle.number {
         _ if !cycle.name.is_empty() => cycle.name.clone(),
-        0 => "Cycle …".to_owned(),
-        number => format!("Cycle {number}"),
+        0 => "Sprint …".to_owned(),
+        number => format!("Sprint {number}"),
     };
     format!(
         "{name}, {} to {}",
@@ -369,7 +369,7 @@ fn offer_cycle(query: &str) -> Option<String> {
     let today = today();
     let (starts, ends) = typed_cycle(query, today)?;
     Some(format!(
-        "Create a cycle from {} to {}",
+        "Create a sprint from {} to {}",
         day_text(starts, today),
         day_text(ends, today)
     ))
@@ -526,7 +526,7 @@ impl Workspace {
             Property::Release => self.planned_options(issue, MilestoneKind::Release),
             Property::Cycle => {
                 let today = today();
-                let mut choices = vec![plain("No cycle", Value::Cycle(None))];
+                let mut choices = vec![plain("No sprint", Value::Cycle(None))];
                 // Ended and completed cycles are history; only the issue's own stays listed.
                 choices.extend(
                     model
@@ -537,10 +537,10 @@ impl Workspace {
                 );
                 let typed = Typed {
                     offer: std::rc::Rc::new(offer_cycle),
-                    hint: "Type its days, such as today to Jan 10, to create a cycle.",
+                    hint: "Type its days, such as today to Jan 10, to create a sprint.",
                 };
                 Options {
-                    title: "Cycle",
+                    title: "Sprint",
                     choices,
                     current: Some(Value::Cycle(issue.cycle)),
                     checked: None,
@@ -614,13 +614,13 @@ impl Workspace {
             (ops, full)
         };
         if full {
-            self.show_toast("An issue can have at most 20 labels.", cx);
+            self.show_toast("A task can have at most 20 labels.", cx);
         }
         let count = ops.len();
         if let Some(step) = self.edit(ops, cx)
             && count > 1
         {
-            self.show_undo(format!("Changed labels on {count} issues."), step, cx);
+            self.show_undo(format!("Changed labels on {count} tasks."), step, cx);
         }
     }
 
@@ -714,7 +714,7 @@ impl Workspace {
         let today = today();
         let Some((starts, ends)) = typed_cycle(text, today) else {
             return self.show_toast(
-                format!("A cycle runs 1 to {CYCLE_DAYS_MAX} days: type them as today to Jan 10."),
+                format!("A sprint runs 1 to {CYCLE_DAYS_MAX} days: type them as today to Jan 10."),
                 cx,
             );
         };
@@ -755,7 +755,7 @@ impl Workspace {
             Ok(ops) => {
                 if let Some(step) = self.edit(ops, cx) {
                     let text = format!(
-                        "Created a cycle from {} to {}.",
+                        "Created a sprint from {} to {}.",
                         day_text(starts, today),
                         day_text(ends, today)
                     );
@@ -942,7 +942,7 @@ fn parent_options(model: &client::Model, issue: &IssueRow) -> Options {
         plain(label, Value::Parent(Some(other.id)))
     }));
     Options {
-        title: "Parent issue",
+        title: "Parent task",
         choices,
         current: Some(Value::Parent(issue.parent)),
         checked: None,

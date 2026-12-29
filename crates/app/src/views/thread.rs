@@ -191,7 +191,7 @@ impl Workspace {
     /// M: opens the target issue and puts the cursor in its composer.
     fn comment_on_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(issue) = self.target() else {
-            return self.show_toast("Pick an issue first: J and K move through the list.", cx);
+            return self.show_toast("Pick a task first: J and K move through the list.", cx);
         };
         self.open_panel(issue, window, cx);
         if self.may_comment(issue) {
@@ -904,10 +904,10 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|id| model.issue(id))
         {
             Some(parent) => format!(
-                "made it a sub-issue of {}",
+                "made it a sub-task of {}",
                 planning::issue_key(model, parent)
             ),
-            None => "removed the parent issue".to_owned(),
+            None => "removed the parent task".to_owned(),
         },
         ActivityField::Milestone => match planned(new) {
             Some(milestone) => format!("moved it to the {} milestone", milestone.name),
@@ -922,9 +922,9 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|id| model.cycle(id))
         {
             Some(cycle) if !cycle.name.is_empty() => format!("moved it to {}", cycle.name),
-            Some(cycle) if cycle.number > 0 => format!("moved it to Cycle {}", cycle.number),
-            Some(_) => "moved it to a new cycle".to_owned(),
-            None => "took it out of the cycle".to_owned(),
+            Some(cycle) if cycle.number > 0 => format!("moved it to Sprint {}", cycle.number),
+            Some(_) => "moved it to a new sprint".to_owned(),
+            None => "took it out of the sprint".to_owned(),
         },
         ActivityField::Due => due_change(old, new),
         ActivityField::Estimate => match new.and_then(|points| points.parse().ok()) {

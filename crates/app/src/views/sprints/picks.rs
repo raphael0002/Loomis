@@ -124,7 +124,7 @@ impl Workspace {
             return;
         }
         if !self.may(issue, Action::EditIssue) {
-            return self.show_toast("You can view this issue but not log time on it.", cx);
+            return self.show_toast("You can view this task but not log time on it.", cx);
         }
         let op = Op::StartTimer {
             id: TimeEntryId::from_uuid(Uuid::now_v7()),

@@ -309,7 +309,7 @@ impl Shown {
 }
 
 /// The empty state names a way forward.
-const NOTHING: &str = "Nothing matches. Try an issue key like WEB-12, or Esc to close.";
+const NOTHING: &str = "Nothing matches. Try a task key like WEB-12, or Esc to close.";
 
 /// Search results shown at most; a key or a few words narrow them.
 const RESULTS: usize = 50;

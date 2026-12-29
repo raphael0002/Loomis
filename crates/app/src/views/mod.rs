@@ -1348,10 +1348,10 @@ impl Workspace {
             let choices = templates
                 .into_iter()
                 .map(|(id, name)| planning::plain(name, picker::Value::Template(id)))
-                .chain([planning::plain("Empty issue", picker::Value::NewIssue)])
+                .chain([planning::plain("Empty task", picker::Value::NewIssue)])
                 .collect();
             return self.show_picker(panel::Aim::NewIssue(project), window, cx, |window, cx| {
-                picker::Picker::new("New issue from", choices, None, window, cx)
+                picker::Picker::new("New task from", choices, None, window, cx)
             });
         }
         if !self.open_new_issue("", None, window, cx) {
@@ -1919,9 +1919,9 @@ fn refused_edit(model: &client::Model, op: &Op, id: IssueId) -> Option<&'static 
             .then_some("You can't change dates in this project.");
     }
     Some(if actor.rights.level(Permission::EditTasks) == Level::Own {
-        "You can edit only issues assigned to you."
+        "You can edit only tasks assigned to you."
     } else {
-        "You can view this project's issues but not edit them."
+        "You can view this project's tasks but not edit them."
     })
 }
 

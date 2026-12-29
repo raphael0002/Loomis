@@ -207,7 +207,7 @@ impl Workspace {
                     action: TriageAction::Decline,
                 };
                 if let Some(step) = self.edit(vec![op], cx) {
-                    self.show_undo("Declined an issue.", step, cx);
+                    self.show_undo("Declined a task.", step, cx);
                 }
             }
             RowWhat::Repeat(id) => {
@@ -266,7 +266,7 @@ impl Workspace {
             sort_key,
         };
         if self.send(vec![op], cx) {
-            self.show_toast("Made an issue from the template.", cx);
+            self.show_toast("Made a task from the template.", cx);
         }
     }
 
@@ -323,7 +323,7 @@ impl Workspace {
             })
         };
         let Some((name, op)) = made else {
-            return self.show_toast("Give the issue a title first.", cx);
+            return self.show_toast("Give the task a title first.", cx);
         };
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(format!("Saved “{name}” as a template."), step, cx);
@@ -440,7 +440,7 @@ pub(super) fn render(
     let scroll = screen.scroll.clone();
     let rows = row_elements(screen, &shown.rows, &p);
     let empty = shown.rows.is_empty();
-    let hint = "Nothing waits here. Issues sent to Triage and repeating templates show here.";
+    let hint = "Nothing waits here. Tasks sent to Triage and repeating templates show here.";
     Some(
         div()
             .id("triage")

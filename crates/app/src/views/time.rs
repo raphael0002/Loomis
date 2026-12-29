@@ -162,7 +162,7 @@ impl Workspace {
     /// Starts your timer on `issue`; false when it could not.
     fn start_timer(&mut self, issue: IssueId, cx: &mut Context<Self>) -> bool {
         if !self.may(issue, Action::EditIssue) {
-            self.show_toast("You can view this issue but not log time on it.", cx);
+            self.show_toast("You can view this task but not log time on it.", cx);
             return false;
         }
         if !self.can_write(cx) {
@@ -451,7 +451,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.may(issue, Action::EditIssue) {
-            return self.show_toast("You can view this issue but not log time on it.", cx);
+            return self.show_toast("You can view this task but not log time on it.", cx);
         }
         let key = {
             let model = self.engine.model();
@@ -495,7 +495,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.may(issue, Action::EditIssue) {
-            self.show_toast("You can view this issue but not log time on it.", cx);
+            self.show_toast("You can view this task but not log time on it.", cx);
             return false;
         }
         let key = {
