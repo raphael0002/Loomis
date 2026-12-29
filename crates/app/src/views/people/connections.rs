@@ -1,5 +1,6 @@
 //! What Settings › Integrations connects besides GitHub: a project's task updates, posted to a
 //! Slack or Microsoft Teams channel.
+use client::hook_host;
 use domain::{ProjectId, WebhookId, hook_url};
 use gpui_kit::{
     AnyElement, App, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Stateful,
@@ -100,12 +101,6 @@ impl Connecting {
     pub(super) fn typed(&self, cx: &App) -> bool {
         !self.field.read(cx).value().is_empty()
     }
-}
-
-/// The host of an address: the rest of it is what lets Loomis post there, so it stays unshown.
-fn host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
 impl Workspace {
@@ -295,7 +290,7 @@ fn service_card(
         let hooks = model.webhooks(*project).into_iter();
         let hooks: Vec<_> = hooks
             .filter(|hook| hook.kind == service.kind())
-            .map(|hook| (hook.id, host(&hook.url).to_owned()))
+            .map(|hook| (hook.id, hook_host(&hook.url).to_owned()))
             .collect();
         drop(model);
         for (hook, host) in hooks {

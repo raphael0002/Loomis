@@ -10,3 +10,14 @@ pub fn now_ms() -> i64 {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         })
 }
+
+/// Every IANA time zone this build knows, sorted.
+pub fn time_zones() -> Vec<String> {
+    let mut zones: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.as_str().to_owned())
+        .collect();
+    zones.sort_unstable();
+    zones.dedup();
+    zones
+}

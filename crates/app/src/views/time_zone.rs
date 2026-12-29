@@ -13,15 +13,7 @@ use super::{
 };
 
 /// Every IANA name this build knows, sorted once, so a picked index names the same zone again.
-static ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let mut zones: Vec<String> = jiff::tz::db()
-        .available()
-        .map(|name| name.as_str().to_owned())
-        .collect();
-    zones.sort_unstable();
-    zones.dedup();
-    zones
-});
+static ZONES: LazyLock<Vec<String>> = LazyLock::new(client::time_zones);
 
 pub(super) fn actions(
     root: gpui_kit::Stateful<gpui_kit::Div>,
