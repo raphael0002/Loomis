@@ -512,12 +512,10 @@ fn short_call(said: &str) -> String {
 }
 
 fn files(files: &[MessageFile]) -> Vec<File> {
-    let files = files.iter().map(|file| File {
-        id: file.id,
-        name: file.name.clone(),
-        size: file.size,
-    });
-    files.collect()
+    let files = files.iter();
+    files
+        .map(|one| super::file(one.id, &one.name, one.size, &one.mime))
+        .collect()
 }
 
 fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {

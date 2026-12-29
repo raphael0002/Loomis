@@ -1,33 +1,72 @@
-//! Files on their way into a chat. Each waits on this phone with what it replies to, also while
-//! the app is closed, until its message is handed to the engine, which keeps that by itself.
+//! Files on their way into a chat or onto a task. Each waits on this phone with where it goes, also
+//! while the app is closed, until it is there.
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
-use domain::{ChannelId, MessageId};
+use domain::{ChannelId, IssueId, MessageId};
+use protocol::AttachTo;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::message::Going;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Parcel {
-    /// The id its message gets, so it goes out once however often it is tried.
-    pub(crate) id: MessageId,
-    pub(crate) channel: ChannelId,
-    pub(crate) thread: Option<MessageId>,
-    pub(crate) reply_to: Option<MessageId>,
-    pub(crate) quiet: bool,
+    /// What the file, and its message if it has one, are called: it goes out once however often it
+    /// is tried.
+    pub(crate) id: Uuid,
+    #[serde(flatten)]
+    pub(crate) to: To,
     pub(crate) name: String,
     #[serde(skip)]
     pub(crate) state: State,
+}
+
+impl Parcel {
+    pub(crate) fn new(to: To, name: String) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            to,
+            name,
+            state: State::Waiting,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum To {
+    Task {
+        task: IssueId,
+    },
+    Chat {
+        channel: ChannelId,
+        thread: Option<MessageId>,
+        reply_to: Option<MessageId>,
+        quiet: bool,
+    },
+}
+
+impl To {
+    pub(crate) const fn place(self) -> AttachTo {
+        match self {
+            Self::Task { task } => AttachTo::Issue(task),
+            Self::Chat { channel, .. } => AttachTo::Channel(channel),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum State {
     #[default]
     Waiting,
-    Sending,
+    Sending {
+        percent: u8,
+    },
+    /// The server has it; its row or its message is still to come.
+    Landed,
     Failed {
         why: String,
         /// The connection was at fault, so a new one tries again.
@@ -91,30 +130,48 @@ impl Parcels {
         Ok(())
     }
 
-    /// The next file to send, unless one is on its way already: together they could take more
-    /// memory than a phone has.
+    /// The next file to send, unless one is on its way already: they arrive in the order they were
+    /// chosen.
     pub(crate) fn next(&mut self) -> Option<&Parcel> {
-        if self.all.iter().any(|one| one.state == State::Sending) {
+        let busy = |one: &Parcel| matches!(one.state, State::Sending { .. });
+        if self.all.iter().any(busy) {
             return None;
         }
         let next = self
             .all
             .iter_mut()
             .find(|one| one.state == State::Waiting)?;
-        next.state = State::Sending;
+        next.state = State::Sending { percent: 0 };
         Some(next)
     }
 
-    pub(crate) fn get(&self, id: MessageId) -> Option<&Parcel> {
+    pub(crate) fn get(&self, id: Uuid) -> Option<&Parcel> {
         self.all.iter().find(|one| one.id == id)
     }
 
-    pub(crate) fn fail(&mut self, id: MessageId, why: String, network: bool) {
+    pub(crate) fn fail(&mut self, id: Uuid, why: String, network: bool) {
         self.set(id, State::Failed { why, network });
     }
 
+    pub(crate) fn so_far(&mut self, id: Uuid, percent: u8) {
+        self.set(id, State::Sending { percent });
+    }
+
+    pub(crate) fn land(&mut self, id: Uuid) {
+        self.set(id, State::Landed);
+    }
+
+    /// Lets go of those that are where they were to go.
+    pub(crate) fn arrived(&mut self, there: impl Fn(&Parcel) -> bool) {
+        let gone: Vec<_> = self.all.iter().filter(|one| there(one)).collect();
+        let gone: Vec<_> = gone.into_iter().map(|one| one.id).collect();
+        for id in gone {
+            self.take(id);
+        }
+    }
+
     /// Whether `id` was still here to be tried again.
-    pub(crate) fn retry(&mut self, id: MessageId) -> bool {
+    pub(crate) fn retry(&mut self, id: Uuid) -> bool {
         self.set(id, State::Waiting)
     }
 
@@ -128,7 +185,7 @@ impl Parcels {
     }
 
     /// Lets go of a file, sent or canceled.
-    pub(crate) fn take(&mut self, id: MessageId) -> Option<Parcel> {
+    pub(crate) fn take(&mut self, id: Uuid) -> Option<Parcel> {
         let at = self.all.iter().position(|one| one.id == id)?;
         // The note first: without it the file is cleared away at the next start.
         let _ = fs::remove_file(self.note(id));
@@ -136,14 +193,28 @@ impl Parcels {
         Some(self.all.remove(at))
     }
 
-    pub(crate) fn going(&self, channel: ChannelId, thread: Option<MessageId>) -> Vec<Going> {
-        let here = |one: &&Parcel| one.channel == channel && one.thread == thread;
-        let going = self.all.iter().filter(here).map(|one| Going {
+    pub(crate) fn into_chat(&self, chat: ChannelId, below: Option<MessageId>) -> Vec<Going> {
+        self.going(
+            |to| matches!(to, To::Chat { channel, thread, .. } if channel == chat && thread == below),
+        )
+    }
+
+    pub(crate) fn onto_task(&self, id: IssueId) -> Vec<Going> {
+        self.going(|to| matches!(to, To::Task { task } if task == id))
+    }
+
+    fn going(&self, here: impl Fn(To) -> bool) -> Vec<Going> {
+        let going = self.all.iter().filter(|one| here(one.to)).map(|one| Going {
             id: one.id,
             name: one.name.clone(),
+            percent: match one.state {
+                State::Sending { percent } => Some(percent),
+                State::Landed => Some(100),
+                State::Waiting | State::Failed { .. } => None,
+            },
             error: match &one.state {
                 State::Failed { why, .. } => Some(why.clone()),
-                State::Waiting | State::Sending => None,
+                State::Waiting | State::Sending { .. } | State::Landed => None,
             },
         });
         going.collect()
@@ -153,15 +224,15 @@ impl Parcels {
         self.all.len()
     }
 
-    pub(crate) fn path(&self, id: MessageId) -> PathBuf {
+    pub(crate) fn path(&self, id: Uuid) -> PathBuf {
         self.dir.join(format!("{id}.data"))
     }
 
-    fn note(&self, id: MessageId) -> PathBuf {
+    fn note(&self, id: Uuid) -> PathBuf {
         self.dir.join(format!("{id}.json"))
     }
 
-    fn set(&mut self, id: MessageId, state: State) -> bool {
+    fn set(&mut self, id: Uuid, state: State) -> bool {
         let one = self.all.iter_mut().find(|one| one.id == id);
         one.map(|one| one.state = state).is_some()
     }

@@ -5,9 +5,13 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -52,11 +56,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -95,6 +101,7 @@ import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 /** What words and buttons on a picture stand on, so that they can be read on any. */
@@ -251,7 +258,7 @@ private fun Watched(seat: Seat, tall: Dp) {
 }
 
 @Composable
-private fun BoxScope.OnItsWay() = Text("Getting the picture…", Modifier.align(Alignment.Center).clearAndSetSemantics { }, Color.White, style = type(14.5f, Medium))
+internal fun BoxScope.OnItsWay() = Text("Getting the picture…", Modifier.align(Alignment.Center).clearAndSetSemantics { }, Color.White, style = type(14.5f, Medium))
 
 /** Someone's shared screen on the whole phone, to be made larger with two fingers. */
 @Composable
@@ -284,13 +291,13 @@ internal fun WatchPage(user: String) {
 }
 
 @Composable
-private fun Zoomed(onTap: () -> Unit, says: String, picture: @Composable BoxScope.(Modifier) -> Unit) {
+internal fun Zoomed(onTap: () -> Unit, says: String, picture: @Composable BoxScope.(Modifier) -> Unit) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
         Modifier.fillMaxSize().clipToBounds().semantics { contentDescription = says }
             .pointerInput(Unit) {
-                detectTransformGestures { at, pan, by, _ ->
+                fingers({ zoom > 1f }) { at, pan, by ->
                     val next = (zoom * by).coerceIn(1f, MOST)
                     // What is between the fingers stays there.
                     val from = at - Offset(size.width / 2f, size.height / 2f)
@@ -324,6 +331,26 @@ private fun Zoomed(onTap: () -> Unit, says: String, picture: @Composable BoxScop
             },
         )
     }
+}
+
+/** Follows two fingers, and one while the picture is [large]: else that one turns the pages it lies on. */
+private suspend fun PointerInputScope.fingers(large: () -> Boolean, onMove: (at: Offset, pan: Offset, by: Float) -> Unit) = awaitEachGesture {
+    awaitFirstDown(requireUnconsumed = false)
+    var way = 0f
+    do {
+        val event = awaitPointerEvent()
+        val ours = event.changes.count { it.pressed } > 1 || large()
+        if (ours && event.changes.none { it.isConsumed }) {
+            val pan = event.calculatePan()
+            val by = event.calculateZoom()
+            way += pan.getDistance() + abs(1 - by) * size.width / 2
+            // Less than this is a tap.
+            if (way > viewConfiguration.touchSlop) {
+                onMove(event.calculateCentroid(useCurrent = false), pan, by)
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            }
+        }
+    } while (event.changes.any { it.pressed })
 }
 
 private const val MOST = 6f

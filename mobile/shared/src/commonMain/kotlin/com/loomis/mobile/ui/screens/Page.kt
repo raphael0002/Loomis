@@ -49,6 +49,7 @@ import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
+import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Person
@@ -86,7 +87,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
     Reports("Reports", Icons.Reports),
 }
 
-enum class TaskView(val title: String) { Mine("Mine"), Board("Board"), Timeline("Timeline") }
+enum class TaskView(val title: String) { Mine("Mine"), List("List"), Board("Board"), Timeline("Timeline") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
@@ -97,13 +98,17 @@ sealed interface Over {
     data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
-    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false) : Over
+    data class Menu(val task: Task, val page: Boolean = false, val archived: Boolean = false, val parent: Task? = null) : Over
     data class Edit(val task: Task, val field: Field) : Over
     data class Share(val task: Task) : Over
+
+    /** Ties a task to another one, now a step of [parent]. */
+    data class Link(val task: Task, val parent: Task?) : Over
     data class Facts(val project: ProjectRef) : Over
 
     /** Which milestone or release a task is in. */
     data class PlanOf(val task: Task, val kind: PlanKind) : Over
+    data class SprintOf(val task: Task) : Over
 
     /** One milestone or release: how it stands, its tasks, and what can be done with it. */
     data class Plan(val project: String, val id: String) : Over
@@ -161,6 +166,9 @@ interface Go {
     /** Someone's shared screen on the whole phone, and from there back to the call. */
     fun watch(user: String)
     fun leaveWatch()
+
+    /** One of these [files] on the whole phone, the others beside it. On a [task] they are what it has then. */
+    fun files(files: List<File>, at: String, task: String? = null)
 
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)

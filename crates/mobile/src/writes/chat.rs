@@ -3,12 +3,12 @@ use std::collections::HashSet;
 
 use client::{Engine, Model};
 use domain::{
-    Actor, AttachmentId, CHANNEL_START_MAX, ChannelId, ChannelKind, FILES_PER_MESSAGE_MAX,
-    FORWARD_MAX, IssueId, MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId,
-    REACTIONS_PER_MESSAGE_MAX, READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers,
-    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message,
-    can_manage_channel, can_mark_message, can_mute, can_open_direct, can_post, can_reply,
-    can_shout, channel_name, direct_channel, mention_handles, message_emoji, message_text,
+    Actor, CHANNEL_START_MAX, ChannelId, ChannelKind, FILES_PER_MESSAGE_MAX, FORWARD_MAX, IssueId,
+    MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX,
+    READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel,
+    can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_mute,
+    can_open_direct, can_post, can_reply, can_shout, channel_name, direct_channel, mention_handles,
+    message_emoji, message_text,
 };
 use protocol::{MessageRow, Op};
 use uuid::Uuid;
@@ -17,7 +17,6 @@ use super::{GONE, NOT_ALLOWED, UNEXPECTED, new_task, sentence};
 use crate::{
     mentions::{Named, to_handles},
     message::{Call, Draft},
-    parcels::Parcel,
     rich::drawn_handles,
     screens::View,
 };
@@ -103,7 +102,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
 }
 
 /// Sends what was written.
-fn post(model: &Model, view: &View, call: Call) -> Result<Op, String> {
+pub(super) fn post(model: &Model, view: &View, call: Call) -> Result<Op, String> {
     let Call::SendMessage {
         channel,
         thread,
@@ -267,7 +266,7 @@ fn readable(model: &Model, id: MessageId) -> Result<&MessageRow, &'static str> {
 }
 
 /// Checks `rule` in a channel that is not archived: such a one can only be read.
-fn open_room(
+pub(super) fn open_room(
     model: &Model,
     channel: ChannelId,
     rule: impl Fn(&Actor, Room) -> bool,
@@ -542,37 +541,4 @@ pub(crate) fn read_chat(engine: &Engine, channel: ChannelId, thread: Option<Mess
         .into_iter()
         .chain(told)
         .collect()
-}
-
-/// The message of a file that is on the server now.
-pub(crate) fn file_message(
-    engine: &Engine,
-    parcel: &Parcel,
-    file: AttachmentId,
-) -> Result<Vec<Op>, String> {
-    let model = engine.model();
-    let mut op = post(
-        &model,
-        &View::new(&model),
-        Call::SendMessage {
-            channel: parcel.channel,
-            thread: parcel.thread,
-            text: String::new(),
-            mentions: Vec::new(),
-            files: vec![file],
-            task: None,
-            reply_to: parcel.reply_to,
-            quiet: parcel.quiet,
-            shout: None,
-        },
-    )?;
-    if let Op::PostMessage { id, .. } = &mut op {
-        *id = parcel.id;
-    }
-    Ok(vec![op])
-}
-
-/// Whether this person may send a file to `channel`.
-pub(crate) fn may_upload(engine: &Engine, channel: ChannelId) -> Result<(), &'static str> {
-    open_room(&engine.model(), channel, can_post)
 }

@@ -4,8 +4,8 @@ use client::{Engine, Model};
 use domain::{
     Action, Approval, CommentId, DEFAULT_STATES, Day, DomainError, IssueId, IssueType, MilestoneId,
     PlanItem, Priority, ProjectId, READ_BATCH_MAX, SortKey, Span, Visibility, WorkflowStateId,
-    comment_body, done_toggle, issue_title, place, project_name, start_state, suggest_key,
-    valid_key,
+    comment_body, done_toggle, estimate, issue_labels, issue_title, place, project_name,
+    start_state, suggest_key, valid_key,
 };
 use protocol::{Assignee, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
@@ -16,14 +16,19 @@ use crate::{
 };
 
 mod chat;
+mod files;
+mod listing;
 mod people;
 mod plans;
+mod tasks;
 mod time;
 
 pub(crate) use chat::{
-    belong, create_channel, draft, file_message, may_upload, open_direct, read_chat, save_draft,
-    task_from_message,
+    belong, create_channel, draft, open_direct, read_chat, save_draft, task_from_message,
 };
+pub(crate) use files::{file_message, may_upload};
+pub(crate) use listing::save_view;
+pub(crate) use tasks::{make_label, ties};
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";
@@ -52,6 +57,12 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
     Ok(match call {
         Call::EditTask { id, change } => {
             issue(id, Action::EditIssue)?;
+            if let TaskChange::Parent {
+                value: Some(parent),
+            } = change
+            {
+                tasks::check_parent(&model, id, parent)?;
+            }
             vec![Op::UpdateIssue {
                 id,
                 patch: patch(change)?,
@@ -135,6 +146,15 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::SetManager { .. }
         | Call::KeepOut(_)
         | Call::LetIn { .. }) => people::ops(&model, &view, call)?,
+        call @ (Call::EditComment { .. } | Call::DeleteComment { .. } | Call::WaitFor { .. }) => {
+            tasks::ops(&model, &view, call)?
+        }
+        call @ (Call::EditTasks { .. } | Call::MoveTasks { .. } | Call::RemoveView { .. }) => {
+            listing::ops(&model, &view, call)?
+        }
+        call @ (Call::RenameFile { .. } | Call::TrashFile { .. }) => {
+            files::ops(&model, &view, call)?
+        }
         call @ (Call::MakePlan { .. }
         | Call::EditPlan { .. }
         | Call::RemovePlan { .. }
@@ -171,17 +191,25 @@ fn patch(change: TaskChange) -> Result<IssuePatch, String> {
         TaskChange::Assignee { value } => {
             patch.assignee = Some(value.map_or(Assignee::Nobody, Assignee::User));
         }
-        TaskChange::Labels { value } => patch.labels = Some(value),
+        TaskChange::Labels { value } => {
+            patch.labels = Some(issue_labels(&value).map_err(sentence)?);
+        }
+        TaskChange::Kind { value } => patch.issue_type = Some(value),
         TaskChange::Due { value } => patch.due = Some(Set::from_option(value)),
         TaskChange::DueAt { day, minute } => {
             patch.due = Some(Set::To(day));
             patch.due_minute = Some(Set::from_option(minute));
         }
         TaskChange::Start { value } => patch.start = Some(Set::from_option(value)),
-        TaskChange::Estimate { value } => patch.estimate = Some(Set::from_option(value)),
+        TaskChange::Estimate { value } => {
+            let value = value.map(estimate).transpose().map_err(sentence)?;
+            patch.estimate = Some(Set::from_option(value));
+        }
         TaskChange::Archived { value } => patch.archived = Some(value),
         TaskChange::Milestone { value } => patch.milestone = Some(Set::from_option(value)),
+        TaskChange::Sprint { value } => patch.cycle = Some(Set::from_option(value)),
         TaskChange::Release { value } => patch.release = Some(Set::from_option(value)),
+        TaskChange::Parent { value } => patch.parent = Some(Set::from_option(value)),
     }
     Ok(patch)
 }

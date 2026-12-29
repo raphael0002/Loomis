@@ -36,7 +36,7 @@ import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.tone
 import com.loomis.mobile.ui.theme.LoomisTheme
 
-/** Your tasks, and those of a project as a board and on a timeline. */
+/** Your tasks, and those of a project as a list, a board and on a timeline. */
 @Composable
 internal fun TasksScreen(place: Place) {
     val loomis = LocalActions.current.loomis
@@ -75,7 +75,11 @@ internal fun TasksScreen(place: Place) {
         }
     }
     val fresh = place.view to chosen?.id
-    if (place.view == TaskView.Board) BoardView(chosen, list, fresh, chips) else TimelineView(chosen, list, fresh, chips)
+    when (place.view) {
+        TaskView.List -> ListingView(chosen, list, fresh, place, chips)
+        TaskView.Board -> BoardView(chosen, list, fresh, place, chips)
+        else -> TimelineView(chosen, list, fresh, chips)
+    }
 }
 
 private fun LazyListScope.mine(tasks: TasksData, go: Go) {
