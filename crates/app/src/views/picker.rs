@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
+    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, MilestoneKind, Order,
+    Priority, ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -82,6 +82,8 @@ pub(super) enum Value {
     Project(ProjectId),
     /// Ask someone new in.
     Invite,
+    /// Go to the page of milestones or releases.
+    OpenPlan(MilestoneKind),
 }
 
 pub(super) struct Choice {
@@ -129,6 +131,10 @@ pub(super) struct Picker {
     typed: Option<Typed>,
     /// Each person's avatar colours, for a picker that shows people's faces.
     faces: HashMap<UserId, ui::Face>,
+    /// The date at the right of a milestone or release, and whether it is late.
+    plan: HashMap<Value, (SharedString, bool)>,
+    /// The choice that holds now, ticked where one picker says so.
+    ticked: Option<Value>,
     /// That option for the current query.
     offer: Option<SharedString>,
     dates: Option<dates::Dates>,
@@ -166,6 +172,8 @@ impl Picker {
             checked: None,
             typed: None,
             faces: HashMap::new(),
+            plan: HashMap::new(),
+            ticked: None,
             offer: None,
             dates: None,
             query,
@@ -183,6 +191,17 @@ impl Picker {
     /// Draws each person's face before their name, in the colours of their slot.
     pub(super) fn faces(mut self, slots: HashMap<UserId, ui::Face>) -> Self {
         self.faces = slots;
+        self
+    }
+
+    /// Ticks `current` and shows the date of each milestone or release.
+    pub(super) fn planned(
+        mut self,
+        current: Option<Value>,
+        plan: HashMap<Value, (SharedString, bool)>,
+    ) -> Self {
+        self.ticked = current;
+        self.plan = plan;
         self
     }
 
@@ -399,10 +418,7 @@ impl Picker {
                     .as_ref()
                     .filter(|_| choice.value != Value::Invite)
                     .map(|checked| checked.contains(&choice.value));
-                let label = match choice.detail {
-                    Some(detail) => SharedString::from(format!("{}, {detail}", choice.label)),
-                    None => choice.label.clone(),
-                };
+                let label = self.read_out(choice);
                 div()
                     .id(("option", index))
                     .debug_selector(move || format!("option-{index}"))
@@ -448,6 +464,7 @@ impl Picker {
                     .when_some(choice.detail, |option, detail| {
                         option.child(div().text_color(p.text_muted).child(detail))
                     })
+                    .children(self.end(choice.value, p))
             })
             .collect();
         let offer = self.offer_row(p, cx);
@@ -470,6 +487,47 @@ impl Picker {
             .children(self.hint_row(p))
     }
 
+    /// A choice's name with all that stands beside it, for the screen reader.
+    fn read_out(&self, choice: &Choice) -> SharedString {
+        let mut label = choice.label.to_string();
+        if let Some(detail) = choice.detail {
+            label = format!("{label}, {detail}");
+        }
+        if let Some((date, late)) = self.plan.get(&choice.value) {
+            let late = if *late { ", late" } else { "" };
+            label = format!("{label}, {date}{late}");
+        }
+        if self.ticked == Some(choice.value) {
+            label.push_str(", current");
+        }
+        label.into()
+    }
+
+    /// The date of a milestone or release, red when it is late, and the tick of the current one.
+    fn end(&self, value: Value, p: &theme::Palette) -> Option<gpui_kit::Div> {
+        let date = self.plan.get(&value).cloned();
+        let ticked = self.ticked == Some(value);
+        if date.is_none() && !ticked {
+            return None;
+        }
+        let page = ui::tokens::page(p.mode);
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .children(date.map(|(date, late)| {
+                    let ink = if late { page.bad_fg } else { page.mu };
+                    div().text_color(ink).child(date)
+                }))
+                .when(ticked, |end| {
+                    end.child(ui::icon(Icon::Check, 14., p.accent))
+                }),
+        )
+    }
+
     /// The face before a person's name, or the glyph before Invite.
     fn lead(&self, choice: &Choice, p: &theme::Palette) -> Option<gpui_kit::Div> {
         match choice.value {
@@ -480,6 +538,13 @@ impl Picker {
             Value::Invite => {
                 let icon = ui::icon(Icon::UserPlus, 14., p.text_muted);
                 Some(div().w(px(22.)).flex().justify_center().child(icon))
+            }
+            Value::OpenPlan(kind) => {
+                let icon = match kind {
+                    MilestoneKind::Goal => Icon::Flag,
+                    MilestoneKind::Release => Icon::Release,
+                };
+                Some(div().child(ui::icon(icon, 14., p.text_muted)))
             }
             _ => None,
         }

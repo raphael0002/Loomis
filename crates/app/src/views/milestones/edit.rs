@@ -44,6 +44,9 @@ pub(super) struct Dialog {
     /// The one being changed; `None` makes a new one.
     editing: Option<MilestoneId>,
     kind: MilestoneKind,
+    /// The name, the line and the date it opened with: only what differs from them is sent, so
+    /// that it takes nothing back from anybody else.
+    was: (String, String, Option<Day>),
     name: Entity<InputState>,
     about: Entity<InputState>,
     /// The date as text, and the field with its calendar around it.
@@ -90,8 +93,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = self.engine.model().milestone(id).map(|row| row.kind);
-        if let Some(kind) = kind {
+        if let Some(kind) = self.planned_row(id).map(|row| row.kind) {
             self.show_planned_dialog(Some(id), kind, window, cx);
         }
     }
@@ -103,11 +105,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = editing.and_then(|id| self.engine.model().milestone(id).cloned());
-        let (name, about, target) = now.map_or_else(
+        let now = editing.and_then(|id| self.planned_row(id));
+        let was = now.map_or_else(
             || (String::new(), String::new(), None),
             |row| (row.name, row.description, row.target),
         );
+        let (name, about, target) = was.clone();
         let mut field = |hint: &'static str, value: String| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -161,6 +164,7 @@ impl Workspace {
                 ends,
                 editing,
                 kind,
+                was,
                 name,
                 about,
                 target,
@@ -237,24 +241,25 @@ impl Workspace {
         let Some(dialog) = self.planned_dialog() else {
             return;
         };
-        let (editing, kind) = (dialog.editing, dialog.kind);
+        let (editing, kind, was) = (dialog.editing, dialog.kind, dialog.was.clone());
         let texts = dialog.texts(cx);
         let (name, about, target) = match checked(&texts.each_ref().map(AsRef::as_ref)) {
             Ok(checked) => checked,
             Err(wrong) => return self.refuse_planned(wrong, window, cx),
         };
         let (id, op) = if let Some(id) = editing {
-            let patch = {
-                let model = self.engine.model();
-                let Some(row) = model.milestone(id) else {
-                    return;
+            if self.planned_row(id).is_none() {
+                let gone = match kind {
+                    MilestoneKind::Goal => "Somebody removed this milestone.",
+                    MilestoneKind::Release => "Somebody removed this release.",
                 };
-                MilestonePatch {
-                    name: (name != row.name).then_some(name),
-                    description: (about != row.description).then_some(about),
-                    target: (target != row.target).then_some(Set::from_option(target)),
-                    ..MilestonePatch::default()
-                }
+                return self.refuse_planned((Part::Name, gone), window, cx);
+            }
+            let patch = MilestonePatch {
+                name: (name != was.0).then_some(name),
+                description: (about != was.1).then_some(about),
+                target: (target != was.2).then_some(Set::from_option(target)),
+                ..MilestonePatch::default()
             };
             if patch == MilestonePatch::default() {
                 self.close_planned_dialog(window, cx);
@@ -286,8 +291,13 @@ impl Workspace {
             return;
         }
         self.close_planned_dialog(window, cx);
-        // Open, so that adding tasks to it is the next thing one sees.
+        // Open, so that adding tasks to it is the next thing one sees. Others without tasks fold.
+        let plan = self.milestone_plan(kind);
         if let Some(screen) = &mut self.milestones {
+            if let Some(plan) = plan.filter(|_| editing.is_none()) {
+                let full = |id| plan.all.iter().any(|one| one.row.id == id && one.total > 0);
+                screen.open.retain(|open| full(*open));
+            }
             screen.open.insert(id);
         }
     }

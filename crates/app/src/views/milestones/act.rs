@@ -62,8 +62,10 @@ impl Workspace {
         }
     }
 
-    fn planned_row(&self, id: MilestoneId) -> Option<MilestoneRow> {
-        self.engine.model().milestone(id).cloned()
+    /// The one with `id`, unless somebody removed it.
+    pub(super) fn planned_row(&self, id: MilestoneId) -> Option<MilestoneRow> {
+        let model = self.engine.model();
+        model.milestone(id).filter(|row| !row.archived).cloned()
     }
 
     /// Every task of the project to tick: open ones first, the newest first.
@@ -142,9 +144,12 @@ impl Workspace {
         let Value::Parent(Some(task)) = value else {
             return;
         };
+        let Some(row) = self.planned_row(id) else {
+            return self.show_toast("Somebody removed it. Nothing was added.", cx);
+        };
         let op = {
             let model = self.engine.model();
-            let (Some(row), Some(task)) = (model.milestone(id), model.issue(task)) else {
+            let Some(task) = model.issue(task) else {
                 return;
             };
             let here = inside(row.kind, task) == Some(id);
@@ -155,7 +160,7 @@ impl Workspace {
 
     /// Marks a release as gone out today, after asking where its unfinished tasks go.
     pub(super) fn ship(&mut self, id: MilestoneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.planned_row(id) else {
+        let Some(row) = self.planned_row(id).filter(|row| row.released.is_none()) else {
             return;
         };
         let left = self.engine.model().unfinished_of(&row).len();
@@ -197,9 +202,18 @@ impl Workspace {
         value: Value,
         cx: &mut Context<Self>,
     ) {
-        if let (Value::Release(to), Some(row)) = (value, self.planned_row(id)) {
-            self.ship_now(&row, to, cx);
+        let Value::Release(to) = value else {
+            return;
+        };
+        let planned = |id| self.planned_row(id).filter(|row| row.released.is_none());
+        let Some(row) = planned(id) else {
+            return self.show_toast("Somebody released or removed it already.", cx);
+        };
+        if to.is_some_and(|to| planned(to).is_none()) {
+            let text = "Somebody released or removed the one you picked. Pick another.";
+            return self.show_toast(text, cx);
         }
+        self.ship_now(&row, to, cx);
     }
 
     fn ship_now(&mut self, row: &MilestoneRow, rest: Option<MilestoneId>, cx: &mut Context<Self>) {
@@ -214,8 +228,10 @@ impl Workspace {
     }
 
     pub(super) fn unship(&mut self, id: MilestoneId, cx: &mut Context<Self>) {
-        let name = self.planned_row(id).map(|row| row.name);
-        if let (Some(name), Some(step)) = (name, self.edit(vec![released(id, None)], cx)) {
+        let Some(name) = self.planned_row(id).map(|row| row.name) else {
+            return;
+        };
+        if let Some(step) = self.edit(vec![released(id, None)], cx) {
             self.show_undo(format!("{name} is planned again"), step, cx);
         }
     }
@@ -224,7 +240,7 @@ impl Workspace {
     pub(super) fn copy_notes(&mut self, id: MilestoneId, cx: &mut Context<Self>) {
         let notes = {
             let model = self.engine.model();
-            let Some(row) = model.milestone(id) else {
+            let Some(row) = model.milestone(id).filter(|row| !row.archived) else {
                 return;
             };
             let done: Vec<_> = model

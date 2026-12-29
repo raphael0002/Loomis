@@ -1,10 +1,17 @@
 //! Milestones & releases (G then E): what the open project works towards and what it ships. Each
 //! opens to its tasks; whoever manages the project makes, changes and archives them here.
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
-use domain::{Day, IssueId, MilestoneId, MilestoneKind, Reach, milestone_reach};
+use domain::{Day, IssueId, MilestoneId, MilestoneKind, ProjectId, Reach, milestone_reach};
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
+    AnyElement, Div, Entity, FocusHandle, FontWeight, Pixels, Point, Role, SharedString, Stateful,
+    Subscription, Window,
+    component::input::{InputEvent, InputState},
+    div,
+    prelude::*,
 };
 use protocol::MilestoneRow;
 
@@ -18,6 +25,7 @@ use super::{
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
+    motion,
     scale::px,
     theme::{self, Palette},
     ui::{self, tokens},
@@ -26,6 +34,7 @@ use crate::{
 mod act;
 mod card;
 mod edit;
+mod filter;
 
 pub(super) use edit::{field, labelled, layer};
 
@@ -84,12 +93,42 @@ pub(super) struct Screen {
     open: HashSet<MilestoneId>,
     pub(super) menus: Menus,
     dialog: Option<edit::Dialog>,
+    /// Narrows the page to those whose name or line holds it.
+    search: Entity<InputState>,
+    query: String,
+    show: filter::Show,
+    shows: [FocusHandle; 4],
+    order: filter::Order,
+    sort: FocusHandle,
+    /// The headings somebody folded away (true) or opened.
+    folds: HashMap<Reach, bool>,
+    /// The one pressed with the right button, and where.
+    aim: Option<(MilestoneId, Point<Pixels>)>,
+    plan: Option<(Source, Rc<Plan>)>,
+    /// The rows of the open ones, as `plan` has them.
+    inside: HashMap<MilestoneId, Vec<Rc<card::Task>>>,
+    _searched: Subscription,
+}
+
+/// What the plan is worked out from.
+#[derive(PartialEq)]
+struct Source {
+    version: u64,
+    project: ProjectId,
+    kind: MilestoneKind,
+    today: Day,
+}
+
+/// The open project's of one kind, and how many there are of each.
+struct Plan {
+    all: Vec<Rc<Planned>>,
+    counts: [usize; 2],
 }
 
 /// One as the page draws it.
 struct Planned {
     row: MilestoneRow,
-    tasks: Vec<card::Task>,
+    tasks: Vec<IssueId>,
     done: u32,
     total: u32,
     reach: Reach,
@@ -119,6 +158,15 @@ impl Workspace {
             let mut tasks = Walk::new();
             // Both are rows of one page.
             tasks.scroll = walk.scroll.clone();
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+            let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event
+                    && let Some(screen) = &mut this.milestones
+                {
+                    screen.query = search.read(cx).value().trim().to_lowercase();
+                    cx.notify();
+                }
+            });
             let screen = Screen {
                 focus: cx.focus_handle(),
                 kind: MilestoneKind::Goal,
@@ -128,6 +176,17 @@ impl Workspace {
                 open: HashSet::new(),
                 menus: Menus::default(),
                 dialog: None,
+                search,
+                query: String::new(),
+                show: filter::Show::All,
+                shows: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
+                order: filter::Order::Soonest,
+                sort: cx.focus_handle().tab_stop(true),
+                folds: HashMap::new(),
+                aim: None,
+                plan: None,
+                inside: HashMap::new(),
+                _searched: searched,
             };
             screen.focus.focus(window, cx);
             self.milestones = Some(screen);
@@ -144,11 +203,39 @@ impl Workspace {
     ) {
         let kind = self.engine.model().milestone(id).map(|row| row.kind);
         self.open_milestones(window, cx);
+        let plan = kind.and_then(|kind| self.milestone_plan(kind));
+        let found = plan.and_then(|plan| plan.all.iter().find(|one| one.row.id == id).cloned());
+        let reach = found.map(|one| one.reach);
         if let (Some(screen), Some(kind)) = (&mut self.milestones, kind) {
             screen.kind = kind;
             screen.open.insert(id);
+            screen.show = filter::Show::All;
+            if let Some(reach) = reach {
+                screen.folds.insert(reach, false);
+            }
             cx.notify();
         }
+    }
+
+    /// The page with the milestones or the releases of the project that `issue` is in.
+    pub(super) fn show_plan(
+        &mut self,
+        issue: IssueId,
+        kind: MilestoneKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.engine.model().issue(issue).map(|row| row.project) else {
+            return;
+        };
+        if self.panel.is_some() {
+            self.close_sheet(window, cx);
+        }
+        if self.selected != Some(project) {
+            self.select_project(project, window, cx);
+        }
+        self.open_milestones(window, cx);
+        self.show_planned(kind, cx);
     }
 
     /// True if the page was open; the issues come back.
@@ -171,20 +258,23 @@ impl Workspace {
         let Some(kind) = self.milestones.as_ref().map(|screen| screen.kind) else {
             return;
         };
-        let planned = self.planned(kind);
-        let Some(screen) = &mut self.milestones else {
+        let plan = self.milestone_plan(kind);
+        let (Some(plan), Some(screen)) = (plan, &mut self.milestones) else {
             return;
         };
-        if let Some(task) = screen.tasks.current(window) {
-            let inside = planned
-                .iter()
-                .find(|one| one.tasks.iter().any(|inside| inside.id == task));
-            if let Some(one) = inside {
-                let order: Vec<_> = one.tasks.iter().map(|task| task.id).collect();
-                return screen.tasks.step(&order, delta, window, cx);
-            }
+        if let Some(task) = screen.tasks.current(window)
+            && let Some(one) = plan.all.iter().find(|one| one.tasks.contains(&task))
+            && let Some(rows) = screen.inside.get(&one.row.id)
+        {
+            let order: Vec<_> = rows.iter().map(|task| task.id).collect();
+            return screen.tasks.step(&order, delta, window, cx);
         }
-        let order: Vec<_> = planned.iter().map(|one| one.row.id).collect();
+        let sections = screen.sections(&plan.all).into_iter();
+        let rows = sections.filter(|section| section.open);
+        let order: Vec<_> = rows
+            .flat_map(|section| section.rows)
+            .map(|one| one.row.id)
+            .collect();
         screen.walk.step(&order, delta, window, cx);
     }
 
@@ -195,37 +285,78 @@ impl Workspace {
         }
     }
 
-    /// The open project's of one kind: late ones first, then by date, the reached ones last.
-    fn planned(&self, kind: MilestoneKind) -> Vec<Planned> {
-        let Some(project) = self.selected else {
-            return Vec::new();
+    /// The open project's of one kind, worked out again only when something changed.
+    fn milestone_plan(&mut self, kind: MilestoneKind) -> Option<Rc<Plan>> {
+        let source = Source {
+            version: self.engine.watch().borrow().version,
+            project: self.selected?,
+            kind,
+            today: today(),
         };
-        let day = today();
+        if let Some((from, plan)) = &self.milestones.as_ref()?.plan
+            && *from == source
+        {
+            return Some(plan.clone());
+        }
+        let plan = Rc::new(self.read_milestones(&source));
+        let screen = self.milestones.as_mut()?;
+        screen.plan = Some((source, plan.clone()));
+        screen.inside.clear();
+        Some(plan)
+    }
+
+    fn read_milestones(&self, from: &Source) -> Plan {
         let model = self.engine.model();
-        let slots = super::project_header::avatar_slots(&model);
-        let mut all: Vec<_> = model
-            .planned(project, kind)
-            .into_iter()
+        let mut tasks = model.tasks_by(from.kind);
+        let all = model.planned(from.project, from.kind).into_iter();
+        let all: Vec<_> = all
             .map(|row| {
-                let tasks = model.tasks_of(row);
+                let tasks = tasks.remove(&row.id).unwrap_or_default();
                 let (done, total) = model.progress_of(&tasks);
                 let dates = (row.target, row.released);
-                Planned {
-                    reach: milestone_reach(kind, dates, (done, total), day),
-                    tasks: card::tasks(&model, &tasks, &slots),
+                Rc::new(Planned {
+                    reach: milestone_reach(from.kind, dates, (done, total), from.today),
+                    tasks: tasks.iter().map(|task| task.id).collect(),
                     row: row.clone(),
                     done,
                     total,
-                }
+                })
             })
             .collect();
-        all.sort_by_key(|one| {
-            let target = one.row.target.map_or(i32::MAX, Day::days);
-            // The newest release first.
-            let went = one.row.released.map(|day| std::cmp::Reverse(day.days()));
-            (one.reach, went, target)
+        let counts = KINDS.map(|kind| {
+            if kind == from.kind {
+                all.len()
+            } else {
+                model.planned(from.project, kind).len()
+            }
         });
-        all
+        Plan { all, counts }
+    }
+
+    /// The task rows of an open one, made once per change.
+    fn rows_inside(&mut self, one: &Planned) -> Vec<Rc<card::Task>> {
+        let id = one.row.id;
+        let kept = (self.milestones.as_ref()).and_then(|screen| screen.inside.get(&id));
+        if let Some(rows) = kept {
+            return rows.clone();
+        }
+        let rows = {
+            let model = self.engine.model();
+            let slots = project_header::avatar_slots(&model);
+            let tasks = one.tasks.iter().filter_map(|id| model.issue(*id));
+            card::tasks(&model, &tasks.collect::<Vec<_>>(), &slots)
+        };
+        if let Some(screen) = &mut self.milestones {
+            screen.inside.insert(id, rows.clone());
+        }
+        rows
+    }
+
+    fn fold_reach(&mut self, reach: Reach, away: bool, cx: &mut Context<Self>) {
+        if let Some(screen) = &mut self.milestones {
+            screen.folds.insert(reach, away);
+            cx.notify();
+        }
     }
 }
 
@@ -250,17 +381,22 @@ pub(super) fn render(
     let page = tokens::page(p.mode);
     let project = this.selected?;
     let may = this.may_set_dates(project);
-    let counts = KINDS.map(|kind| this.engine.model().planned(project, kind).len());
+    let plan = this.milestone_plan(kind)?;
     let new = may.then(|| new_button("milestones-new", kind, &page, cx).into_any_element());
     let header = project_header::top(this, project, ("milestones-team", new), window, &p, cx);
-    let tabs = tabs(this, kind, counts, &p, cx);
-    let planned = this.planned(kind);
-    let body = if planned.is_empty() {
+    let none = plan.all.is_empty();
+    let mut bar = tabs(this, kind, plan.counts, &p, cx);
+    if !none {
+        bar = bar.children(filter::bar(this, &plan.all, window, &p, cx));
+    }
+    let body = if none {
         empty(kind, may, &page, cx).into_any_element()
     } else {
-        let list = groups(this, planned, (kind, may), &p, cx);
+        let sections = this.milestones.as_ref()?.sections(&plan.all);
+        let list = groups(this, sections, (kind, may), &p, cx);
         rise("milestones-in", list, 0).into_any_element()
     };
+    let menu = card::right_menu(this, &plan.all, may, &p, cx);
     let screen = this.milestones.as_ref()?;
     Some(
         div()
@@ -283,9 +419,10 @@ pub(super) fn render(
                     .flex_col()
                     .gap(px(18.))
                     .child(header)
-                    .child(tabs)
+                    .child(bar)
                     .child(body),
             )
+            .children(menu)
             .into_any_element(),
     )
 }
@@ -305,7 +442,7 @@ fn new_button(
         .child(new)
 }
 
-/// Milestones or Releases with how many there are, and what the chosen kind is.
+/// Milestones or Releases, with how many there are.
 fn tabs(
     this: &Workspace,
     now: MilestoneKind,
@@ -343,22 +480,14 @@ fn tabs(
     div()
         .flex()
         .flex_wrap()
+        .justify_end()
         .items_center()
-        .gap_x(px(16.))
-        .gap_y(px(10.))
+        .gap(px(10.))
         .child(
             segmented::track("milestones-tabs", label, Size::Large, p.mode)
+                .mr_auto()
                 .flex_none()
                 .children(tabs),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(260.))
-                .max_w(px(640.))
-                .text_size(px(12.5))
-                .text_color(page.mu)
-                .child(words(now).line),
         )
 }
 
@@ -371,14 +500,11 @@ fn empty(
 ) -> Div {
     let words = words(kind);
     let next = if may {
-        format!(
-            "Make one, then add tasks to it here or in any task’s {} field.",
-            words.field
-        )
+        words.line.to_owned()
     } else {
         format!(
-            "The project’s lead and the workspace’s admins make {}.",
-            words.many
+            "{} The project’s lead and the workspace’s admins make {}.",
+            words.line, words.many
         )
     };
     let button = may.then(|| new_button("milestones-first", kind, page, cx));
@@ -421,54 +547,105 @@ fn empty(
         .children(button.map(|button| div().mt(px(12.)).child(button)))
 }
 
-/// Late, Upcoming, No date yet and Reached, each with its cards.
+/// Late, Upcoming, No date yet and Reached: each folds, and has its rows in one card.
 fn groups(
     this: &mut Workspace,
-    planned: Vec<Planned>,
+    sections: Vec<filter::Section>,
     (kind, may): (MilestoneKind, bool),
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
-    let mut sections: BTreeMap<Reach, Vec<AnyElement>> = BTreeMap::new();
-    for one in planned {
-        let cards = sections.entry(one.reach).or_default();
-        cards.push(card::draw(this, one, may, p, cx));
+    let list = div().id("planned").flex().flex_col().gap(px(20.));
+    if sections.is_empty() {
+        return list.child(kit::card(&page).child(kit::nothing(
+            "Nothing here",
+            "Try a different filter or search.",
+            &page,
+        )));
     }
     let sections: Vec<_> = sections
         .into_iter()
-        .map(|(reach, cards)| {
-            let (name, count) = (heading(reach, kind), cards.len());
-            let head = div()
-                .id(name)
-                .role(Role::Heading)
-                .aria_label(format!("{name}, {count}"))
+        .map(|section| {
+            let head = section_head(this, &section, kind, &page, cx);
+            let open = section.open;
+            let rows = section.rows.into_iter().filter(|_| open).enumerate();
+            let rows: Vec<_> = rows
+                .map(|(at, one)| card::draw(this, &one, (may, at == 0), p, cx))
+                .collect();
+            let card = open.then(|| kit::card(&page).children(rows));
+            div()
                 .flex()
+                .flex_col()
                 .gap(px(8.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if reach == Reach::Late {
-                    page.bad_fg
-                } else {
-                    page.tx3
-                })
-                .child(name)
-                .child(
-                    div()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(page.mu)
-                        .child(count.to_string()),
-                );
-            let list = div().flex().flex_col().gap(px(10.));
-            list.child(head).children(cards)
+                .child(head)
+                .children(card)
         })
         .collect();
-    div()
-        .id("planned")
+    list.children(sections)
+}
+
+/// A heading with how many there are: a press folds its rows away or opens them.
+fn section_head(
+    this: &mut Workspace,
+    section: &filter::Section,
+    kind: MilestoneKind,
+    page: &tokens::PageColors,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let (reach, open) = (section.reach, section.open);
+    let name = heading(reach, kind);
+    let id = SharedString::from(format!("milestones-fold-{name}"));
+    let focus = this.sidebar.keyed(&id, cx);
+    let (selector, hov) = (id.to_string(), page.hov);
+    let ink = if reach == Reach::Late {
+        page.bad_fg
+    } else {
+        page.tx3
+    };
+    let label = format!("{name}, {}", section.count);
+    let fold = div()
+        .id(id)
+        .debug_selector(move || selector)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_expanded(open)
+        .track_focus(&focus)
+        .h(px(28.))
+        .pl(px(6.))
+        .pr(px(9.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
         .flex()
-        .flex_col()
-        .gap(px(24.))
-        .children(sections)
+        .items_center()
+        .gap(px(7.))
+        .cursor_pointer()
+        .hover(move |fold| fold.bg(hov))
+        .focus_visible(|fold| fold.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, _, cx| this.fold_reach(reach, open, cx)))
+        .child(motion::fold(
+            ("milestones-chevron", reach as usize),
+            open,
+            12.,
+            page.mu,
+        ))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(name),
+        )
+        .child(
+            div()
+                .font_features(theme::tabular())
+                .text_size(px(13.))
+                .text_color(page.mu)
+                .child(section.count.to_string()),
+        );
+    let head = div().id(name).role(Role::Heading).aria_label(label);
+    div().flex().child(head.child(fold))
 }
 
 #[cfg(test)]
