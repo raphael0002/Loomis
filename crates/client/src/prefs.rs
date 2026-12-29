@@ -368,6 +368,28 @@ impl Prefs {
         Ok(())
     }
 
+    /// How this person last looked at the documents of a project: a number of the app's own.
+    pub fn docs_look(&self, project: ProjectId) -> Option<u8> {
+        let kept = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [docs_key(project)],
+                |row| row.get::<_, f64>(0),
+            )
+            .ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "it was stored from a u8, and anything else comes out as some other look"
+        )]
+        Some(kept as u8)
+    }
+
+    pub fn set_docs_look(&mut self, project: ProjectId, look: u8) -> Result<(), CacheError> {
+        self.set(&docs_key(project), f64::from(look))
+    }
+
     fn set(&self, key: &str, value: f64) -> Result<(), CacheError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -414,6 +436,10 @@ fn load_pins(conn: &Connection) -> Result<Vec<(Pin, i64)>, CacheError> {
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     Ok(pins)
+}
+
+fn docs_key(project: ProjectId) -> String {
+    format!("docs-{project}")
 }
 
 #[cfg(test)]

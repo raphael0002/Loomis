@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, project_id AS \"project_id!\" FROM attachments\n               WHERE archived_at < now() - make_interval(days => $1)\n                 AND kept_from < now() - make_interval(days => $1) AND project_id IS NOT NULL\n               ORDER BY archived_at LIMIT $2",
+  "query": "SELECT id, project_id AS \"project_id!\" FROM attachments\n           WHERE archived_at < now() - make_interval(days => $1)\n             AND kept_from < now() - make_interval(days => $1) AND project_id IS NOT NULL\n           ORDER BY archived_at LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       true
     ]
   },
-  "hash": "37c9d17f254aa18c5db2f0bb508f8310518f46fe940c3f378ade2205db21fd79"
+  "hash": "44fd79db34dcbc5da8fdd14f80fe7558857f4edb9811b8ccdb65c0bd4c765049"
 }

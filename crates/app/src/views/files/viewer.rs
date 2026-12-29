@@ -386,11 +386,7 @@ impl Workspace {
     fn viewer_files(&self) -> Vec<Item> {
         match self.files.viewer.as_ref().map(|viewer| &viewer.from) {
             Some(From::Task(issue)) => self.task_files(*issue),
-            Some(From::Project(project)) => {
-                let model = self.engine.model();
-                let files = model.documents(*project).into_iter();
-                files.map(Item::stored).collect()
-            }
+            Some(From::Project(project)) => self.docs_files(*project),
             Some(From::Chat(files)) => {
                 let model = self.engine.model();
                 let there = |item: &&Item| match item.home {

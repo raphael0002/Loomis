@@ -282,6 +282,13 @@ pub(in crate::views) fn bulk_bar(
     .on_click(cx.listener(|this, _, window, cx| {
         this.clear_page_picks(window, cx);
     }));
-    let bar = ui::bulk_bar(("bulk", "picked"), count, actions, clear, &page).shadow(ui::lifted(p));
+    let bar = ui::bulk_bar(
+        ("bulk", "picked", "Selected tasks"),
+        count,
+        actions,
+        clear,
+        &page,
+    )
+    .shadow(ui::lifted(p));
     Some(ui::over_foot(motion::pop_in("bulk-in", bar)))
 }

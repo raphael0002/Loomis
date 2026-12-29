@@ -22,7 +22,7 @@ use crate::{
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stands for the channel itself where a draft names its thread.
@@ -359,9 +359,14 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
             |row| matches!(row, Row::Notification(n) if n.comment == Some(comment.id)),
         );
     }
-    if let Row::FilePurged(file) = row {
-        tx.prepare_cached("DELETE FROM rows WHERE kind = 'attachment' AND id = ?1")?
-            .execute([file.id.as_uuid().as_bytes().as_slice()])?;
+    let purged = match row {
+        Row::FilePurged(file) => Some(("attachment", file.id.as_uuid())),
+        Row::FolderPurged(folder) => Some(("folder", folder.id.as_uuid())),
+        _ => None,
+    };
+    if let Some((kind, id)) = purged {
+        tx.prepare_cached("DELETE FROM rows WHERE kind = ?1 AND id = ?2")?
+            .execute((kind, id.as_bytes().as_slice()))?;
         return Ok(());
     }
     let Some((kind, id)) = key(row) else {
@@ -444,14 +449,18 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
             Some(("project_member", id))
         }
         // Threads load when an issue is opened, never from the cache.
-        Row::Comment(_) | Row::Reaction(_) | Row::Purged(_) | Row::FilePurged(_) | Row::Unknown => {
-            None
-        }
+        Row::Comment(_)
+        | Row::Reaction(_)
+        | Row::Purged(_)
+        | Row::FilePurged(_)
+        | Row::FolderPurged(_)
+        | Row::Unknown => None,
         Row::Notification(notification) => Some(("notification", notification.id.as_uuid())),
         Row::Label(label) => Some(("label", label.id.as_uuid())),
         Row::Milestone(milestone) => Some(("milestone", milestone.id.as_uuid())),
         Row::Cycle(cycle) => Some(("cycle", cycle.id.as_uuid())),
         Row::Attachment(attachment) => Some(("attachment", attachment.id.as_uuid())),
+        Row::Folder(folder) => Some(("folder", folder.id.as_uuid())),
         Row::TimeEntry(entry) => Some(("time_entry", entry.id.as_uuid())),
         Row::Repo(repo) => Some(("repo", repo.id.as_uuid())),
         Row::GitLink(link) => Some(("git_link", link.id.as_uuid())),

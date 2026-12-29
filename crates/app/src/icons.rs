@@ -118,6 +118,7 @@ icons! {
     Flag => stroke "1.8", "M5 21V4h11l-2 4l2 4H5";
     // A version's tag, and an arrow back to before.
     Release => stroke "1.8", "M12.6 3H5a2 2 0 0 0-2 2v7.6a2 2 0 0 0 .6 1.4l7.4 7.4a2 2 0 0 0 2.8 0l7.6-7.6a2 2 0 0 0 0-2.8L14 3.6A2 2 0 0 0 12.6 3zM8 8h.01";
+    Folder => stroke "1.8", "M3 18V6.5A1.5 1.5 0 0 1 4.5 5h4.3l2.4 2.8h8.3A1.5 1.5 0 0 1 21 9.3V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z";
     Undo => stroke "1.8", "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3";
     UpDown => stroke "2", "M8 9l4-4l4 4M8 15l4 4l4-4";
     Back => stroke "1.8", "M15 6l-6 6l6 6";

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::scale::px;
 use domain::{
-    ChannelId, CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId,
+    ChannelId, CycleId, Day, FolderId, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId,
     MilestoneKind, Order, Priority, ProjectId, ProjectRole, Reaction, TemplateId, UserId,
     WorkflowStateId,
 };
@@ -85,6 +85,8 @@ pub(super) enum Value {
     Channel(ChannelId),
     /// One's own group of channels.
     Shelf(Option<Uuid>),
+    /// A folder of documents, or the top.
+    Folder(Option<FolderId>),
     /// Ask someone new in.
     Invite,
     /// Go to the page of milestones or releases.

@@ -1696,6 +1696,7 @@ impl Workspace {
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.leave_timeline_popup(window, cx)
             || self.clear_page_picks(window, cx)
+            || self.clear_doc_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
@@ -1768,6 +1769,12 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
     match op {
         Op::UpdateIssue { id, .. } | Op::MoveIssue { id, .. } => refused_edit(model, op, *id),
         Op::LogTime { .. } | Op::UpdateTimeEntry { .. } => refused_time(model, op),
+        Op::CreateFolder {
+            project, parent, ..
+        } => refused_place(model, *project, None, *parent),
+        Op::MoveFolder { id, parent } => model
+            .folder(*id)
+            .and_then(|folder| refused_place(model, folder.project, Some(*id), *parent)),
         Op::CreateProject { .. }
         // The thread offers comment actions only to people who may use them.
         | Op::CreateComment { .. }
@@ -1800,7 +1807,11 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::UpdateMilestone { .. }
         | Op::ArchiveAttachment { .. }
         | Op::RenameAttachment { .. }
+        | Op::MoveAttachment { .. }
         | Op::EraseAttachment { .. }
+        | Op::RenameFolder { .. }
+        | Op::ArchiveFolder { .. }
+        | Op::EraseFolder { .. }
         | Op::PurgeIssue { .. }
         // Timers check EditIssue where they start.
         | Op::StartTimer { .. }
@@ -1926,6 +1937,22 @@ fn in_archived(model: &client::Model, op: &Op) -> bool {
         .is_some_and(|project| project.archived)
 }
 
+/// Why a folder, or a new one, cannot be put there.
+fn refused_place(
+    model: &client::Model,
+    project: ProjectId,
+    what: Option<domain::FolderId>,
+    into: Option<domain::FolderId>,
+) -> Option<&'static str> {
+    use domain::DomainError::{FolderGone, FolderInItself, FolderTooDeep};
+    match model.folders(project).may_put(what, into) {
+        Err(FolderInItself) => Some("A folder cannot be moved into itself."),
+        Err(FolderTooDeep) => Some("Folders can be at most 8 deep."),
+        Err(FolderGone) => Some("That folder is in the trash."),
+        _ => None,
+    }
+}
+
 fn knows(model: &client::Model, file: domain::AttachmentId) -> bool {
     model.attachment(file).is_some()
 }
@@ -1940,7 +1967,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
             .is_some_and(|issue| !issue.archived || patch.archived == Some(false)),
         Op::MoveIssue { id, .. } => model.issue(*id).is_some_and(|issue| !issue.archived),
         Op::PurgeIssue { id } => model.issue(*id).is_some(),
-        Op::ArchiveAttachment { id, .. } | Op::RenameAttachment { id, .. } => knows(model, *id),
+        Op::ArchiveAttachment { id, .. }
+        | Op::RenameAttachment { id, .. }
+        | Op::MoveAttachment { id, .. } => knows(model, *id),
+        Op::RenameFolder { id, .. } | Op::MoveFolder { id, .. } | Op::ArchiveFolder { id, .. } => {
+            model.folder(*id).is_some()
+        }
         Op::SaveView { id, .. } | Op::ArchiveView { id, .. } => view_open(model, *id),
         Op::SetMemberRole { user, .. }
         | Op::ArchiveMember { user, .. }
@@ -2003,6 +2035,8 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::EraseAttachment { .. }
+        | Op::CreateFolder { .. }
+        | Op::EraseFolder { .. }
         | Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -2115,7 +2149,7 @@ fn plannable(model: &client::Model, item: PlanItem) -> bool {
 fn subject(op: &Op, model: &client::Model) -> Option<String> {
     match op {
         Op::CreateIssue { title, .. } => Some(title.clone()),
-        Op::CreateProject { name, .. } => Some(name.clone()),
+        Op::CreateProject { name, .. } | Op::CreateFolder { name, .. } => Some(name.clone()),
         Op::PostMessage { channel, .. } => Some(format!(
             "Your message {}",
             chat::place_name(model, *channel)
@@ -2131,7 +2165,12 @@ fn subject(op: &Op, model: &client::Model) -> Option<String> {
         }
         Op::ArchiveAttachment { id, .. }
         | Op::RenameAttachment { id, .. }
+        | Op::MoveAttachment { id, .. }
         | Op::EraseAttachment { id } => model.attachment(*id).map(|file| file.name.clone()),
+        Op::RenameFolder { id, .. }
+        | Op::MoveFolder { id, .. }
+        | Op::ArchiveFolder { id, .. }
+        | Op::EraseFolder { id } => model.folder(*id).map(|folder| folder.name.clone()),
         _ => None,
     }
 }
@@ -2350,8 +2389,9 @@ impl Workspace {
         if self.toasts.is_empty() {
             return None;
         }
-        // Over My tasks' bulk bar (`MyTasks.dc.html:288`) and a call's buttons, not on them.
+        // Over the bar of what is picked (`MyTasks.dc.html:288`) and a call's buttons, not on them.
         let over_a_bar = self.choosing_tasks()
+            || self.choosing_docs()
             || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()
@@ -2433,7 +2473,7 @@ fn planning_actions(
         .on_action(cx.listener(move |this, _: &PickRelease, window, cx| release(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
-        .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
+        .on_action(cx.listener(|this, _: &PasteFiles, window, cx| this.paste_here(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             let tasks = this.targets();
             this.archive_or_restore(&tasks, window, cx);

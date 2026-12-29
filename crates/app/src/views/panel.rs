@@ -118,6 +118,8 @@ pub(super) enum Aim {
     Sprint(super::sprints::change::Detail, domain::CycleId),
     /// A project's name, colour, lead or health.
     Project(ProjectId),
+    /// The folder these documents and folders go to.
+    Move(Vec<super::docs::Thing>),
     /// Which archived project to bring back.
     Restore,
 }
@@ -441,6 +443,7 @@ impl Workspace {
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_)
+                | Aim::Move(_)
                 | Aim::Team(_) => true,
                 Aim::Chat(_)
                 | Aim::Currency
@@ -819,6 +822,12 @@ impl Workspace {
             }
             Aim::Planned(id) => return self.planned_task_picked(*id, value, cx),
             Aim::Ship(id) => self.ship_picked(*id, value, cx),
+            Aim::Move(things) => {
+                if let Value::Folder(into) = value {
+                    let things = things.clone();
+                    self.move_docs(&things, into, cx);
+                }
+            }
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
@@ -1187,6 +1196,7 @@ impl Workspace {
             | Value::Channel(_)
             | Value::Shelf(_)
             | Value::OpenPlan(_)
+            | Value::Folder(_)
             | Value::Invite => return None,
         };
         Some(op)

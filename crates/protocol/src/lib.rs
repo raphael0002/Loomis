@@ -63,10 +63,10 @@ pub use ring::{
 pub use row::{
     ActivityField, ActivityRow, AttachmentRow, Billing, BillingRow, BudgetKind, BudgetRow,
     CalendarRow, CommentRow, CurrencyRow, CycleRow, DayOff, DependencyRow, ExpenseRow,
-    FilePurgedRow, GitChecks, GitKind, GitLinkRow, GitState, InvitationRow, InvitationState,
-    IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow, NotificationKind,
-    NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow,
-    RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow,
-    TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind,
-    WeekNoticeRow, WorkspaceEmoji, WorkspaceRow, usual_week,
+    FilePurgedRow, FolderPurgedRow, FolderRow, GitChecks, GitKind, GitLinkRow, GitState,
+    InvitationRow, InvitationState, IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow,
+    NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow,
+    ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow,
+    TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow,
+    WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceEmoji, WorkspaceRow, usual_week,
 };

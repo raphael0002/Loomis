@@ -7,13 +7,16 @@ use axum::{
     extract::{Path, State},
 };
 use domain::{
-    AttachmentId, ChannelId, FileKind, IssueId, MessageId, ProjectId, UserId, WorkspaceId,
-    can_change_file_rules,
+    AttachmentId, ChannelId, FileKind, FolderId, IssueId, MessageId, ProjectId, UserId,
+    WorkspaceId, can_change_file_rules,
 };
 use protocol::{FileEntry, FileListing, FileShare, FileTotals, ListedFiles};
 use uuid::Uuid;
 
-use super::{rules::rules, work};
+use super::{
+    rules::rules,
+    work::{self, Gone},
+};
 use crate::{
     api::ApiError,
     audit::{self, Kind},
@@ -253,24 +256,18 @@ pub(crate) async fn empty_trash(
         let writer = state.hub.writer(workspace).await;
         let mut tx = db::begin_write(&state.pool, workspace).await?;
         let (projects, _) = reach(&keeper(&mut tx, &session).await?);
-        let files = sqlx::query!(
-            r#"SELECT id, project_id AS "project_id!" FROM attachments
-               WHERE archived_at IS NOT NULL AND project_id = ANY($1)
-               ORDER BY archived_at LIMIT $2 FOR UPDATE"#,
-            &projects,
-            work::BATCH
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        let files: Vec<_> = (files.into_iter())
-            .map(|file| (file.id, ProjectId::from_uuid(file.project_id)))
-            .collect();
-        if files.is_empty() {
+        let trash = next_in_trash(&mut tx, &projects).await?;
+        if trash.files.is_empty() && trash.folders.is_empty() {
             return Ok(Json(erased));
         }
-        let changes = work::erase(&mut tx, workspace, &files).await?;
-        let gone = u32::try_from(files.len()).unwrap_or(u32::MAX);
-        let files = if gone == 1 { "file" } else { "files" };
+        let changes = work::erase(&mut tx, workspace, Some(session.user), &trash).await?;
+        let gone = u32::try_from(trash.files.len()).unwrap_or(u32::MAX);
+        let files = match (trash.folders.is_empty(), gone) {
+            (true, 1) => "file",
+            (true, _) => "files",
+            (false, 1) => "file in a folder",
+            (false, _) => "files in a folder",
+        };
         // Without names: whoever reads the log may not be in the project.
         let what = format!("emptied the trash of files: {gone} {files} erased for good");
         audit::record(&mut tx, workspace, session.by(), Kind::Security, &what).await?;
@@ -283,4 +280,36 @@ pub(crate) async fn empty_trash(
         committed?;
         erased = erased.saturating_add(gone);
     }
+}
+
+/// The next files in the trash of `projects`, or else a folder with all that lies in it.
+async fn next_in_trash(tx: &mut Tx, projects: &[Uuid]) -> Result<Gone, ApiError> {
+    let files = sqlx::query!(
+        r#"SELECT id, project_id AS "project_id!" FROM attachments
+           WHERE archived_at IS NOT NULL AND project_id = ANY($1)
+           ORDER BY archived_at LIMIT $2 FOR UPDATE"#,
+        projects,
+        work::BATCH
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    if !files.is_empty() {
+        return Ok(Gone {
+            files: (files.iter())
+                .map(|file| (file.id, ProjectId::from_uuid(file.project_id)))
+                .collect(),
+            ..Gone::default()
+        });
+    }
+    let folder = sqlx::query_scalar!(
+        "SELECT id FROM folders WHERE archived_at IS NOT NULL AND project_id = ANY($1) \
+         ORDER BY archived_at LIMIT 1",
+        projects
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(match folder {
+        Some(folder) => Gone::with_folder(tx, FolderId::from_uuid(folder)).await?,
+        None => Gone::default(),
+    })
 }
