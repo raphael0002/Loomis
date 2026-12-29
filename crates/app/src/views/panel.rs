@@ -113,7 +113,7 @@ pub(super) enum Aim {
     /// Until when I am not to be disturbed.
     Quiet,
     /// Which template a new issue starts from, in a project.
-    NewIssue(ProjectId),
+    NewIssue,
     /// The template a repeat is for, in a project.
     RepeatTemplate(ProjectId),
     /// The interval of a repeat, in days.
@@ -442,7 +442,7 @@ impl Workspace {
                 | Aim::Planned(_)
                 | Aim::Ship(_)
                 | Aim::Repo(_)
-                | Aim::NewIssue(_)
+                | Aim::NewIssue
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
@@ -844,20 +844,15 @@ impl Workspace {
                     return;
                 }
             }
-            Aim::NewIssue(project) => {
-                let project = *project;
-                match value {
-                    Value::Template(template) => {
-                        self.make_issue_from_template(template, cx);
-                    }
-                    Value::NewIssue => {
-                        self.close_picker(window, cx);
-                        self.open_new_issue("", None, window, cx);
-                        return;
-                    }
-                    _ => {}
+            Aim::NewIssue => match value {
+                Value::Template(template) => self.make_issue_from_template(template, cx),
+                Value::NewIssue => {
+                    self.close_picker(window, cx);
+                    self.open_new_issue("", None, window, cx);
+                    return;
                 }
-            }
+                _ => {}
+            },
             Aim::RepeatTemplate(project) => {
                 if let Value::Template(template) = value {
                     let project = *project;
@@ -980,7 +975,7 @@ impl Workspace {
             Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
             Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
             Aim::Project(project) => self.typed_project_name(project, text, cx),
-            Aim::NewIssue(_) => {
+            Aim::NewIssue => {
                 self.close_picker(window, cx);
                 self.open_new_issue(text, None, window, cx);
                 return;

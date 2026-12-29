@@ -1350,7 +1350,7 @@ impl Workspace {
                 .map(|(id, name)| planning::plain(name, picker::Value::Template(id)))
                 .chain([planning::plain("Empty task", picker::Value::NewIssue)])
                 .collect();
-            return self.show_picker(panel::Aim::NewIssue(project), window, cx, |window, cx| {
+            return self.show_picker(panel::Aim::NewIssue, window, cx, |window, cx| {
                 picker::Picker::new("New task from", choices, None, window, cx)
             });
         }
