@@ -2,12 +2,12 @@
 use client::{Engine, Hit, Model};
 use domain::{
     Action, CommentId, IssueId, LabelId, PlanItem, can_delete_comment, can_edit_comment,
-    comment_body, creates_cycle, label_color, label_name,
+    comment_body, creates_cycle, done_toggle, label_color, label_name, place,
 };
 use protocol::{CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, permit, sentence};
+use super::{GONE, NOT_ALLOWED, UNEXPECTED, end_of, permit, sentence};
 use crate::{
     message::{Call, Task, Tie},
     screens::View,
@@ -17,6 +17,43 @@ use crate::{
 const OFFERED: usize = 50;
 /// How many the search looks through for them: it knows nothing of who fits.
 const LOOKED_AT: usize = 1_000;
+
+/// A task to another status, or to another place in its own.
+pub(super) fn moved(model: &Model, view: &View, call: &Call) -> Result<Vec<Op>, String> {
+    let issue = |id| permit(model, view, id, Action::EditIssue);
+    Ok(match *call {
+        Call::MoveTask { id, state, before } => {
+            let project = issue(id)?.project;
+            if !view.board(project).iter().any(|row| row.id == state) {
+                return Err(GONE.into());
+            }
+            let column = view.column(state);
+            let keys: Vec<_> = column.iter().map(|row| (row.id, &row.sort_key)).collect();
+            let slot = before.and_then(|before| keys.iter().position(|(id, _)| *id == before));
+            place(&keys, id, slot.unwrap_or(keys.len()))
+                .map(|sort_key| Op::MoveIssue {
+                    id,
+                    state,
+                    sort_key,
+                })
+                .into_iter()
+                .collect()
+        }
+        Call::ToggleDone { id } => {
+            let row = issue(id)?;
+            let board = view.board(row.project);
+            let states: Vec<_> = board.iter().map(|it| (it.id, it.category)).collect();
+            let state = done_toggle(&states, row.state)
+                .ok_or("This project has no status to move it to.")?;
+            vec![Op::MoveIssue {
+                id,
+                state,
+                sort_key: end_of(view, state)?,
+            }]
+        }
+        _ => return Err(UNEXPECTED.into()),
+    })
+}
 
 pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, String> {
     Ok(match call {

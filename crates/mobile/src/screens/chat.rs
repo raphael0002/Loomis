@@ -7,7 +7,9 @@ use domain::{
     Shout, UserId, Writers, can_create_channel, can_delete_message, can_edit_message,
     can_manage_channel, can_mark_message, can_open_direct, can_post, can_shout, mention_handle,
 };
-use protocol::{ChannelRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage};
+use protocol::{
+    ChannelRow, MemberRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage,
+};
 
 use super::View;
 use crate::{
@@ -49,7 +51,7 @@ impl View<'_> {
         }
     }
 
-    fn chat(&self, row: &ChannelRow) -> Chat {
+    pub(super) fn chat(&self, row: &ChannelRow) -> Chat {
         let last = self.last.get_or_init(|| self.model.last_messages());
         let other = self.model.direct_with(row.id);
         let unread = self.unread_chats().get(&row.id);
@@ -128,18 +130,20 @@ impl View<'_> {
                 member.user != me.user
                     && (writes || can_open_direct(&me, member.user, member.status))
             })
-            .filter_map(|member| {
-                let role = self.model.role_of(member).map(|role| role.name.as_str());
-                let title = Some(member.title.as_str()).filter(|title| !title.is_empty());
-                Some(Colleague {
-                    person: self.person(member.user)?,
-                    role: title.or(role).unwrap_or_default().to_owned(),
-                    status: self.model.status(member.user).into(),
-                })
-            })
+            .filter_map(|member| self.colleague(member))
             .collect();
         people.sort_by(|a, b| by_name(&a.person, &b.person));
         people
+    }
+
+    pub(super) fn colleague(&self, member: &MemberRow) -> Option<Colleague> {
+        let role = self.model.role_of(member).map(|role| role.name.as_str());
+        let title = Some(member.title.as_str()).filter(|title| !title.is_empty());
+        Some(Colleague {
+            person: self.person(member.user)?,
+            role: title.or(role).unwrap_or_default().to_owned(),
+            status: self.model.status(member.user).into(),
+        })
     }
 
     /// People to write to with `query` in their name, title or role.
@@ -180,6 +184,7 @@ impl View<'_> {
         let typing = self.model.typing(channel, thread, client::now_ms());
         Some(ChatData {
             chosen: row.writers == Writers::Chosen,
+            writers: self.who_writes(row, place),
             pins: self.model.pins(channel).len(),
             news: new.map_or(0, |first| self.new_since(first)),
             first_new: new.map(|first| first.id),
@@ -187,14 +192,6 @@ impl View<'_> {
                 .as_ref()
                 .filter(|me| can_shout(me, place))
                 .map(|_| self.shout_size(channel)),
-            writers: me
-                .as_ref()
-                .filter(|me| can_manage_channel(me, place, row.creator))
-                .map(|_| WhoWrites {
-                    everyone: row.writers == Writers::Everyone,
-                    people: self.model.chosen_writers(channel),
-                    members: self.people(self.model.channel_members(channel)),
-                }),
             chat: self.chat(row),
             thread,
             root: root.map(|root| self.message(root, place, row.archived)),
@@ -227,6 +224,16 @@ impl View<'_> {
             .filter(|row| row.number >= first.number && row.author != self.model.me())
             .filter(|row| !row.deleted && row.event.is_none())
             .count()
+    }
+
+    /// Who writes in `row`, for someone who may change that.
+    pub(super) fn who_writes(&self, row: &ChannelRow, room: Room) -> Option<WhoWrites> {
+        let me = self.model.actor(None)?;
+        can_manage_channel(&me, room, row.creator).then(|| WhoWrites {
+            everyone: row.writers == Writers::Everyone,
+            people: self.model.chosen_writers(row.id),
+            members: self.people(self.model.channel_members(row.id)),
+        })
     }
 
     fn shout_size(&self, channel: ChannelId) -> ShoutSize {
@@ -443,7 +450,7 @@ impl View<'_> {
     }
 
     /// The text of `row` as the app draws it.
-    fn text(&self, row: &MessageRow) -> Arc<Text> {
+    pub(super) fn text(&self, row: &MessageRow) -> Arc<Text> {
         self.read(&row.text, &row.mentions, row.shout.is_some())
     }
 
@@ -539,6 +546,6 @@ fn files(files: &[MessageFile]) -> Vec<File> {
         .collect()
 }
 
-fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {
+pub(super) fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {
     a.name.cmp(&b.name).then(a.id.cmp(&b.id))
 }

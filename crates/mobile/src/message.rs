@@ -11,11 +11,13 @@ use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod channel;
 mod extras;
 mod files;
 mod listing;
 mod voice;
 
+pub use channel::*;
 pub use extras::*;
 pub use files::*;
 pub use listing::*;
@@ -397,14 +399,31 @@ pub enum Call {
         #[serde(default)]
         until_ms: Option<i64>,
     },
+    /// Its name, topic and how many fit in its call from now on; none is as many as there can be.
+    EditChannel {
+        channel: ChannelId,
+        name: String,
+        topic: String,
+        #[serde(default)]
+        places: Option<u8>,
+    },
+    ArchiveChannel {
+        channel: ChannelId,
+    },
+    /// Without an `Undo`: out of a private channel nobody lets themselves back in.
+    LeaveChannel {
+        channel: ChannelId,
+    },
     /// Rings people into the call of a channel; one other person in the chat with them, which need
     /// not exist yet: its id is what `OpenDirect` would reply. Replies with a list of `NotRung`.
     Ring {
         channel: ChannelId,
         users: Vec<UserId>,
     },
-    /// Makes a private voice channel and rings everyone into it. Replies with `Called`.
+    /// Makes a private voice channel and rings everyone into it. Without a name it is called after
+    /// them. Replies with `Called`.
     CallPeople {
+        #[serde(default)]
         name: String,
         users: Vec<UserId>,
     },
@@ -711,7 +730,13 @@ pub enum Screen {
         #[serde(default)]
         thread: Option<MessageId>,
     },
-    /// A channel's pinned messages; the channel has to be open too.
+    /// What a channel is and what is kept in it.
+    Channel {
+        id: ChannelId,
+    },
+    /// What was decided in every channel this person sees.
+    Decisions,
+    /// A channel's pinned messages; the channel or its chat has to be open too.
     Pins {
         channel: ChannelId,
     },
@@ -750,6 +775,8 @@ pub enum Event {
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
+    Channel(Box<ChannelData>),
+    Decisions(DecisionsData),
     Kept(KeptData),
     Calls(CallsData),
     Voice(Box<VoiceData>),
@@ -1315,6 +1342,10 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
 pub struct Comment {
     pub id: CommentId,
     pub author: Option<Person>,

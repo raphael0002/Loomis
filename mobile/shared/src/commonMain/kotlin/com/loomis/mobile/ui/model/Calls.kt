@@ -132,6 +132,10 @@ sealed interface Door {
 }
 
 /** Someone who was not rung. */
+/** The [channel] made for a call with several people, and those who were not rung. */
+@Serializable
+data class Called(val channel: String, val refused: List<NotRung>)
+
 @Serializable
 data class NotRung(val user: String, val here: Boolean, val why: String)
 

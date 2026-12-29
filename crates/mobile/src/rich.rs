@@ -187,6 +187,13 @@ pub(crate) struct Text {
     tasks: Vec<(String, Option<IssueId>)>,
 }
 
+impl Text {
+    /// The tasks it names.
+    pub(crate) fn tasks(&self) -> impl Iterator<Item = IssueId> {
+        self.tasks.iter().filter_map(|(_, task)| *task)
+    }
+}
+
 /// The texts of one round of drawing. One that was in the round before is not read again, unless
 /// a name in it means something else now.
 #[derive(Default)]

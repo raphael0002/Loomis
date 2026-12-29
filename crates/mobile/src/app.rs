@@ -43,8 +43,9 @@ use crate::{
     screens::View,
     vault,
     writes::{
-        GONE, UNEXPECTED, back, belong, create_channel, create_project, create_task, draft,
-        make_label, open_direct, ops, read_chat, save_draft, save_view, task_from_message, ties,
+        GONE, UNEXPECTED, back, belong, call_name, create_channel, create_project, create_task,
+        draft, make_label, open_direct, ops, read_chat, save_draft, save_view, task_from_message,
+        ties,
     },
 };
 
@@ -143,7 +144,7 @@ impl App {
     /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
     pub fn call(&self, id: i64, call: &[u8]) {
         let mail = match serde_json::from_slice(call) {
-            Ok(call) => Mail::Call(id, call),
+            Ok(call) => Mail::Call(id, Box::new(call)),
             Err(error) => Mail::Answer(id, Err(format!("Loomis did not understand: {error}"))),
         };
         // Closed only while the process ends.
@@ -191,7 +192,7 @@ const fn not_shown(show: Show, error: &AuthError) -> &'static str {
 }
 
 enum Mail {
-    Call(i64, Call),
+    Call(i64, Box<Call>),
     Answer(i64, Answer),
     /// What is left to do for a call before its answer.
     Rest(i64, extras::Rest),
@@ -252,6 +253,7 @@ struct Live {
     watching: AbortHandle,
     /// What the engine was told is on screen.
     chat: Option<(ChannelId, Option<MessageId>)>,
+    decisions: bool,
     insights: Vec<InsightsOf>,
     /// Messages the open chat names that were asked for on this connection.
     asked: HashSet<MessageId>,
@@ -416,7 +418,7 @@ impl Desk {
     fn handle(&mut self, mail: Mail) {
         match mail {
             Mail::Call(id, call) => {
-                if let Some(answer) = self.call(id, call) {
+                if let Some(answer) = self.call(id, *call) {
                     self.answer(id, answer);
                 }
             }
@@ -688,6 +690,7 @@ impl Desk {
             last,
             watching: watching.abort_handle(),
             chat: None,
+            decisions: false,
             insights: Vec::new(),
             asked: HashSet::new(),
             current: None,
@@ -850,9 +853,9 @@ impl Desk {
                     let mut event = view.screen(screen);
                     match &mut event {
                         Event::Chat(chat) => {
-                            chat.going = live.parcels.into_chat(chat.chat.id, chat.thread);
+                            chat.going = live.parcels.to_chat(chat.chat.id, chat.thread);
                         }
-                        Event::Task(task) => task.going = live.parcels.onto_task(task.task.id),
+                        Event::Task(task) => task.going = live.parcels.to_task(task.task.id),
                         _ => {}
                     }
                     (Some(screen), event)
@@ -915,13 +918,18 @@ impl Desk {
             _ => None,
         });
         let chat = self.open_chat();
+        let decisions = chat.is_none() && self.screens.contains(&Screen::Decisions);
         if let Some(live) = &mut self.live {
             live.engine.open_thread(task);
-            if live.chat != chat {
-                live.chat = chat;
+            if (live.chat, live.decisions) != (chat, decisions) {
+                (live.chat, live.decisions) = (chat, decisions);
                 live.asked.clear();
                 let (channel, thread) = chat.unzip();
-                live.engine.open_chat(channel, thread.flatten());
+                if decisions {
+                    live.engine.open_decisions();
+                } else {
+                    live.engine.open_chat(channel, thread.flatten());
+                }
             }
         }
     }
@@ -930,6 +938,7 @@ impl Desk {
     fn open_chat(&self) -> Option<(ChannelId, Option<MessageId>)> {
         self.screens.iter().rev().find_map(|screen| match screen {
             Screen::Chat { channel, thread } => Some((*channel, *thread)),
+            Screen::Channel { id } => Some((*id, None)),
             _ => None,
         })
     }
@@ -1119,7 +1128,7 @@ impl Desk {
                 });
             }
             Call::CallPeople { name, users } => {
-                let name = domain::channel_name(&name).map_err(|_| "Give the call a name.")?;
+                let name = call_name(&engine.model(), &name, &users)?;
                 let names = first_names(engine, &users);
                 let (channel, asked) = engine.call_people(name, users);
                 self.reply(id, asked, move |refused| {
@@ -1404,6 +1413,43 @@ impl Desk {
                 live.engine.close_ring(channel, user);
                 Ok(DONE)
             }
+            Call::ReactMessage { id, emoji, on } => self.react(id, &emoji, on),
+            Call::Undo => {
+                let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
+                self.mutate(step)?;
+                self.undo.pop();
+                Ok(DONE)
+            }
+            Call::TiesFor { task, tie, query } => done(ties(&live.engine, task, tie, &query)),
+            Call::LeaveChannel { channel } => {
+                let user = live.engine.model().me();
+                let on = false;
+                self.mutate(vec![Op::SetChannelMember { channel, user, on }])?;
+                Ok(DONE)
+            }
+            Call::ShowAs { project, showing } => {
+                let live = self.live.as_mut().ok_or(SIGN_IN)?;
+                live.showings.insert(project, showing);
+                Ok(DONE)
+            }
+            call @ (Call::LoadOlderMessages { .. }
+            | Call::Typing { .. }
+            | Call::FindMessage { .. }
+            | Call::WhoReacted { .. }
+            | Call::Emoji { .. }
+            | Call::FindEmoji { .. }
+            | Call::OftenUsed
+            | Call::UsedEmoji { .. }
+            | Call::Draft { .. }
+            | Call::SaveDraft { .. }) => in_chat(&live.engine, call),
+            other => self.make(other),
+        }
+    }
+
+    /// The calls that write. Those that make something answer with its id.
+    fn make(&mut self, call: Call) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        match call {
             Call::OpenDirect { user } => {
                 let (id, ops) = open_direct(&live.engine, user)?;
                 self.mutate(ops)?;
@@ -1424,13 +1470,6 @@ impl Desk {
                 self.mutate(ops)?;
                 done(task)
             }
-            Call::ReactMessage { id, emoji, on } => self.react(id, &emoji, on),
-            Call::Undo => {
-                let step = self.undo.last().ok_or("Nothing to undo.")?.clone();
-                self.mutate(step)?;
-                self.undo.pop();
-                Ok(DONE)
-            }
             call @ Call::CreateTask { .. } => {
                 let (id, ops) = create_task(&live.engine, call)?;
                 self.mutate(ops)?;
@@ -1440,12 +1479,6 @@ impl Desk {
                 let (id, op) = create_project(&live.engine, &name, key, color)?;
                 self.mutate(vec![op])?;
                 done(id)
-            }
-            Call::TiesFor { task, tie, query } => done(ties(&live.engine, task, tie, &query)),
-            Call::ShowAs { project, showing } => {
-                let live = self.live.as_mut().ok_or(SIGN_IN)?;
-                live.showings.insert(project, showing);
-                Ok(DONE)
             }
             call @ Call::SaveView { .. } => {
                 let (id, op) = save_view(&live.engine, call)?;
@@ -1461,16 +1494,6 @@ impl Desk {
                 let ops = ops(&live.engine, call)?;
                 self.make_plan(ops)
             }
-            call @ (Call::LoadOlderMessages { .. }
-            | Call::Typing { .. }
-            | Call::FindMessage { .. }
-            | Call::WhoReacted { .. }
-            | Call::Emoji { .. }
-            | Call::FindEmoji { .. }
-            | Call::OftenUsed
-            | Call::UsedEmoji { .. }
-            | Call::Draft { .. }
-            | Call::SaveDraft { .. }) => in_chat(&live.engine, call),
             other => {
                 let ops = ops(&live.engine, other)?;
                 self.edit(ops)

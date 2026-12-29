@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,7 +67,6 @@ import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
-import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
@@ -153,30 +154,32 @@ internal fun ListingView(project: ProjectRef?, list: LazyListState, fresh: Any, 
         picked = chosen.map { it.id }.toggled(task.id)
     }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = choosing) { picked = emptyList() }
-    Box {
-        TabPage("Tasks", LocalSession.current.loaded, list, fresh, bottom = LocalBottomSpace.current + if (choosing) CHOSEN else 0.dp) {
-            head()
-            if (data == null) return@TabPage item("wait list") { Skeleton() }
-            item("show") { ShowBar(data.showing, sheets, list = true) }
-            if (data.groups.isEmpty()) item("nothing") { Nothing(data) }
-            data.groups.forEach { group ->
-                item("group ${group.key}") { GroupHead(group, data.showing.group, moves()) }
-                items(group.tasks, key = { it.id }) { task ->
-                    TaskRow(
-                        task,
-                        data.today,
-                        { if (choosing) pick(task) else go.task(task.id) },
-                        { pick(task) },
-                        moves(),
-                        about = listOfNotNull(task.key, task.assignee?.first).joinToString(", "),
-                        chosen = if (choosing) task in chosen else null,
-                        holdLabel = "Choose several",
-                    )
-                }
-                item("end ${group.key}") { Spacer(Modifier.height(18.dp)) }
+    val now by rememberUpdatedState(chosen)
+    DisposableEffect(choosing) {
+        if (choosing) place.instead = { ChosenBar(now, sheets) { picked = emptyList() } }
+        onDispose { place.instead = null }
+    }
+    TabPage("Tasks", LocalSession.current.loaded, list, fresh) {
+        head()
+        if (data == null) return@TabPage item("wait list") { Skeleton() }
+        item("show") { ShowBar(data.showing, sheets, list = true) }
+        if (data.groups.isEmpty()) item("nothing") { Nothing(data) }
+        data.groups.forEach { group ->
+            item("group ${group.key}") { GroupHead(group, data.showing.group, moves()) }
+            items(group.tasks, key = { it.id }) { task ->
+                TaskRow(
+                    task,
+                    data.today,
+                    { if (choosing) pick(task) else go.task(task.id) },
+                    { pick(task) },
+                    moves(),
+                    about = listOfNotNull(task.key, task.assignee?.first).joinToString(", "),
+                    chosen = if (choosing) task in chosen else null,
+                    holdLabel = "Choose several",
+                )
             }
+            item("end ${group.key}") { Spacer(Modifier.height(18.dp)) }
         }
-        if (choosing) ChosenBar(chosen, sheets, Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = LocalBottomSpace.current - 17.dp)) { picked = emptyList() }
     }
     if (project != null) ListSheets(project.id, sheets, place)
     if (data != null) SeveralSheets(chosen, data, sheets) { picked = emptyList() }
@@ -206,9 +209,6 @@ internal fun SprintPicker(task: Task, onClosed: () -> Unit) {
         foot = { if (all.isEmpty()) Quiet("This project has no sprints yet.", Modifier.padding(12.dp), 15f) },
     )
 }
-
-/** The bar with what can be done to the chosen tasks, and the space it needs. */
-private val CHOSEN = 72.dp
 
 private val ListGroup.key: String get() = state?.id ?: person?.id ?: priority?.name ?: name
 
@@ -316,7 +316,7 @@ private fun Facets(data: ListData, showing: Showing, set: (Showing) -> Unit) {
     Facet("Assignee", options.people + null) { person ->
         ChipButton(person?.name ?: "Nobody", person?.id in showing.assignees, { set(showing.copy(assignees = showing.assignees.toggled(person?.id))) })
     }
-    Facet("Priority", Priority.entries) { ChipButton(it.label, it in showing.priorities, { set(showing.copy(priorities = showing.priorities.toggled(it))) }) }
+    Facet("Priority", Priority.entries - Priority.None + Priority.None) { ChipButton(it.label, it in showing.priorities, { set(showing.copy(priorities = showing.priorities.toggled(it))) }) }
     Facet("Due", DueGroup.entries) { ChipButton(it.title, it in showing.due, { set(showing.copy(due = showing.due.toggled(it))) }) }
     if (options.labels.isNotEmpty()) {
         Facet("Label", options.labels) {
@@ -351,7 +351,7 @@ private fun ViewsSheet(data: ListData, sheets: Sheets<ListOver>, onOpen: (SavedV
             }
             if (now != null) {
                 SheetRow("Show everything again") { actions.show(data.project.id, Showing()); close() }
-                SheetRow("Save changes to “${now.name}”", mark = { Icon(Icons.Check, null, Modifier.size(20.dp)) }) {
+                if (data.showing != now.showing) SheetRow("Save changes to “${now.name}”", mark = { Icon(Icons.Check, null, Modifier.size(20.dp)) }) {
                     actions.send(Call.SaveView(data.project.id, now.id, now.name, data.showing, now.layout), "View saved")
                     close()
                 }
@@ -397,12 +397,13 @@ private fun SaveViewSheet(data: ListData, layout: Layout, onClosed: () -> Unit) 
     }
 }
 
+/** What can be done to the chosen tasks. */
 @Composable
-private fun ChosenBar(chosen: List<Task>, sheets: Sheets<ListOver>, modifier: Modifier, onDone: () -> Unit) {
+private fun ChosenBar(chosen: List<Task>, sheets: Sheets<ListOver>, onDone: () -> Unit) {
     val colors = LoomisTheme.colors
     val several = rememberSeveral(chosen, onDone)
     Row(
-        modifier.fillMaxWidth().floats(Corners.Card).background(colors.main, Corners.Card).heightIn(min = 60.dp).padding(horizontal = 6.dp),
+        Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp).fillMaxWidth().floats(Corners.Card).background(colors.main, Corners.Card).heightIn(min = 60.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Icons.Close, "Stop choosing", onDone, tint = colors.onMain)

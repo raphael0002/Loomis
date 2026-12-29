@@ -377,8 +377,7 @@ private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, told: Long? 
 
 /** The menu of a chat: a way to search it, what this person hears about it, and who writes in it for whoever may say so. */
 @Composable
-internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Unit) {
-    val chat: Chat = data.chat
+internal fun BellSheet(chat: Chat, writers: WhoWrites?, onlyChosen: Boolean, onWriters: () -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val here = LocalHere.current
@@ -421,18 +420,17 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
                     actions.send(Call.SetChatRings(chat.id, !chat.rings))
                 }
             }
-            val writers = data.writers
             if (writers != null) {
                 Part("Who can write")
                 SheetRow(if (writers.everyone) "Everyone" else count(writers.people.size, "chosen member"), "Change who writes here") {
                     close()
                     onWriters()
                 }
-            } else if (data.chosen) {
+            } else if (onlyChosen) {
                 Part("Who can write")
                 SheetRow("Only chosen people", onClick = null)
             }
-            if (!chat.joined && writers == null && !data.chosen) Quiet("You are not in this channel, so you hear nothing about it.", Modifier.padding(12.dp), 15f)
+            if (!chat.joined && writers == null && !onlyChosen) Quiet("You are not in this channel, so you hear nothing about it.", Modifier.padding(12.dp), 15f)
         }
     }
 }

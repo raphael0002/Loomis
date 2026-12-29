@@ -203,7 +203,7 @@ internal fun fileSize(bytes: Long): String {
     return "${tenths / 10}.${tenths % 10} MB"
 }
 
-internal fun count(n: Int, what: String): String = if (n == 1) "1 $what" else "$n ${what}s"
+internal fun count(n: Int, what: String, many: String = "${what}s"): String = if (n == 1) "1 $what" else "$n $many"
 
 internal val Person.first: String get() = name.substringBefore(' ')
 

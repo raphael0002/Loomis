@@ -729,7 +729,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                     }
                 }
             }
-            ChatOver.Bell -> if (data != null) BellSheet(data, { sheets.show(ChatOver.Writers) }, sheets::closed)
+            ChatOver.Bell -> if (data != null) BellSheet(data.chat, data.writers, data.chosen, { sheets.show(ChatOver.Writers) }, sheets::closed)
             ChatOver.Writers -> data?.writers?.let { WritersSheet(channel, it, sheets::closed) }
             ChatOver.Poll -> PollSheet(channel, thread, sheets::closed)
             is ChatOver.Remind -> RemindSheet(sheet.message, sheets::closed)
@@ -812,11 +812,16 @@ private fun Go.ring(chat: Chat) {
     if (person == null || chat.inCall.isNotEmpty()) open(Over.Join(chat.id)) else dial(person, chat.status ?: Status(person.presence))
 }
 
-/** Whose chat this is. A press on a person opens what one can do with them. */
+/** Whose chat this is. A press on a person opens what one can do with them, on a channel its page. */
 @Composable
 private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
     val go = LocalGo.current
     val person = chat.person?.takeIf { !answers }
+    val opens: (() -> Unit)? = when {
+        person != null -> ({ go.open(Over.Someone(person.id, chat.id)) })
+        !answers && chat.kind != ChannelKind.Direct -> ({ go.channel(chat.id) })
+        else -> null
+    }
     val about = when {
         answers -> chat.name
         chat.status != null -> chat.status.line(LocalHere.current)
@@ -825,7 +830,7 @@ private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
         else -> count(chat.people, "member")
     }
     Row(
-        modifier.then(if (person == null) Modifier else Modifier.press({ go.open(Over.Someone(person.id, chat.id)) }, Corners.Small, label = "Open ${person.name}"))
+        modifier.then(if (opens == null) Modifier else Modifier.press(opens, Corners.Small, label = "About ${chat.name}"))
             .heightIn(min = 48.dp).padding(horizontal = 4.dp),
         Arrangement.spacedBy(11.dp),
         Alignment.CenterVertically,

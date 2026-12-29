@@ -1,5 +1,6 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.model.Called
 import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.Door
 import com.loomis.mobile.ui.model.Invitee
@@ -588,6 +589,19 @@ class Calling(
         val not = reply.read(ListSerializer(NotRung.serializer())).orEmpty().find { it.user == user }
         // Someone who is in this very call is there already.
         return not == null || not.here || refused(not.why) != null
+    }
+
+    /** Calls several people into a private channel made for that. Nobody joins alone: false when no one was rung. */
+    suspend fun callPeople(name: String, users: List<String>): Boolean {
+        if ((loomis.session.value as? Session.SignedIn)?.link != Link.Online) return refused("You\u2019re offline. Nobody was called.") != null
+        val reply = loomis.call(Call.CallPeople(name, users))
+        val called = reply.read(Called.serializer()) ?: return refused(reply.error) != null
+        val lost = called.refused.filter { !it.here }
+        lost.firstOrNull()?.let { say(it.why) }
+        if (lost.size == users.size) return false
+        val named = loomis.chats.value?.chats?.find { it.id == called.channel }?.name
+        join(called.channel, named ?: name.ifEmpty { "Call" }, direct = false)
+        return true
     }
 
     /** Rings someone into a call, once they are in its channel. */

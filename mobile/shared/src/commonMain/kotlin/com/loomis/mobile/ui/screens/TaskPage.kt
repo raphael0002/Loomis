@@ -485,16 +485,16 @@ private fun Facts(data: TaskData) {
     )
     Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
         facts.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEach { fact ->
                     val act = fact.onClick
                     Column(
-                        Modifier.weight(1f).then(if (act != null) Modifier.press(act, Corners.Control, label = "Change") else Modifier.semantics(mergeDescendants = true) { })
+                        Modifier.weight(1f).fillMaxHeight().then(if (act != null) Modifier.press(act, Corners.Control, label = "Change") else Modifier.semantics(mergeDescendants = true) { })
                             .background(colors.soft, Corners.Control).heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 9.dp),
                         Arrangement.Center,
                     ) {
                         Quiet(fact.name, size = 12.5f)
-                        Text(fact.value, color = fact.color, style = type(15.5f, Medium, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fact.value, color = fact.color, style = type(15.5f, Medium, figures = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -651,7 +651,7 @@ private fun CommentRow(comment: Comment, canComment: Boolean, onAbout: () -> Uni
         Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(comment.author?.first ?: "Former member", Modifier.weight(1f, fill = false).alignByBaseline(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, Strong))
-                Quiet(moment(comment.createdMs, LocalHere.current) + if (comment.edited) ", edited" else "", Modifier.alignByBaseline(), 12.5f)
+                Quiet(moment(comment.createdMs, LocalHere.current) + if (comment.edited && !comment.deleted) ", edited" else "", Modifier.alignByBaseline(), 12.5f)
             }
             Text(
                 if (comment.deleted) AnnotatedString("This comment was removed") else marked(comment.body),

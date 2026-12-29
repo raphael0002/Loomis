@@ -197,13 +197,13 @@ impl Parcels {
         Some(self.all.remove(at))
     }
 
-    pub(crate) fn into_chat(&self, chat: ChannelId, below: Option<MessageId>) -> Vec<Going> {
+    pub(crate) fn to_chat(&self, chat: ChannelId, below: Option<MessageId>) -> Vec<Going> {
         self.going(
             |to| matches!(to, To::Chat { channel, thread, .. } if channel == chat && thread == below),
         )
     }
 
-    pub(crate) fn onto_task(&self, id: IssueId) -> Vec<Going> {
+    pub(crate) fn to_task(&self, id: IssueId) -> Vec<Going> {
         self.going(|to| matches!(to, To::Task { task } if task == id))
     }
 
