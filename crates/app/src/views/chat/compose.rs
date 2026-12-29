@@ -437,7 +437,7 @@ impl Workspace {
                 }
             }
         }
-        let (card, reply) = (composer.card, composer.reply);
+        let card = composer.card;
         let text = match message_text(&raw, !files.is_empty() || card.is_some()) {
             Ok(text) => text.to_owned(),
             // Enter in an empty composer does nothing.
@@ -450,13 +450,8 @@ impl Workspace {
         if !self.can_write(cx) {
             return None;
         }
+        let reply = self.reply_in(place);
         let model = self.engine.model();
-        // One that was deleted meanwhile cannot be answered; the words go all the same.
-        let there = |reply: &Reply| match model.message(reply.to) {
-            Some(first) => !first.deleted && domain::can_reply(place.1, reply.to, first.thread),
-            None => !model.is_absent(reply.to),
-        };
-        let reply = reply.filter(there);
         Some(Op::PostMessage {
             id: super::message_id(),
             channel: place.0,
@@ -470,6 +465,28 @@ impl Workspace {
             reply_to: reply.map(|reply| reply.to),
             quiet: reply.is_some_and(|reply| reply.quiet),
         })
+    }
+
+    /// What is replied to in `place`. One that was deleted meanwhile cannot be answered; what was
+    /// written or said goes all the same.
+    pub(super) fn reply_in(&self, place: Place) -> Option<Reply> {
+        let composer = self.chat.as_ref()?.composers.get(&place)?;
+        let model = self.engine.model();
+        composer
+            .reply
+            .filter(|reply| match model.message(reply.to) {
+                Some(first) => !first.deleted && domain::can_reply(place.1, reply.to, first.thread),
+                None => !model.is_absent(reply.to),
+            })
+    }
+
+    /// The reply in `place` went with a voice message; words that stand there stay.
+    pub(super) fn reply_went(&mut self, place: Place, cx: &mut Context<Self>) {
+        let composers = self.chat.as_mut().map(|chat| &mut chat.composers);
+        if let Some(composer) = composers.and_then(|all| all.get_mut(&place)) {
+            composer.reply = None;
+            self.keep_draft(place, cx);
+        }
     }
 
     /// Sends what stands in `place`; asks first when it tells many people at once.

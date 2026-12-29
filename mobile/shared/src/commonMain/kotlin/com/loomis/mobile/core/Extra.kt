@@ -71,10 +71,16 @@ sealed interface Extra : Call {
     @SerialName("FinishVoice")
     data class FinishVoice(val path: String) : Extra
 
-    /** Sends a file that [FinishVoice] made. */
+    /** Sends a file that [FinishVoice] made, about the message [replyTo], whose author hears nothing when [quiet]. */
     @Serializable
     @SerialName("SendVoice")
-    data class SendVoice(val channel: String, val thread: String?, val path: String) : Extra
+    data class SendVoice(
+        val channel: String,
+        val thread: String?,
+        val path: String,
+        val replyTo: String? = null,
+        val quiet: Boolean = false,
+    ) : Extra
 
     /** Replies with the path of a spoken message on this phone. */
     @Serializable

@@ -783,6 +783,11 @@ pub enum Op {
         thread: Option<MessageId>,
         file: AttachmentId,
         voice: VoiceNote,
+        /// As in `PostMessage`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
     },
     /// A message that asks everyone; its text is the question.
     PostPoll {

@@ -682,7 +682,15 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             end = if (edits) {
                 null
             } else {
-                { TapeButton(tape, channel, thread, grip) }
+                {
+                    TapeButton(tape, grip) { sent ->
+                        val message = about
+                        tape.send(channel, thread, message, message != null && quiet) {
+                            if (about == message) about = null
+                            sent()
+                        }
+                    }
+                }
             },
         ) {
             IconAction(Icons.Attach, "Attach", { sheets.show(ChatOver.Attach) }, size = 25.dp)

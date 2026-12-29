@@ -77,6 +77,10 @@ pub enum Extra {
         #[serde(default)]
         thread: Option<MessageId>,
         path: String,
+        #[serde(default)]
+        reply_to: Option<MessageId>,
+        #[serde(default)]
+        quiet: bool,
     },
     /// Replies with the path of a spoken message on this phone.
     HearVoice {

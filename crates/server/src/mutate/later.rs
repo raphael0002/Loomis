@@ -40,7 +40,13 @@ impl Write {
                 thread,
                 file,
                 voice,
-            } => self.post_voice(id, (channel, thread), file, &voice).await,
+                reply_to,
+                quiet,
+            } => {
+                let reply = (reply_to, quiet);
+                self.post_voice(id, (channel, thread), (file, &voice), reply)
+                    .await
+            }
             Op::PostPoll { .. } => self.post_poll(op).await,
             Op::Vote { id, chosen } => self.vote(id, &chosen).await,
             Op::ClosePoll { id } => self.close_poll(id).await,
@@ -56,8 +62,8 @@ impl Write {
         &mut self,
         id: MessageId,
         (channel, thread): (ChannelId, Option<MessageId>),
-        file: AttachmentId,
-        voice: &VoiceNote,
+        (file, voice): (AttachmentId, &VoiceNote),
+        (reply_to, quiet): (Option<MessageId>, bool),
     ) -> Result<(), MutationError> {
         if !is_voice_note(voice.ms, &voice.bars) {
             return Err(reject(RejectCode::Invalid));
@@ -88,8 +94,8 @@ impl Write {
             files: vec![file],
             card: None,
             share: None,
-            reply_to: None,
-            quiet: false,
+            reply_to,
+            quiet,
             shout: None,
         };
         self.post_message(message, None).await

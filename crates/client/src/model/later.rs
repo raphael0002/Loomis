@@ -213,6 +213,8 @@ fn post_voice(me: UserId, rows: &mut Rows, op: &Op) {
         thread,
         file,
         voice,
+        reply_to,
+        quiet,
     } = op
     else {
         return;
@@ -229,8 +231,8 @@ fn post_voice(me: UserId, rows: &mut Rows, op: &Op) {
         files: vec![*file],
         card: None,
         share: None,
-        reply_to: None,
-        quiet: false,
+        reply_to: *reply_to,
+        quiet: *quiet,
         shout: None,
     };
     chat::post(me, rows, &message);

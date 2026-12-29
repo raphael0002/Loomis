@@ -229,13 +229,14 @@ internal class Tape(
         }
     }
 
-    fun send(channel: String, thread: String?, sent: () -> Unit) {
-        if (records) return finish { send(channel, thread, sent) }
+    /** Sends it about the message [replyTo], whose author hears nothing when [quiet]. */
+    fun send(channel: String, thread: String?, replyTo: String? = null, quiet: Boolean = false, sent: () -> Unit) {
+        if (records) return finish { send(channel, thread, replyTo, quiet, sent) }
         val voice = made ?: return
         if (busy) return
         busy = true
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val error = loomis.call(Extra.SendVoice(channel, thread, voice.path)).error
+            val error = loomis.call(Extra.SendVoice(channel, thread, voice.path, replyTo, quiet)).error
             busy = false
             if (error != null) return@launch refuse(error)
             made = null
@@ -409,7 +410,7 @@ internal fun RowScope.TapeBar(tape: Tape, hold: Hold) {
 
 /** Records while it is held, or from one press to the next, which sends. */
 @Composable
-internal fun TapeButton(tape: Tape, channel: String, thread: String?, hold: Hold) {
+internal fun TapeButton(tape: Tape, hold: Hold, onSend: (sent: () -> Unit) -> Unit) {
     val colors = LoomisTheme.colors
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -425,7 +426,7 @@ internal fun TapeButton(tape: Tape, channel: String, thread: String?, hold: Hold
     }
     val send = {
         voices.stop()
-        tape.send(channel, thread) { haptics.confirm() }
+        onSend { haptics.confirm() }
     }
     val letGo by rememberUpdatedState {
         val away = hold.away

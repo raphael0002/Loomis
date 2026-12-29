@@ -6,8 +6,8 @@ use std::{
 
 use client::FilePart;
 use domain::{
-    AttachmentId, ChannelId, MessageId, VOICE_NOTE_MAX_MS, VOICE_NOTE_MIN_MS, VOICE_NOTE_NAME,
-    VOICE_NOTE_RATE, voice_bars, voice_note_ms, voice_note_samples, voice_note_wav,
+    AttachmentId, VOICE_NOTE_MAX_MS, VOICE_NOTE_MIN_MS, VOICE_NOTE_NAME, VOICE_NOTE_RATE,
+    voice_bars, voice_note_ms, voice_note_samples, voice_note_wav,
 };
 use protocol::VoiceNote;
 
@@ -35,19 +35,7 @@ impl Desk {
     }
 
     /// Sends a file that `finish_voice` made.
-    pub(super) fn send_voice(
-        &self,
-        id: i64,
-        channel: ChannelId,
-        thread: Option<MessageId>,
-        path: PathBuf,
-    ) -> Result<(), String> {
-        let to = To::Chat {
-            channel,
-            thread,
-            reply_to: None,
-            quiet: false,
-        };
+    pub(super) fn send_voice(&self, id: i64, to: To, path: PathBuf) -> Result<(), String> {
         may_upload(&self.live.as_ref().ok_or(SIGN_IN)?.engine, &to)?;
         let mail = self.mail.clone();
         self.runtime.spawn_blocking(move || {

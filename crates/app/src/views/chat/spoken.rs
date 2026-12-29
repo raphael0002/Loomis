@@ -366,16 +366,20 @@ impl Workspace {
             *state = State::Waits { note, why };
             return;
         }
+        let reply = self.reply_in(place);
         let op = Op::PostVoice {
             id: message_id(),
             channel: place.0,
             thread: place.1,
             file: note.id,
             voice: note.voice.clone(),
+            reply_to: reply.map(|reply| reply.to),
+            quiet: reply.is_some_and(|reply| reply.quiet),
         };
         if !self.mutate(op, cx) {
             return;
         }
+        self.reply_went(place, cx);
         let send = self.chat.as_mut().map(|chat| chat.place(SEND, cx));
         self.end_talk();
         if let Some(chat) = &mut self.chat {

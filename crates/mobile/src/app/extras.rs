@@ -4,6 +4,7 @@ use protocol::MessageSearch;
 use super::{Answer, DONE, Desk, Mail, SIGN_IN, done};
 use crate::{
     message::{Extra, FoundMessages},
+    parcels::To,
     screens::{View, enough},
     writes::{extra_op, waiting_words},
 };
@@ -41,7 +42,17 @@ impl Desk {
                 channel,
                 thread,
                 path,
-            } => self.send_voice(id, channel, thread, path.into()),
+                reply_to,
+                quiet,
+            } => {
+                let to = To::Chat {
+                    channel,
+                    thread,
+                    reply_to,
+                    quiet,
+                };
+                self.send_voice(id, to, path.into())
+            }
             Extra::HearVoice { id: file } => self.hear_voice(id, file),
             Extra::AddEmoji { .. } | Extra::RemoveEmoji { .. } => self.change_emoji(id, call),
             other => return Some(self.extra_write(other)),
