@@ -222,6 +222,14 @@ private data object CallRoute
 @Serializable
 private data class WatchRoute(val user: String)
 
+/** Those next to the file with the id [at]. All of a very full folder would be more than Android keeps for a page. */
+private fun List<File>.around(at: String): List<File> {
+    val from = (indexOfFirst { it.id == at } - NEAR).coerceAtLeast(0)
+    return subList(from, (from + 2 * NEAR).coerceAtMost(size))
+}
+
+private const val NEAR = 150
+
 /** [files] as JSON: a page can only be asked for with plain words. */
 @Serializable
 private data class FilesRoute(val files: String, val at: String, val task: String?, val project: String?, val page: Int)
@@ -438,7 +446,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 if (nav.currentBackStackEntry?.destination?.hasRoute<WatchRoute>() == true) nav.popBackStack()
             }
             override fun files(files: List<File>, at: String, task: String?, project: String?, page: Int) =
-                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files), at, task, project, page)) { launchSingleTop = true }
+                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files.around(at)), at, task, project, page)) { launchSingleTop = true }
             override fun documents(project: String) = nav.navigate(DocumentsRoute(project)) { launchSingleTop = true }
             override fun storage() = nav.navigate(StorageRoute) { launchSingleTop = true }
             override fun stored(listing: Listing) = nav.navigate(StoredRoute(LoomisJson.encodeToString(listing))) { launchSingleTop = true }
@@ -460,7 +468,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
                 is Screen.Sprints -> "That project is no longer here".takeIf { entry.sprints == screen.id }
                 is Screen.Settings -> "That project is no longer here".takeIf { entry.settings == screen.id }
-                is Screen.Documents -> "That project is no longer here".takeIf { entry.documents == screen.id }
+                is Screen.Documents -> "That project is no longer here".takeIf { screen.id == entry.documents || screen.id == entry.filesOf }
                 is Screen.Timeline -> "That project is no longer here".takeIf { entry.timeline == screen.id }
                 is Screen.Project -> {
                     if (place.project == screen.id) place.project = null
@@ -469,6 +477,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 else -> null
             } ?: return@collect
             nav.popBackStack()
+            // A file of the project lies over its documents.
+            if (screen is Screen.Documents && nav.currentBackStackEntry?.documents == screen.id) nav.popBackStack()
             actions.say(gone)
         }
     }
@@ -660,6 +670,7 @@ private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<T
 private val NavBackStackEntry.timeline: String? get() = if (destination.hasRoute<TimelineRoute>()) toRoute<TimelineRoute>().project else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
 private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
+private val NavBackStackEntry.filesOf: String? get() = if (destination.hasRoute<FilesRoute>()) toRoute<FilesRoute>().project else null
 private val NavBackStackEntry.sprints: String? get() = if (destination.hasRoute<SprintsRoute>()) toRoute<SprintsRoute>().project else null
 private val NavBackStackEntry.settings: String? get() = if (destination.hasRoute<SettingsRoute>()) toRoute<SettingsRoute>().project else null
 private val NavBackStackEntry.channel: String? get() = if (destination.hasRoute<ChannelRoute>()) toRoute<ChannelRoute>().id else null

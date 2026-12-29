@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -109,8 +110,12 @@ import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+
+/** The core forgets how a page was sorted when Android ends the app, while the page itself remembers more: this tells one run from the next. */
+private val RUN = Random.nextLong()
 
 /** The files of a project in their folders. */
 @Composable
@@ -120,13 +125,14 @@ internal fun DocumentsPage(project: String) {
     val prefs = LocalPrefs.current
     val open by loomis.openDocuments.collectAsStateWithLifecycle()
     // It opens at the top, sorted as last time. Back from a file it is as it was left.
-    var ready by rememberSaveable { mutableStateOf(false) }
+    var readyIn by rememberSaveable { mutableStateOf(0L) }
+    val ready = readyIn == RUN
     LaunchedEffect(project) {
         if (ready) return@LaunchedEffect
         val look = prefs.documents(project)
         loomis.call(Call.ShowDocuments(project, look))
         loomis.openDocuments.first { it[project]?.looking == look }
-        ready = true
+        readyIn = RUN
     }
     val data = open[project]?.takeIf { ready }
     Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
@@ -150,6 +156,9 @@ internal class Desk(data: DocumentsData, private val actions: Actions, private v
     /** The files whose name is taken, which wait for a word on what to do. */
     val taken = mutableStateListOf<Clash>()
 
+    /** Nobody sees the page any more, and so no question on it. */
+    var left = false
+
     fun show(next: Looking) {
         if (next.at(null) != looking.at(null)) prefs.keepDocuments(project, next)
         looking = next
@@ -158,7 +167,8 @@ internal class Desk(data: DocumentsData, private val actions: Actions, private v
 
     fun add(file: Picked, folder: String? = looking.folder, same: Same? = null) =
         actions.send(Call.AddDocument(project, folder, file.name, file.path, same)) { reply ->
-            reply.read(Taken.serializer())?.let { taken += Clash(file, folder, it) }
+            val clash = reply.read(Taken.serializer()) ?: return@send
+            if (left) actions.refuse("${file.name} was not added: its name is taken there") else taken += Clash(file, folder, clash)
         }
 }
 
@@ -172,6 +182,10 @@ private fun Documents(data: DocumentsData) {
     val go = LocalGo.current
     val haptics = LocalHaptics.current
     val desk = remember(data.project.id) { Desk(data, actions, prefs) }
+    DisposableEffect(desk) {
+        desk.left = false
+        onDispose { desk.left = true }
+    }
     val sheets = remember { Sheets<DocumentsOver>() }
     val words = rememberTextFieldState()
     LaunchedEffect(data.looking) { desk.looking = data.looking }
@@ -219,7 +233,7 @@ private fun Documents(data: DocumentsData) {
                     documents(data, across, chosen, {
                         when {
                             choosing -> pick(it)
-                            data.looking.trash -> sheets.show(DocumentsOver.About(it))
+                            data.looking.trash -> if (data.canEdit || data.canErase) sheets.show(DocumentsOver.About(it))
                             it is Document.Folder -> place(desk.looking.at(it.id))
                             else -> go.files(data.items.filterIsInstance<Document.Paper>().map { one -> one.file }, it.id, project = data.project.id)
                         }

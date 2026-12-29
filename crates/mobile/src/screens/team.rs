@@ -1,8 +1,9 @@
 //! The people of a workspace, their roles, and who is asked to join.
 use domain::{
-    Actor, FinanceDenied, Held, MembershipStatus, Permission, ProjectRole, Rights, RoleKind,
-    UserId, can_change_role, can_invite, can_invite_as, can_lead, can_manage_member, can_save_role,
-    can_set_lead, can_set_project_role, company_domain, finance_denied, invite_email,
+    Actor, FinanceDenied, Held, MembershipStatus, Permission, ProjectRole, Rights, RoleId,
+    RoleKind, UserId, allowed, can_change_role, can_invite, can_invite_as, can_lead,
+    can_manage_member, can_save_role, can_set_lead, can_set_project_role, company_domain,
+    finance_denied, invite_email,
 };
 use protocol::{MemberRow, RoleRow};
 
@@ -48,8 +49,15 @@ fn addresses(text: &str) -> Vec<String> {
 }
 
 impl View<'_> {
+    /// Whoever looks after the people or the roles also sees who has finance access and who is out.
+    fn runs_people(&self) -> bool {
+        let me = self.model.actor(None);
+        me.is_some_and(|me| can_invite(&me) || allowed(&me, Permission::ManageRoles))
+    }
+
     fn member(&self, row: &MemberRow) -> Option<Member> {
         let role = self.model.role_of(row);
+        let runs = self.runs_people();
         let live = self.live().into_iter();
         let theirs = live.filter(|project| self.model.project_role(project.id, row.user).is_some());
         Some(Member {
@@ -61,12 +69,8 @@ impl View<'_> {
             everywhere: everywhere(&self.model.held(row).rights),
             projects: theirs.count(),
             lead: row.lead.and_then(|lead| self.person(lead)),
-            finance: row.finance,
-            banned: self
-                .model
-                .workspace_bans()
-                .iter()
-                .any(|ban| ban.user == row.user),
+            finance: runs.then_some(row.finance),
+            banned: runs && (self.model.workspace_bans().iter()).any(|ban| ban.user == row.user),
         })
     }
 
@@ -83,13 +87,23 @@ impl View<'_> {
             role: (self.model.role(row.role)).map_or_else(String::new, |role| role.name.clone()),
             by: row.by.and_then(|user| self.person(user)),
             expires_ms: row.expires_ms,
+            can_change: self.may_give(row.role),
         });
         PeopleData {
             members: with(MembershipStatus::Active),
-            suspended: with(MembershipStatus::Archived),
+            suspended: if self.runs_people() {
+                with(MembershipStatus::Archived)
+            } else {
+                Vec::new()
+            },
             invitations: invited.collect(),
             inviting: self.inviting(),
         }
+    }
+
+    fn may_give(&self, role: RoleId) -> bool {
+        let (me, role) = (self.model.actor(None), self.model.role(role));
+        (me.zip(role)).is_some_and(|(me, role)| can_invite_as(&me, &held(role)))
     }
 
     fn inviting(&self) -> Option<Inviting> {

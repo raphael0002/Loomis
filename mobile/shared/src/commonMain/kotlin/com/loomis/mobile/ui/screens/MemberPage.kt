@@ -142,12 +142,13 @@ private fun MemberHead(data: MemberData, sheets: Sheets<MemberOver>) {
             }
             SheetRow("Role", end = member.role, onClick = if (data.roles.isNotEmpty() && !data.suspended) ({ sheets.show(MemberOver.Role) }) else null)
             SheetRow("Team lead", end = member.lead?.name ?: "No team lead", onClick = if (data.leads.isNotEmpty() && !data.suspended) ({ sheets.show(MemberOver.Lead) }) else null)
+            val sees = member.finance ?: return@Column
             val change = {
-                haptics.toggle(!member.finance)
-                actions.send(Call.SetFinance(member.person.id, !member.finance), "${member.person.first} ${if (member.finance) "can no longer see money" else "can now see budgets and rates"}")
+                haptics.toggle(!sees)
+                actions.send(Call.SetFinance(member.person.id, !sees), "${member.person.first} ${if (sees) "can no longer see money" else "can now see budgets and rates"}")
             }
-            if (data.financeFixed == null) SheetRow("Finance access", "Sees budgets and rates", turned = member.finance, onClick = change)
-            else SheetRow("Finance access", data.financeFixed, end = if (member.finance) "Yes" else "No", onClick = null)
+            if (data.financeFixed == null) SheetRow("Finance access", "Sees budgets and rates", turned = sees, onClick = change)
+            else SheetRow("Finance access", data.financeFixed, end = if (sees) "Yes" else "No", onClick = null)
         }
     }
 }

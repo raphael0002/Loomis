@@ -17,10 +17,6 @@ pub struct PeopleData {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "a yes or no for each thing the page asks"
-)]
 pub struct Member {
     pub person: Person,
     pub me: bool,
@@ -33,7 +29,8 @@ pub struct Member {
     /// How many they are in.
     pub projects: usize,
     pub lead: Option<Person>,
-    pub finance: bool,
+    /// Whether they see money. `None` for whoever looks after neither people nor roles.
+    pub finance: Option<bool>,
     pub banned: bool,
 }
 
@@ -46,6 +43,8 @@ pub struct Invited {
     /// `None` when they asked for it through the invite link.
     pub by: Option<Person>,
     pub expires_ms: i64,
+    /// Whoever is signed in may give its role, and so send it again or cancel it.
+    pub can_change: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

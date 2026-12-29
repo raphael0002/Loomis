@@ -28,6 +28,10 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         let waiting = model.invitations().into_iter().any(|row| row.id == id);
         waiting.then_some(id).ok_or(GONE)
     };
+    let gives = |id| {
+        let role = model.invitation(id).and_then(|row| model.role(row.role));
+        role.is_some_and(|role| can_invite_as(&me, &held(role)))
+    };
     let (may, op) = match call {
         Call::SetRole { user, role } => {
             let (now, new) = (model.held(member(user)?), model.role(role).ok_or(GONE)?);
@@ -57,12 +61,13 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             (may, Op::SignOutMember { user })
         }
         Call::ResendInvitation { id } => {
-            (can_invite(&me), Op::ResendInvitation { id: invited(id)? })
+            let id = invited(id)?;
+            (gives(id), Op::ResendInvitation { id })
         }
         Call::CancelInvitation { id } => {
             let id = invited(id)?;
             let cancelled = true;
-            (can_invite(&me), Op::CancelInvitation { id, cancelled })
+            (gives(id), Op::CancelInvitation { id, cancelled })
         }
         call @ Call::Invite { .. } => return invite(model, view, &me, call),
         _ => return Err(UNEXPECTED.into()),

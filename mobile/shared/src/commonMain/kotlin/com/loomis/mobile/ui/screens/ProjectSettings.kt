@@ -133,8 +133,11 @@ internal fun ProjectsPage() {
 internal fun SettingsPage(project: String) {
     Watch(Screen.Settings(project))
     val open by LocalActions.current.loomis.openSettings.collectAsStateWithLifecycle()
-    val data = open[project]
+    val asked = open[project]
+    // Nothing in an archived project changes until it is brought back.
+    val data = if (asked?.archived == true) asked.copy(canManage = false) else asked
     val sheets = remember { Sheets<SettingsOver>() }
+    val actions = LocalActions.current
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
         PageHead { Column(Modifier.weight(1f)) {} }
@@ -142,6 +145,14 @@ internal fun SettingsPage(project: String) {
         if (data == null) return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+                if (data.archived) item("archived") {
+                    Column(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
+                        Quiet("This project is archived. Its tasks and time are kept.", size = 15f)
+                        if (asked?.canManage == true) MainButton("Bring it back", {
+                            actions.send(Call.EditProject(project, ProjectChange.Archived(false)), "Restored ${data.project.name}")
+                        })
+                    }
+                }
                 item("facts") { Facts(data, sheets) }
                 item("team") {
                     Row(moves().padding(top = 24.dp, bottom = 4.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -178,7 +189,7 @@ private fun Facts(data: SettingsData, sheets: Sheets<SettingsOver>) {
             Text(data.project.name, Modifier.semantics { heading() }, style = type(24f, Strong, -0.025f, 1.2f))
         }
         val who = if (data.private) " Only the people in it can open it." else ""
-        val change = if (data.canManage) "" else " Admins and the lead can change it."
+        val change = if (data.canManage || data.archived) "" else " Admins and the lead can change it."
         Quiet("Its tasks are numbered ${data.project.key}-1 and on.$who$change", Modifier.padding(bottom = 8.dp))
         Column(Modifier.layoutOut(12.dp)) {
             Fact("Name", data.project.name, SettingsOver.Name)
@@ -228,8 +239,15 @@ private fun SettingsSheets(data: SettingsData, sheets: Sheets<SettingsOver>) {
         SettingsOver.Start -> DaySheet("When does it start?", data.start, data.today, { dates(it, data.target) }, sheets::closed)
         SettingsOver.Target -> DaySheet("When should it be done?", data.target, data.today, { dates(data.start, it) }, sheets::closed)
         SettingsOver.Add -> ChoosePeople("Add people", data.others, "Add", sheets::closed) { ids, close ->
-            ids.forEach { actions.send(Call.SetProjectRole(project.id, it, ProjectRole.Member)) }
-            actions.say(if (ids.size == 1) "${data.others.find { it.id == ids.single() }?.first} joined $name" else "${ids.size} people joined $name")
+            val said = if (ids.size == 1) "${data.others.find { it.id == ids.single() }?.first} joined $name" else "${ids.size} people joined $name"
+            // Said once everyone is in; a refusal says so itself.
+            var left = ids.size
+            ids.forEach { id ->
+                actions.send(Call.SetProjectRole(project.id, id, ProjectRole.Member), said.takeIf { ids.size == 1 }) {
+                    left--
+                    if (left == 0 && ids.size > 1) actions.say(said)
+                }
+            }
             close()
         }
         is SettingsOver.Role -> RoleSheet(project, sheet.who, { sheets.show(SettingsOver.Out(sheet.who)) }, sheets::closed)

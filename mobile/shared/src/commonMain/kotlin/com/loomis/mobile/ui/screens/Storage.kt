@@ -1,6 +1,7 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -112,6 +114,7 @@ private fun StorageRules.now(rule: Rule): String = when (rule) {
 private sealed interface StorageOver {
     data object Empty : StorageOver
     data class Set(val rule: Rule) : StorageOver
+    data class Shorten(val to: RuleChoice) : StorageOver
 }
 
 /** What the workspace keeps, how much room it takes, and what may be uploaded. For owners and admins. */
@@ -199,7 +202,22 @@ internal fun StoragePage() {
             },
             sheets::closed,
         )
-        is StorageOver.Set -> RuleSheet(sheet.rule, rules?.choices(sheet.rule).orEmpty(), saving, take, sheets::closed)
+        is StorageOver.Set -> {
+            val choices = rules?.choices(sheet.rule).orEmpty()
+            val choose = { choice: RuleChoice ->
+                // A shorter time erases files at the next clean-up. The choices go from short to long.
+                val shorter = sheet.rule == Rule.Trash && choices.indexOf(choice) < choices.indexOfFirst { it.on }
+                if (shorter) sheets.show(StorageOver.Shorten(choice)) else take(choice)
+            }
+            RuleSheet(sheet.rule, choices, saving, choose, sheets::closed)
+        }
+        is StorageOver.Shorten -> Confirm(
+            "Keep deleted files for ${sheet.to.name}?",
+            "Files that were deleted more than ${sheet.to.name} ago are erased for good, and nobody can bring them back.",
+            "Shorten the time",
+            { take(sheet.to) },
+            sheets::closed,
+        )
     }
 }
 
@@ -278,14 +296,18 @@ private fun Months(months: List<Month>) = Column(Modifier.padding(start = 20.dp,
     var at by rememberSaveable { mutableIntStateOf(months.lastIndex) }
     Heading("Added in the last 12 months")
     months.getOrNull(at)?.let { Quiet("${it.room} in ${it.named}", Modifier.padding(top = 4.dp), 14.5f) }
-    Row(Modifier.padding(top = 12.dp).fillMaxWidth().height(120.dp).selectableGroup()) {
+    val pick = { i: Int ->
+        if (i != at) haptics.tick()
+        at = i
+    }
+    // A bar is narrower than a finger, so sliding along them chooses too.
+    val slide = Modifier.pointerInput(months.size) {
+        detectHorizontalDragGestures { change, _ -> pick((change.position.x / size.width * months.size).toInt().coerceIn(months.indices)) }
+    }
+    Row(Modifier.padding(top = 12.dp).fillMaxWidth().height(120.dp).then(slide).selectableGroup()) {
         months.forEachIndexed { i, month ->
-            val pick = {
-                haptics.tick()
-                at = i
-            }
             Box(
-                Modifier.weight(1f).fillMaxHeight().selectable(i == at, remember { MutableInteractionSource() }, null, role = Role.Tab, onClick = pick)
+                Modifier.weight(1f).fillMaxHeight().selectable(i == at, remember { MutableInteractionSource() }, null, role = Role.Tab, onClick = { pick(i) })
                     .semantics { contentDescription = "${month.named}, ${month.room}" }.padding(horizontal = 3.dp),
                 Alignment.BottomCenter,
             ) {

@@ -89,9 +89,14 @@ impl View<'_> {
         // What was moved since the server listed it is on another list by now.
         let stays = |entry: &FileEntry| {
             let row = self.model.attachment(entry.id);
-            row.is_none_or(|row| row.archived == entry.archived_ms.is_some())
+            row.is_none_or(|row| self.model.file_trashed(row) == entry.archived_ms.is_some())
         };
         let files = listed.files.into_iter().filter(stays);
+        // One that is in the trash with its folder comes back, or is erased, only with it.
+        let with_folder = |entry: &FileEntry| {
+            let row = self.model.attachment(entry.id);
+            entry.archived_ms.is_some() && row.is_some_and(|row| !row.archived)
+        };
         let files = files.map(|entry| StoredFile {
             file: self.listed_file(&entry),
             place: self.file_place(&entry),
@@ -100,7 +105,7 @@ impl View<'_> {
             channel: entry.channel,
             message: entry.message,
             archived_ms: entry.archived_ms,
-            alone: entry.project.is_some(),
+            alone: entry.project.is_some() && !with_folder(&entry),
         });
         StoredFiles {
             files: files.collect(),
@@ -191,7 +196,7 @@ fn health(totals: &FileTotals) -> Vec<String> {
     if totals.unmoved > 0 {
         let files = files_text(totals.unmoved);
         lines.push(format!(
-            "{files} are still in the database and move to the files folder one after the other."
+            "{files} still to move from the database to the files folder."
         ));
     }
     lines

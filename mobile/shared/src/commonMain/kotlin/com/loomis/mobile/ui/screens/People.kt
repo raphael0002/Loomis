@@ -98,8 +98,10 @@ internal fun PeoplePage() {
         val shown = data ?: return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
-                item("head") { PeopleHead(shown, listed) { listed = it } }
-                people(shown, listed, sheets, go)
+                // The last one may have come back meanwhile, and the choice goes with them.
+                val here = if (shown.sorted) listed else Listed.Active
+                item("head") { PeopleHead(shown, here) { listed = it } }
+                people(shown, here, sheets, go)
             }
         }
     }
@@ -124,11 +126,14 @@ private fun PeopleHead(data: PeopleData, listed: Listed, onList: (Listed) -> Uni
             SheetRow("Roles", "What each role can see and do", onClick = go::roles)
             if (data.inviting != null) SheetRow("Invite link", "For everyone with an address at your company") { go.open(Over.InviteLink) }
         }
-        if (data.inviting != null || data.suspended.isNotEmpty()) {
+        if (data.sorted) {
             Segments(Listed.entries.map { it to "${it.title} ${sizes[it]}" }, listed, onList, Modifier.padding(top = 10.dp))
         }
     }
 }
+
+/** Whether there is more than the people who are active to choose from. */
+private val PeopleData.sorted: Boolean get() = inviting != null || suspended.isNotEmpty()
 
 private fun LazyListScope.people(data: PeopleData, listed: Listed, sheets: Sheets<PeopleOver>, go: Go) {
     val members = if (listed == Listed.Suspended) data.suspended else data.members
@@ -139,7 +144,7 @@ private fun LazyListScope.people(data: PeopleData, listed: Listed, sheets: Sheet
         }
     } else {
         items(members, { it.person.id }) { one ->
-            val about = listOfNotNull(one.role, one.projectWords(), "Finance".takeIf { one.finance }, "Banned".takeIf { one.banned }).joinToString(", ")
+            val about = listOfNotNull(one.role, one.projectWords(), "Finance".takeIf { one.finance == true }, "Banned".takeIf { one.banned }).joinToString(", ")
             LinkRow(if (one.me) "${one.person.name} (you)" else one.person.name, about, { go.member(one.person.id) }, moves()) { Avatar(one.person, size = 40.dp) }
         }
     }
@@ -154,7 +159,7 @@ private fun AskedSheet(who: Invited, onCancel: () -> Unit, onClosed: () -> Unit)
     val space = LocalSession.current.workspaceName
     Sheet(who.email, onClosed) { close ->
         SheetRows {
-            SheetRow("Send again", "It lasts another 7 days") {
+            if (who.canChange) SheetRow("Send again", "It lasts another 7 days") {
                 actions.send(Call.ResendInvitation(who.id), "Sent again. It lasts another 7 days")
                 close()
             }
@@ -163,7 +168,7 @@ private fun AskedSheet(who: Invited, onCancel: () -> Unit, onClosed: () -> Unit)
                 actions.say("Invitation copied")
                 close()
             }
-            SheetRow("Cancel invitation", color = LoomisTheme.colors.bad.text) {
+            if (who.canChange) SheetRow("Cancel invitation", color = LoomisTheme.colors.bad.text) {
                 onCancel()
                 close()
             }

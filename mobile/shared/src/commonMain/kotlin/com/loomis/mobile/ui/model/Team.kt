@@ -28,12 +28,14 @@ data class Member(
     /** How many they are in. */
     val projects: Int,
     val lead: Person? = null,
-    val finance: Boolean,
+    /** Whether they see money. Null for whoever looks after neither people nor roles. */
+    val finance: Boolean? = null,
     val banned: Boolean,
 )
 
+/** Someone who was asked to join. Whoever is signed in may give the role, and so send it again or cancel it, when they [can change][canChange] it. */
 @Serializable
-data class Invited(val id: String, val email: String, val role: String, val by: Person? = null, val expiresMs: Long)
+data class Invited(val id: String, val email: String, val role: String, val by: Person? = null, val expiresMs: Long, val canChange: Boolean = true)
 
 @Serializable
 data class Inviting(

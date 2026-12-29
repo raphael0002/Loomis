@@ -35,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -219,7 +220,7 @@ internal fun FileSheets(sheets: Sheets<FileOver>, data: TaskData) {
 
 /** What can be done to one file, wherever it is shown. */
 @Composable
-private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver, onDeleted: () -> Unit = {}) {
+private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver, onRenamed: (File) -> Unit = {}, onDeleted: () -> Unit = {}) {
     val actions = LocalActions.current
     val phone = LocalPhone.current
     when (sheet) {
@@ -235,7 +236,7 @@ private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver, onDeleted: () -
                 }
             }
         }
-        is FileOver.Rename -> RenameSheet(sheet.file, sheets::closed)
+        is FileOver.Rename -> RenameSheet(sheet.file, sheets::closed, onRenamed)
         is FileOver.Delete -> Confirm(
             "Delete this file?",
             "“${sheet.file.name}” goes to the trash for everyone. You can restore it from there.",
@@ -248,7 +249,7 @@ private fun AboutFile(sheets: Sheets<FileOver>, sheet: FileOver, onDeleted: () -
 }
 
 @Composable
-internal fun RenameSheet(file: File, onClosed: () -> Unit) {
+internal fun RenameSheet(file: File, onClosed: () -> Unit, onRenamed: (File) -> Unit = {}) {
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
     val focus = remember { FocusRequester() }
@@ -256,6 +257,7 @@ internal fun RenameSheet(file: File, onClosed: () -> Unit) {
     Sheet("Rename file", onClosed) { close ->
         fun save() = sending.send(Call.RenameFile(file.id, name.trim())) {
             haptics.confirm()
+            onRenamed(file.copy(name = name.trim()))
             close()
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
@@ -309,8 +311,10 @@ internal fun FilesPage(sent: List<File>, at: String, task: String?, project: Str
     val loomis = LocalActions.current.loomis
     val open by loomis.openTasks.collectAsStateWithLifecycle()
     val documents by loomis.openDocuments.collectAsStateWithLifecycle()
+    // Without a task or a project nothing else tells of a new name.
+    val renamed = remember { mutableStateMapOf<String, File>() }
     val named = project?.let(documents::get)?.items.orEmpty().filterIsInstance<Document.Paper>().associate { it.id to it.file }
-    val files = task?.let(open::get)?.files ?: sent.map { named[it.id] ?: it }
+    val files = task?.let(open::get)?.files ?: sent.map { named[it.id] ?: renamed[it.id] ?: it }
     LaunchedEffect(files.isEmpty()) { if (files.isEmpty()) go.back() }
     DisposableEffect(phone) {
         phone.lightBars(true)
@@ -338,7 +342,7 @@ internal fun FilesPage(sent: List<File>, at: String, task: String?, project: Str
             }
         }
     }
-    sheets.open?.let { AboutFile(sheets, it) { if (task == null) go.back() } }
+    sheets.open?.let { AboutFile(sheets, it, { file -> renamed[file.id] = file }) { if (task == null) go.back() } }
 }
 
 private val BAR = 56.dp
