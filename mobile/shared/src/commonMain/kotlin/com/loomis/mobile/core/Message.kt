@@ -2,9 +2,11 @@ package com.loomis.mobile.core
 
 import com.loomis.mobile.ui.model.CallAction
 import com.loomis.mobile.ui.model.CallsData
+import com.loomis.mobile.ui.model.ChannelData
 import com.loomis.mobile.ui.model.ChatData
 import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.ComposeData
+import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
@@ -284,6 +286,24 @@ sealed interface Call {
     @Serializable
     @SerialName("LetIn")
     data class LetIn(val user: String, val what: Keep) : Call
+
+    /** Its name, topic and how many fit in its call from now on; without [places] as many as there can be. */
+    @Serializable
+    @SerialName("EditChannel")
+    data class EditChannel(val channel: String, val name: String, val topic: String, val places: Int?) : Call
+
+    @Serializable
+    @SerialName("ArchiveChannel")
+    data class ArchiveChannel(val channel: String) : Call
+
+    @Serializable
+    @SerialName("LeaveChannel")
+    data class LeaveChannel(val channel: String) : Call
+
+    /** Rings several into a private channel made for it, named after them without a [name]. Replies with [Called][com.loomis.mobile.ui.model.Called]. */
+    @Serializable
+    @SerialName("CallPeople")
+    data class CallPeople(val name: String, val users: List<String>) : Call
 
     /** Rings people into the call of a channel. Replies with a list of [NotRung][com.loomis.mobile.ui.model.NotRung]. */
     @Serializable
@@ -671,6 +691,16 @@ sealed interface Screen {
     @SerialName("Timeline")
     data class Timeline(val id: String) : Screen
 
+    /** What the channel [id] is, and what is kept in it. */
+    @Serializable
+    @SerialName("Channel")
+    data class Channel(val id: String) : Screen
+
+    /** What was decided in every channel this person sees. */
+    @Serializable
+    @SerialName("Decisions")
+    data object Decisions : Screen
+
     /** The milestones and releases of the project [id]. */
     @Serializable
     @SerialName("Plans")
@@ -771,6 +801,8 @@ sealed interface Event {
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
     data class Kept(val data: KeptData) : Event
+    data class Channel(val data: ChannelData) : Event
+    data class Decisions(val data: DecisionsData) : Event
     data class Calls(val data: CallsData) : Event
     data class Voice(val data: VoiceData) : Event
     data class Someone(val data: PersonData) : Event
@@ -803,6 +835,8 @@ sealed interface Event {
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))
                 "Kept" -> Kept(read(KeptData.serializer()))
+                "Channel" -> Channel(read(ChannelData.serializer()))
+                "Decisions" -> Decisions(read(DecisionsData.serializer()))
                 "Calls" -> Calls(read(CallsData.serializer()))
                 "Voice" -> Voice(read(VoiceData.serializer()))
                 "Person" -> Someone(read(PersonData.serializer()))

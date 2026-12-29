@@ -118,7 +118,7 @@ internal fun PlansEntry(project: String) {
         Icon(Icons.Milestone, null, Modifier.size(21.dp), tint = colors.text2)
         Column(Modifier.weight(1f)) {
             Text("Milestones & releases", style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = if (next?.reach == Reach.Late) next.ink() else colors.quiet, style = type(13f, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = if (next?.reach == Reach.Late) next.ink() else colors.quiet, style = type(13f, figures = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Next, null, Modifier.size(18.dp), tint = colors.quiet)
     }

@@ -217,9 +217,14 @@ internal fun ChatsScreen(place: Place) {
             }
             if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
         }
+        item("decisions") {
+            Box(moves().padding(top = 14.dp)) {
+                LinkRow("Decisions", "What was agreed, from every channel", go::decisions) { Sign(Icons.Check, 44.dp) }
+            }
+        }
         if (data.saved > 0) {
             item("saved") {
-                Box(moves().padding(top = 14.dp)) {
+                Box(moves()) {
                     LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
                 }
             }
@@ -423,7 +428,14 @@ internal fun PeopleSheet(onClosed: () -> Unit) {
     val channel = Option<String?>(null, "New channel", "Talk with several people") { Letters("#", info.fill, info.text, shape = Corners.Small, scale = 0.44f) }
     Picker("Message someone", if (data?.canCreate == true) people + channel else people, emptySet(), { user ->
         if (user == null) go.open(Over.NewChannel) else openDirect(user, go, actions)
-    }, onClosed)
+    }, onClosed, foot = { close ->
+        if (data?.canCreate == true && data?.voice == true) {
+            SheetRow("Call several people", "Rings them all at once", mark = { Sign(Icons.Phone, 36.dp) }) {
+                go.open(Over.CallPeople)
+                close()
+            }
+        }
+    })
 }
 
 internal fun openDirect(user: String, go: Go, actions: Actions) =

@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod calls;
+mod channel;
 mod chat;
 pub(crate) mod home;
 mod listing;
@@ -109,6 +110,10 @@ impl<'a> View<'a> {
             Screen::Chat { channel, thread } => self
                 .chat_data(channel, thread)
                 .map_or(Event::Gone { screen }, |data| Event::Chat(Box::new(data))),
+            Screen::Channel { id } => self.channel(id).map_or(Event::Gone { screen }, |data| {
+                Event::Channel(Box::new(data))
+            }),
+            Screen::Decisions => Event::Decisions(self.decisions()),
             Screen::Pins { channel } => self
                 .pins(channel)
                 .map_or(Event::Gone { screen }, Event::Kept),

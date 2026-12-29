@@ -55,6 +55,7 @@ import com.loomis.mobile.ui.model.DueGroup
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.theme.Glide
+import com.loomis.mobile.ui.theme.DoneGreen
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -178,7 +179,7 @@ fun TaskRow(
                     }
                     .width(56.dp).fillMaxHeight().padding(start = 8.dp),
                 Alignment.Center,
-            ) { Tick(chosen ?: done) }
+            ) { Tick(chosen ?: done, color = if (chosen == null) DoneGreen else colors.ownBubble) }
             Column(
                 Modifier.weight(1f).tap(onOpen, label = if (chosen == null) "Open" else "Choose", holdLabel = holdLabel, onHold = onHold).underline()
                     .heightIn(min = 65.dp).padding(start = 6.dp, top = 11.dp, end = 20.dp, bottom = 11.dp),
