@@ -27,10 +27,11 @@ use gpui_kit::{
     prelude::*,
     relative, svg, uniform_list,
 };
-use protocol::{GitKind, IssueRow, Op};
+use protocol::{IssueRow, Op};
 
 use super::{
     Workspace,
+    github::Pulls,
     list::{Built, Group, GroupKey, Projects, Tag},
     mine::Kind,
     planning,
@@ -74,8 +75,8 @@ struct Card {
     due: Option<(SharedString, bool)>,
     /// Work done, 0 to 100 (UX-06 D9): its sub-issues, or the card itself when it has none.
     percent: u8,
-    /// Pull requests linked from GitHub.
-    pulls: usize,
+    /// Its pull requests on GitHub.
+    pulls: Option<Pulls>,
     archived: bool,
 }
 
@@ -118,7 +119,7 @@ impl Lookup {
 }
 
 /// One issue's card.
-fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
+fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Card {
     let (number, label, project) = lookup.projects.name(issue);
     let category = lookup.category.get(&issue.state).copied();
     let closed = matches!(
@@ -819,8 +820,7 @@ impl Board {
     fn read_card(&self, engine: &Engine, column: usize, row: usize) -> Option<Card> {
         let id = self.columns.get(column)?.cards.get(row)?.id;
         let model = engine.model();
-        let links = model.git_links(id).into_iter();
-        let pulls = links.filter(|link| link.kind == GitKind::Pull).count();
+        let pulls = Pulls::of(&model, id);
         Some(card_of(model.issue(id)?, self.lookup.as_ref()?, pulls))
     }
 
@@ -1406,12 +1406,6 @@ fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
             .border_color(page.b4);
         (person, SharedString::from("Unassigned"))
     };
-    let pulls = card.pulls;
-    let linked = if pulls == 1 {
-        "1 linked pull request".to_owned()
-    } else {
-        format!("{pulls} linked pull requests")
-    };
     div()
         .flex_none()
         .h(px(41.))
@@ -1431,26 +1425,9 @@ fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
                 .text_color(page.tx3)
                 .child(name),
         )
-        .child(
-            div()
-                .id(("card-pulls", row))
-                .role(Role::Label)
-                .aria_label(linked.clone())
-                .tooltip(move |window, cx| Tooltip::new(linked.clone()).build(window, cx))
-                .flex_none()
-                .h(px(22.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(page.b1)
-                .text_size(px(11.5))
-                .font_features(theme::tabular())
-                .text_color(page.tx3)
-                .child(ui::icon(Icon::PullRequest, 12., page.tx3))
-                .child(pulls.to_string()),
+        .children(
+            card.pulls
+                .map(|pulls| pulls.mark(("card-pulls", row), &page)),
         )
 }
 

@@ -207,6 +207,8 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::OpenPlan(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }
@@ -246,6 +248,8 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::OpenPlan(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }

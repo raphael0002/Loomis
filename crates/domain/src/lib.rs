@@ -71,8 +71,8 @@ pub use files::{
 };
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
-    GitEvent, HookHealth, IssueRef, Move, PullDelivery, PullState, automation, branch_name,
-    forward, issue_refs, pull_event, pull_refs, repo_name, valid_secret,
+    GitEvent, GitPlace, HookHealth, IssueRef, Move, PullDelivery, PullState, automation,
+    branch_name, forward, git_address, issue_refs, pull_event, pull_refs, repo_name, valid_secret,
 };
 pub use home::{
     DAY_TARGET_MINUTES, DueGroup, FocusRange, HomeCounts, SheetRow, Standing, WEEK_TARGET_MINUTES,

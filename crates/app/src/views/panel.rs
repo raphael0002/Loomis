@@ -96,6 +96,10 @@ pub(super) enum Aim {
     Ship(domain::MilestoneId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
+    /// What on GitHub to link to a task.
+    LinkGit(IssueId),
+    /// Which repo a new branch for a task goes in.
+    NewBranch(IssueId),
     /// The workspace time zone.
     TimeZone,
     /// The hours in a company working day.
@@ -123,7 +127,7 @@ pub(super) enum Aim {
 }
 
 pub(super) struct OpenPicker {
-    view: Entity<Picker>,
+    pub(super) view: Entity<Picker>,
     aim: Aim,
     pub(super) back: Option<FocusHandle>,
     /// The control it opened from.
@@ -422,7 +426,7 @@ impl Workspace {
                 Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
-                Aim::Log(id, _) => elsewhere(*id, &model),
+                Aim::Log(id, _) | Aim::LinkGit(id) | Aim::NewBranch(id) => elsewhere(*id, &model),
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
@@ -819,6 +823,12 @@ impl Workspace {
             }
             Aim::Planned(id) => return self.planned_task_picked(*id, value, cx),
             Aim::Ship(id) => self.ship_picked(*id, value, cx),
+            Aim::LinkGit(issue) => self.git_picked(*issue, value, cx),
+            Aim::NewBranch(issue) => {
+                if let Value::Repo(repo) = value {
+                    self.make_branch(*issue, repo, cx);
+                }
+            }
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
@@ -956,6 +966,7 @@ impl Workspace {
             }
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
+            Aim::LinkGit(issue) => self.typed_git(issue, text, cx),
             Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
             Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
             Aim::Project(project) => self.typed_project_name(project, text, cx),
@@ -1181,6 +1192,8 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::OpenPlan(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => return None,
         };
         Some(op)
@@ -1316,6 +1329,7 @@ pub(super) fn render(
     let open = this.panel.as_ref()?.issue;
     let linked = super::timeline::linked_tasks(this, open, &p, cx);
     let files = files::section(this, open, &p, cx);
+    let git = github::Development::of(this, this.engine.model().issue(open)?);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1339,7 +1353,6 @@ pub(super) fn render(
     let quick = quick_states(&model, issue);
     let grid = Grid::of(&model, issue);
     let subtasks = Subtasks::of(&model, issue);
-    let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread, said.as_ref());
@@ -1378,7 +1391,7 @@ pub(super) fn render(
         cx,
     );
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
-    let git = github::render_section(git, &mut panel.sections, &p, cx);
+    let git = git.render(&mut panel.sections, &p, cx);
     if panel.thread.pushed(&thread_view, window, cx) {
         panel.scroll.scroll_to_bottom();
     }

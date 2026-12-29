@@ -27,6 +27,7 @@ use super::{
     ArchiveIssue, CopyBranch, CreateProject, Layout, PickAssignee, PickDue, PickLabels,
     PickMilestone, PickPriority, PickRelease, PickStart, PickStatus, TogglePin, ToggleTimer,
     Workspace, board,
+    github::Pulls,
     mine::Kind,
     panel::{PRIORITIES, Property, priority_label},
     picker::Value,
@@ -79,6 +80,8 @@ struct Line {
     assignee: Option<(SharedString, ui::Face)>,
     /// "December 20, 2026", and whether it is overdue.
     due: Option<(SharedString, bool)>,
+    /// Its pull requests on GitHub.
+    pulls: Option<Pulls>,
     archived: bool,
 }
 
@@ -350,7 +353,7 @@ fn group_entry(
 }
 
 /// One issue's row.
-fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
+fn line_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Line {
     let (number, label, project) = lookup.projects.name(issue);
     let state = lookup.states.get(&issue.state);
     let look = state.map(|(look, _)| *look);
@@ -378,6 +381,7 @@ fn line_of(issue: &IssueRow, lookup: &Lookup) -> Line {
         priority: issue.priority,
         assignee: issue.assignee.map(|user| lookup.person(user)),
         due,
+        pulls,
         archived: issue.archived,
     }
 }
@@ -918,11 +922,11 @@ impl IssueList {
         let Entry::Issue { id, group, branch } = self.entries[index] else {
             return self.group_row(index, cx);
         };
-        let line = engine
-            .model()
-            .issue(id)
-            .zip(self.lookup.as_ref())
-            .map(|(issue, lookup)| line_of(issue, lookup));
+        let line = {
+            let model = engine.model();
+            let read = model.issue(id).zip(self.lookup.as_ref());
+            read.map(|(issue, lookup)| line_of(issue, lookup, Pulls::of(&model, id)))
+        };
         line.map_or_else(
             || div().into_any_element(),
             |line| self.issue_row(index, (id, group, branch), line, cx),
@@ -1058,6 +1062,7 @@ impl IssueList {
             priority,
             assignee,
             due,
+            pulls,
             archived,
         } = line;
         let chosen = self.chosen.contains(&id);
@@ -1078,6 +1083,7 @@ impl IssueList {
         }));
         let done = look.is_some_and(|look| look.category == StatusCategory::Done);
         let task = task_cell(&number, title, (done, archived), branch, &p)
+            .children(pulls.map(|pulls| pulls.mark(("row-pulls", index), &page)))
             .w(relative(task_share(several)));
         let project = several.then(|| project_cell(project, &p));
         let who = assignee
