@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::{notice_rows, user_ids};
 use crate::{
+    calls,
     db::{self, DbError, Tx},
     mutate::{self, MutationError},
     sync::Hub,
@@ -173,8 +174,8 @@ pub(crate) async fn run_due(
     hub: Option<&Hub>,
     workspace: WorkspaceId,
 ) -> Result<(), DbError> {
-    for due in due(pool, workspace).await? {
-        send(pool, hub, workspace, due).await?;
+    for (id, user) in due(pool, workspace).await? {
+        send(pool, hub, workspace, (id, user)).await?;
     }
     let writer = match hub {
         Some(hub) => Some(hub.writer(workspace).await),
@@ -199,7 +200,7 @@ pub(crate) async fn run_due(
 }
 
 /// The messages whose time has come, in the order they were to go.
-async fn due(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<ScheduledMessageRow>, DbError> {
+async fn due(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<(MessageId, UserId)>, DbError> {
     let mut tx = db::begin_read(pool, workspace).await?;
     let found = sqlx::query!(
         "SELECT id, user_id FROM scheduled_messages \
@@ -207,13 +208,24 @@ async fn due(pool: &PgPool, workspace: WorkspaceId) -> Result<Vec<ScheduledMessa
     )
     .fetch_all(&mut *tx)
     .await?;
-    let mut due = Vec::with_capacity(found.len());
-    for row in found {
-        let user = UserId::from_uuid(row.user_id);
-        due.extend(scheduled(&mut tx, user, Some(MessageId::from_uuid(row.id))).await?);
-    }
     tx.commit().await?;
-    Ok(due)
+    let due = (found.into_iter())
+        .map(|row| (MessageId::from_uuid(row.id), UserId::from_uuid(row.user_id)));
+    Ok(due.collect())
+}
+
+/// The message as it waits now. `None` when its author has sent it, taken it back or put it off
+/// since it was found due.
+async fn still_due(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    (id, user): (MessageId, UserId),
+) -> Result<Option<ScheduledMessageRow>, DbError> {
+    let mut tx = db::begin_read(pool, workspace).await?;
+    let row = scheduled(&mut tx, user, Some(id)).await?.pop();
+    let now_ms = calls::clock(&mut tx).await?;
+    tx.commit().await?;
+    Ok(row.filter(|row| !row.failed && row.send_ms <= now_ms))
 }
 
 /// Writes the message as its author would now, under every rule there is; the same write takes it
@@ -222,9 +234,16 @@ async fn send(
     pool: &PgPool,
     hub: Option<&Hub>,
     workspace: WorkspaceId,
-    due: ScheduledMessageRow,
+    (id, user): (MessageId, UserId),
 ) -> Result<(), DbError> {
-    let (id, user) = (due.id, due.user);
+    let writer = match hub {
+        Some(hub) => Some(hub.writer(workspace).await),
+        None => None,
+    };
+    // Read only now that nobody else writes.
+    let Some(due) = still_due(pool, workspace, (id, user)).await? else {
+        return Ok(());
+    };
     let mutation = Mutation {
         id: Uuid::now_v7(),
         op: Op::PostMessage {
@@ -240,10 +259,6 @@ async fn send(
             quiet: false,
             shout: None,
         },
-    };
-    let writer = match hub {
-        Some(hub) => Some(hub.writer(workspace).await),
-        None => None,
     };
     let changes = match mutate::apply(pool, workspace, user, None, mutation).await {
         Ok(applied) => applied.changes,
