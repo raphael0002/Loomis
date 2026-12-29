@@ -420,7 +420,8 @@ fn row_tools(id: MessageId, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         move |this, _, cx| this.drop_scheduled(id, cx),
         cx,
     );
-    let tools = [now, time, edit, drop].map(|tool| tool.size(px(26.)));
+    let tools = vec![now, time, edit, drop];
+    let tools = tools.into_iter().map(|tool| tool.size(px(26.)));
     div().ml(px(-6.)).flex().gap(px(2.)).children(tools)
 }
 

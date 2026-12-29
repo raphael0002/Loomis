@@ -57,9 +57,8 @@ impl Workspace {
         };
         let done = |this: &mut Self, found: Option<FileHits>, _: &mut Context<Self>| {
             if let Some(screen) = &mut this.docs {
-                let (hits, more) = found
-                    .map(|found| (found.hits, found.more))
-                    .unwrap_or_default();
+                let (hits, more) =
+                    found.map_or_else(Default::default, |found| (found.hits, found.more));
                 screen.inside = Inside {
                     hits,
                     more,
@@ -67,7 +66,7 @@ impl Workspace {
                 };
             }
         };
-        let looking = self.look_in_files(asked, done, cx);
+        let looking = Self::look_in_files(asked, done, cx);
         if let Some(screen) = &mut self.docs {
             screen.inside.looking = Some(looking);
         }

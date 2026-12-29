@@ -954,15 +954,7 @@ impl Workspace {
         }
         self.composer(place, window, cx);
         if let Some(strip) = spoken::strip(self, place, p, cx) {
-            let page = tokens::page(p.mode);
-            let card = div()
-                .rounded(px(14.))
-                .border_1()
-                .border_color(page.b2)
-                .bg(page.card)
-                .child(strip);
-            let bar = div().flex_none().px(px(16.)).pb(px(16.)).child(card);
-            return Some(bar.into_any_element());
+            return Some(framed(strip, &tokens::page(p.mode)));
         }
         let said = self.mention_said(window, cx);
         let composer = self.chat.as_ref()?.composers.get(&place)?;
@@ -1564,6 +1556,18 @@ fn bar(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
                 .child(text),
         )
         .into_any_element()
+}
+
+/// `strip` in the composer's place, framed as it is.
+fn framed(strip: impl IntoElement, page: &PageColors) -> AnyElement {
+    let card = div()
+        .rounded(px(14.))
+        .border_1()
+        .border_color(page.b2)
+        .bg(page.card)
+        .child(strip);
+    let bar = div().flex_none().px(px(16.)).pb(px(16.)).child(card);
+    bar.into_any_element()
 }
 
 /// Under a public channel this person is not in.

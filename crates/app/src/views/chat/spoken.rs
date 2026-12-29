@@ -169,7 +169,7 @@ impl Workspace {
         let looks = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK).await;
-                let goes_on = this.update(cx, |this, cx| this.look_at_talk(cx));
+                let goes_on = this.update(cx, Self::look_at_talk);
                 if !matches!(goes_on, Ok(true)) {
                     return;
                 }
@@ -825,7 +825,7 @@ fn recording(
         .rounded_full()
         .bg(page.bad_fg)
         // On and off once a second.
-        .opacity(if ms / 500 % 2 == 0 { 1. } else { 0.35 });
+        .opacity(if (ms / 500).is_multiple_of(2) { 1. } else { 0.35 });
     let time = div()
         .id("chat-voice-runs")
         .debug_selector(|| "chat-voice-time".to_owned())

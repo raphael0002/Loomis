@@ -1110,6 +1110,7 @@ impl Workspace {
     }
 
     /// The op that gives `id` `value`; `None` when it has it already.
+    #[expect(clippy::too_many_lines, reason = "one line for each thing to pick")]
     pub(super) fn pick_op(&self, id: IssueId, value: Value) -> Option<Op> {
         let model = self.engine.model();
         let issue = model.issue(id)?;

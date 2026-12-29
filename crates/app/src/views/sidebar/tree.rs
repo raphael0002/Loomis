@@ -1,5 +1,5 @@
-//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
-//! Sprints, Backlog, Milestones & releases, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
+//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to its pages, in the
+//! order of the project's tabs, then its milestones. Right opens
 //! a project from the keyboard, Left closes it.
 use crate::keys::hint;
 use crate::ui::Clickable as _;
@@ -20,7 +20,7 @@ use crate::{
     theme::{self, Palette},
     ui,
     views::{
-        ColumnLeft, ColumnRight, CreateProject,
+        ColumnLeft, ColumnRight, CreateProject, Layout,
         planning::{date_text, today},
         project_menu::with_project_menu,
     },
@@ -29,12 +29,11 @@ use crate::{
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    /// The board or list, whichever the header's tab last chose.
     Board,
+    List,
     Timeline,
-    Sprints,
-    /// Opens Sprints until the Backlog page lands (UX-06 step 6).
     Backlog,
+    Sprints,
     /// The milestones and releases.
     Planned,
     Docs,
@@ -50,6 +49,7 @@ impl Page {
     fn parts(self) -> (&'static str, Icon) {
         match self {
             Self::Board => ("board", Icon::Board),
+            Self::List => ("list", Icon::List),
             Self::Timeline => ("timeline", Icon::Timeline),
             Self::Sprints => ("sprints", Icon::Sprint),
             Self::Backlog => ("backlog", Icon::Backlog),
@@ -81,8 +81,10 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Budget)
     } else if this.screen_open() {
         None
-    } else {
+    } else if this.layout == Layout::Board {
         Some(Page::Board)
+    } else {
+        Some(Page::List)
     }
 }
 
@@ -98,10 +100,13 @@ impl Workspace {
         self.select_project(project, window, cx);
         match page {
             // Every issue of the project: a saved view that was open steps aside.
-            Page::Board => {
+            Page::Board | Page::List => {
                 if self.view.saved.is_some() {
                     self.reset_view();
                 }
+                let board = page == Page::Board;
+                let layout = if board { Layout::Board } else { Layout::List };
+                self.set_layout(layout, window, cx);
                 self.focus.focus(window, cx);
                 cx.notify();
             }
@@ -398,9 +403,10 @@ fn pages(
         .collect();
     let list = [
         (Page::Board, "Board"),
+        (Page::List, "List"),
         (Page::Timeline, "Timeline"),
-        (Page::Sprints, "Sprints"),
         (Page::Backlog, "Backlog"),
+        (Page::Sprints, "Sprints"),
         (Page::Planned, "Milestones & releases"),
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),

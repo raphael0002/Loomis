@@ -58,7 +58,7 @@ type Spot = (Option<Shelf>, Option<ChannelId>);
 /// A part of the list that takes a dragged channel.
 pub(super) fn takes(
     part: Div,
-    key: String,
+    key: &str,
     to: Spot,
     p: &Palette,
     cx: &mut Context<Workspace>,
@@ -159,24 +159,24 @@ impl Workspace {
     ) -> Option<(Shelf, Option<ChannelId>)> {
         let model = self.engine.model();
         let layout = model.channel_layout();
-        let shelf = shelf_of(layout, channel)?;
-        let channels = match shelf {
+        let spot = shelf_of(layout, channel)?;
+        let channels = match spot {
             Shelf::Favourites => &layout.favourites,
             Shelf::Group(id) => &layout.groups.iter().find(|g| g.id == id)?.channels,
         };
         let at = channels.iter().position(|other| *other == channel)?;
         match way {
-            Way::Up => Some((shelf, Some(*channels.get(at.checked_sub(1)?)?))),
+            Way::Up => Some((spot, Some(*channels.get(at.checked_sub(1)?)?))),
             Way::Down => {
                 channels.get(at + 1)?;
-                Some((shelf, channels.get(at + 2).copied()))
+                Some((spot, channels.get(at + 2).copied()))
             }
         }
     }
 
     pub(super) fn move_beside(&mut self, channel: ChannelId, way: Way, cx: &mut Context<Self>) {
-        if let Some((shelf, before)) = self.beside_channel(channel, way) {
-            let to = Some(shelf);
+        if let Some((spot, before)) = self.beside_channel(channel, way) {
+            let to = Some(spot);
             self.sort_channels(
                 "Channel moved",
                 |layout| shelve(layout, channel, to, before),

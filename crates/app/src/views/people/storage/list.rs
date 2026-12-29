@@ -6,8 +6,11 @@ use std::{collections::HashMap, time::Duration};
 use client::Model;
 use domain::{AttachmentId, FileKind, ProjectId, UserId};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Role, SharedString, Stateful, Toggled,
-    Window, component::input::Input, div, prelude::*,
+    AnyElement, ClickEvent, Context, Div, Entity, FontWeight, Role, SharedString, Stateful,
+    Toggled, Window,
+    component::input::{Input, InputState},
+    div,
+    prelude::*,
 };
 use protocol::{FileEntry, FileListing, FileSort, ListedFiles, Op};
 
@@ -131,12 +134,7 @@ impl Workspace {
         }
     }
 
-    fn ask_trash_files(
-        &mut self,
-        ids: Vec<AttachmentId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn ask_trash_files(ids: Vec<AttachmentId>, window: &mut Window, cx: &mut Context<Self>) {
         let question = Question {
             title: format!("Delete {}?", count_text(ids.len())),
             text: "They move to the trash of their task or project, where they can be restored."
@@ -151,7 +149,6 @@ impl Workspace {
     }
 
     fn ask_erase_files(
-        &mut self,
         ids: Vec<AttachmentId>,
         bytes: u64,
         window: &mut Window,
@@ -332,7 +329,7 @@ fn chosen_bar(
             if trash {
                 this.move_files(&ids, false, cx);
             } else {
-                this.ask_trash_files(ids.clone(), window, cx);
+                Workspace::ask_trash_files(ids.clone(), window, cx);
             }
         };
         kit::button(id, verb, page, press, cx)
@@ -340,8 +337,8 @@ fn chosen_bar(
             .child(verb)
     });
     let erase = (trash && !ids.is_empty()).then(|| {
-        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.ask_erase_files(ids.clone(), bytes, window, cx);
+        let press = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            Workspace::ask_erase_files(ids.clone(), bytes, window, cx);
         };
         kit::button("files-erase", "Erase for good", page, press, cx)
             .text_color(page.bad_fg)
@@ -421,6 +418,21 @@ fn named<T>(any: &str, all: impl Iterator<Item = (T, String)>) -> Vec<(Option<T>
     rows
 }
 
+fn find_box(find: &Entity<InputState>, page: &PageColors) -> Div {
+    kit::field_box(page)
+        .h(px(34.))
+        .flex_1()
+        .min_w(px(180.))
+        .child(ui::icon(Icon::Search, 14., page.mu))
+        .child(
+            Input::new(find)
+                .aria_label("Search files by name")
+                .appearance(false)
+                .p_0()
+                .text_size(px(13.5)),
+        )
+}
+
 fn toolbar(
     this: &Workspace,
     width: f32,
@@ -451,18 +463,6 @@ fn toolbar(
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
         .children(tabs);
-    let find = kit::field_box(page)
-        .h(px(34.))
-        .flex_1()
-        .min_w(px(180.))
-        .child(ui::icon(Icon::Search, 14., page.mu))
-        .child(
-            Input::new(&storage.find)
-                .aria_label("Search files by name")
-                .appearance(false)
-                .p_0()
-                .text_size(px(13.5)),
-        );
     let (projects, people) = {
         let model = this.engine.model();
         let projects = model.projects();
@@ -523,7 +523,7 @@ fn toolbar(
         .flex_wrap()
         .items_center()
         .gap(px(8.))
-        .child(find)
+        .child(find_box(&storage.find, page))
         .children(filters);
     Some(
         div()
@@ -577,8 +577,8 @@ fn ends(
     let restore = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
         this.move_files(&[id], false, cx);
     };
-    let erase = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.ask_erase_files(vec![id], bytes, window, cx);
+    let erase = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+        Workspace::ask_erase_files(vec![id], bytes, window, cx);
     };
     let square = |button: Stateful<Div>| button.size(px(30.)).px_0();
     let restore_id = format!("files-restore-{name}");

@@ -364,7 +364,7 @@ impl Workspace {
                 self.attach_card(place, Some(issue), window, cx);
             }
             (Pick::Writer | Pick::Place | Pick::Before, value) => {
-                self.hunt_picked(value, window, cx)
+                self.hunt_picked(value, window, cx);
             }
             (Pick::Shelf(channel), Value::Shelf(group)) => self.group_picked(channel, group, cx),
             _ => {}
