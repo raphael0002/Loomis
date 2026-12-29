@@ -179,6 +179,9 @@ private data class ChatRoute(val channel: String, val thread: String? = null, va
 private data object SearchRoute
 
 @Serializable
+private data class HuntRoute(val channel: String?)
+
+@Serializable
 private data object TimerRoute
 
 @Serializable
@@ -323,6 +326,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 }
             }
             override fun search() = nav.navigate(SearchRoute) { launchSingleTop = true }
+            override fun hunt(channel: String?) = nav.navigate(HuntRoute(channel)) { launchSingleTop = true }
             override fun timer() = nav.navigate(TimerRoute) { launchSingleTop = true }
             override fun tab(tab: Tab) {
                 place.tab = tab
@@ -609,6 +613,7 @@ private fun Pages(nav: NavHostController, place: Place) {
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }
         }
         composable<SearchRoute> { SearchPage() }
+        composable<HuntRoute> { HuntPage(it.toRoute<HuntRoute>().channel) }
         composable<TimerRoute> { TimerPage(transition) }
         composable<CallRoute> { CallPage() }
         composable<WatchRoute> { WatchPage(it.toRoute<WatchRoute>().user) }

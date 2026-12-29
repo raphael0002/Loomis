@@ -95,6 +95,7 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
+import com.loomis.mobile.ui.parts.Sheets
 
 /** What one is told in activity: "Rohan mentioned you". */
 internal val InboxItem.said: String
@@ -169,6 +170,7 @@ internal fun ChatsScreen(place: Place) {
                 Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (activity || fresh) 14.dp else 4.dp),
             )
         }
+        if (!activity) item("hunt") { HuntField({ go.hunt() }, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) }
         if (activity) {
             val data = inbox
             if (data == null) {

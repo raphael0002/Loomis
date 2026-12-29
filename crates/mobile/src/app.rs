@@ -82,6 +82,7 @@ pub trait Host: Send + Sync + 'static {
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
 }
 
+mod extras;
 mod files;
 
 pub struct App {
@@ -190,6 +191,8 @@ const fn not_shown(show: Show, error: &AuthError) -> &'static str {
 enum Mail {
     Call(i64, Call),
     Answer(i64, Answer),
+    /// What is left to do for a call before its answer.
+    Rest(i64, extras::Rest),
     /// A file on this phone that can be sent.
     File(i64, Box<Parcel>, PathBuf),
     /// There is no smaller picture of a file; it goes there itself.
@@ -416,6 +419,10 @@ impl Desk {
                 }
             }
             Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::Rest(id, rest) => {
+                let answer = rest(self);
+                self.answer(id, answer);
+            }
             Mail::File(id, parcel, path) => {
                 let answer = self.add_file(*parcel, &path);
                 self.answer(id, answer);
@@ -1032,6 +1039,7 @@ impl Desk {
             call @ (Call::SetPicture { .. } | Call::RemovePicture | Call::SetLook { .. }) => {
                 self.dress(id, call).err().map(Err)
             }
+            Call::Extra(call) => self.extra(id, call),
             other => Some(self.act(other)),
         }
     }

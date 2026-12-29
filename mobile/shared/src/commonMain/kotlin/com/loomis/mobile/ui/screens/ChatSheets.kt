@@ -346,15 +346,20 @@ private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -
     }
 }
 
-/** What this person hears about a chat, and who writes in it for whoever may say so. */
+/** The menu of a chat: a way to search it, what this person hears about it, and who writes in it for whoever may say so. */
 @Composable
 internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Unit) {
     val chat: Chat = data.chat
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val here = LocalHere.current
+    val go = LocalGo.current
     Sheet(chat.name, onClosed) { close ->
         SheetRows {
+            SheetRow("Search in this chat", mark = { Sign(Icons.Search) }) {
+                close()
+                go.hunt(chat.id)
+            }
             if (chat.joined) {
                 Part("Notify me about")
                 listOf(Notify.All to "Every message", Notify.Mentions to "Mentions and replies", Notify.Nothing to "Nothing").forEach { (notify, text) ->

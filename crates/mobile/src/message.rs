@@ -11,10 +11,12 @@ use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod extras;
 mod files;
 mod listing;
 mod voice;
 
+pub use extras::*;
 pub use files::*;
 pub use listing::*;
 pub use voice::*;
@@ -596,6 +598,8 @@ pub enum Call {
     },
     /// Takes back the newest change that `Reply::undo` offered.
     Undo,
+    #[serde(untagged)]
+    Extra(Extra),
 }
 
 /// How one task belongs to another.

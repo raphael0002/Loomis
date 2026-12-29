@@ -1,0 +1,65 @@
+//! The calls that came to the chats later.
+use protocol::MessageSearch;
+
+use super::{Answer, Desk, Mail, SIGN_IN, done};
+use crate::{
+    message::{Extra, FoundMessages},
+    screens::{View, enough},
+};
+
+/// What is left of a call once the server has answered, on the thread that has the workspace.
+pub(super) type Rest = Box<dyn FnOnce(&mut Desk) -> Answer + Send>;
+
+impl Desk {
+    /// `None` when the answer comes later.
+    pub(super) fn extra(&mut self, id: i64, call: Extra) -> Option<Answer> {
+        match call {
+            Extra::SearchMessages {
+                text,
+                channel,
+                from,
+                files,
+                before_ms,
+                skip,
+            } => self.search_messages(
+                id,
+                MessageSearch {
+                    text,
+                    channel,
+                    from,
+                    files,
+                    before_ms,
+                    skip,
+                },
+            ),
+        }
+        .err()
+        .map(Err)
+    }
+
+    fn search_messages(&self, id: i64, asked: MessageSearch) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let mail = self.mail.clone();
+        if !enough(&asked) {
+            let idle = FoundMessages {
+                idle: true,
+                ..FoundMessages::default()
+            };
+            let _ = mail.send(Mail::Answer(id, done(idle)));
+            return Ok(());
+        }
+        let search = asked.clone();
+        let found = engine.ask(async move |auth, token, workspace| {
+            auth.message_search(&token, workspace, &search).await
+        });
+        self.runtime.spawn(async move {
+            let found = found.await.ok().and_then(Result::ok);
+            let rest: Rest = Box::new(move |desk| {
+                let model = desk.live.as_ref().ok_or(SIGN_IN)?.engine.model();
+                done(View::new(&model).found_messages(&asked, found))
+            });
+            let _ = mail.send(Mail::Rest(id, rest));
+        });
+        Ok(())
+    }
+}

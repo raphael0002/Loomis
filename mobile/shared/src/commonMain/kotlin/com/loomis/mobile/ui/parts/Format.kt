@@ -181,6 +181,14 @@ internal fun atMinute(minute: Int, days: Int, here: Here, now: Long = nowMs()): 
     return now - local.mod(DAY_MS) + days * DAY_MS + minute * 60_000L
 }
 
+/** The moment a clock shows [minute] on [day]. */
+internal fun msAt(day: Int, minute: Int, here: Here): Long {
+    val wall = day * DAY_MS + minute * 60_000L
+    // How far local time is ahead then, first guessed and then read where it counts.
+    val near = wall - (here.local(wall) - wall)
+    return wall - (here.local(near) - near)
+}
+
 /** The next time a clock shows [minute]. */
 internal fun nextTime(minute: Int, here: Here, now: Long = nowMs()): Long =
     atMinute(minute, 0, here, now).takeIf { it > now } ?: atMinute(minute, 1, here, now)

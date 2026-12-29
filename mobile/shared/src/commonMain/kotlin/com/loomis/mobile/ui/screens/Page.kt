@@ -142,6 +142,9 @@ interface Go {
     /** [at] is the message to show there. */
     fun chat(channel: String, thread: String? = null, at: String? = null)
     fun search()
+
+    /** Looks through messages, those of one [channel] if it is given. */
+    fun hunt(channel: String? = null)
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)

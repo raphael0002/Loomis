@@ -546,7 +546,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             if (thread == null && data != null) {
                 if (data.pins > 0) PinsButton(data.pins) { sheets.show(ChatOver.Pins) }
                 if (data.chat.calls) CallButton(data.chat)
-                IconAction(if (data.chat.quiet) Icons.Mute else Icons.Bell, if (data.chat.quiet) "Notifications, muted" else "Notifications", { sheets.show(ChatOver.Bell) }, size = 22.dp)
+                IconAction(if (data.chat.quiet) Icons.Mute else Icons.More, if (data.chat.quiet) "More about this chat, muted" else "More about this chat", { sheets.show(ChatOver.Bell) }, size = 22.dp)
             }
         }) {
             if (data != null) Head(data.chat, thread != null, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
