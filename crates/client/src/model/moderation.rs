@@ -83,6 +83,13 @@ impl Model {
         self.bans(|ban| moderates && ban.channel == channel)
     }
 
+    /// Whether someone is banned from a channel, as far as this person may know.
+    pub fn is_banned(&self, channel: ChannelId, user: UserId) -> bool {
+        self.channel_bans(channel)
+            .iter()
+            .any(|ban| ban.user == user)
+    }
+
     /// The channels this person is banned from, the last first.
     pub fn banned_from(&self) -> Vec<&ChannelBanRow> {
         self.bans(|ban| ban.user == self.me)
