@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,12 +16,16 @@ import android.media.ExifInterface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
+import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
@@ -60,16 +65,22 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
         if (taken && file != null) then?.invoke(Picked(file.name, file.path))
         then = null
     }
-    private val files = activity.registerForActivityResult(OpenDocument()) { uri ->
-        val done = then
+    private val files = activity.registerForActivityResult(OpenMultipleDocuments(), ::picked)
+    private val media = activity.registerForActivityResult(PickMultipleVisualMedia(), ::picked)
+    private val gallery = activity.registerForActivityResult(PickVisualMedia()) { picked(listOfNotNull(it)) }
+
+    private fun picked(uris: List<Uri>) {
+        val done = then ?: return
         then = null
-        if (uri != null && done != null) activity.lifecycleScope.launch { copied(uri)?.let(done) }
+        activity.lifecycleScope.launch { uris.forEach { uri -> copied(uri)?.let(done) } }
     }
 
-    private val gallery = activity.registerForActivityResult(PickVisualMedia()) { uri ->
-        val done = then
-        then = null
-        if (uri != null && done != null) activity.lifecycleScope.launch { copied(uri)?.let(done) }
+    /** The file that waits for its place, and who hears whether it got one. */
+    private var keeps: Pair<File, (Boolean) -> Unit>? = null
+    private val placed = activity.registerForActivityResult(CreateDocument("*/*")) { uri ->
+        val (file, then) = keeps ?: return@registerForActivityResult
+        keeps = null
+        if (uri != null) activity.lifecycleScope.launch { then(moved(file, uri)) }
     }
 
     private var heard: ((Boolean) -> Unit)? = null
@@ -121,10 +132,67 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private fun shoot(then: (Picked) -> Unit) {
         val file = File(folder(), "photo-${System.currentTimeMillis()}.jpg")
         shot = file
-        open(shutter, FileProvider.getUriForFile(activity, "${activity.packageName}.files", file), then)
+        open(shutter, shared(file), then)
     }
 
-    override fun file(then: (Picked) -> Unit) = open(files, arrayOf("*/*"), then)
+    private fun shared(file: File) = FileProvider.getUriForFile(activity, "${activity.packageName}.files", file)
+
+    override fun files(then: (Picked) -> Unit) = open(files, arrayOf("*/*"), then)
+
+    override fun media(then: (Picked) -> Unit) = open(media, PickVisualMediaRequest(PickVisualMedia.ImageAndVideo), then)
+
+    override fun outbox(id: String): String = File(folder(), "out/$id").path
+
+    override fun open(path: String): Boolean {
+        val file = File(path)
+        val kind = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+        return try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(shared(file), kind).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    override fun keep(path: String, then: (Boolean) -> Unit) {
+        val file = File(path)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.lifecycleScope.launch { then(downloaded(file)) }
+            return
+        }
+        // Older phones let the person choose the place instead.
+        keeps = file to then
+        try {
+            placed.launch(file.name)
+        } catch (_: ActivityNotFoundException) {
+            keeps = null
+            then(false)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private suspend fun downloaded(file: File): Boolean {
+        val about = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+            // Nobody sees it before it is whole.
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val store = activity.contentResolver
+        val place = store.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, about) ?: return false
+        val whole = moved(file, place)
+        if (whole) store.update(place, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) else store.delete(place, null, null)
+        return whole
+    }
+
+    private suspend fun moved(file: File, to: Uri): Boolean = withContext(Dispatchers.IO) {
+        try {
+            activity.contentResolver.openOutputStream(to)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
+        } catch (_: IOException) {
+            false
+        } finally {
+            file.delete()
+        }
+    }
 
     override fun picture(then: (Picked) -> Unit) = open(gallery, PickVisualMediaRequest(PickVisualMedia.ImageOnly), then)
 
@@ -215,7 +283,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private fun folder() = folder(activity.cacheDir).apply { mkdirs() }
 
     companion object {
-        private const val LIMIT = 50L * 1024 * 1024
+        private const val LIMIT = 100L * 1024 * 1024
 
         /** Twice what the server keeps, so it has something to shrink. */
         private const val CUT_SIDE = 512

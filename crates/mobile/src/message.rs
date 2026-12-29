@@ -2,16 +2,21 @@
 //! arrive on their own. A day is its number since 1970-01-01, times are milliseconds since then,
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, Day, Health, IssueId,
-    LabelId, MessageId, MilestoneId, NotificationId, Notify, PictureId, Presence, Priority,
-    ProjectId, Reach, Reaction, RingsFrom, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
-    WorkflowStateId, WorkspaceId, usual_look,
+    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, Health,
+    IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId, NotificationId, Notify, PictureId,
+    Presence, Priority, ProjectId, Reach, Reaction, RingsFrom, Shout, Show, Shown, StatusCategory,
+    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, usual_look,
 };
 use protocol::{CallAction, EmailChoices, Provider};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+mod files;
+mod listing;
 mod voice;
 
+pub use files::*;
+pub use listing::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,10 +126,40 @@ pub enum Call {
         #[serde(default)]
         parent: Option<CommentId>,
     },
+    /// Changes what this person wrote under a task.
+    EditComment {
+        id: CommentId,
+        body: String,
+    },
+    /// What answered it stays; its own place says that it is gone.
+    DeleteComment {
+        id: CommentId,
+    },
     React {
         comment: CommentId,
         reaction: Reaction,
         on: bool,
+    },
+    /// A label for the tasks of a project. Replies with its id.
+    MakeLabel {
+        project: ProjectId,
+        name: String,
+        /// `#RRGGBB`.
+        color: String,
+    },
+    /// `task` can only start once `other` is finished, or whenever it likes.
+    WaitFor {
+        task: IssueId,
+        other: IssueId,
+        on: bool,
+    },
+    /// Replies with a list of `Task`: those that `task` can still be tied to that way, by what
+    /// `query` says of them or else the newest first.
+    TiesFor {
+        task: IssueId,
+        tie: Tie,
+        #[serde(default)]
+        query: String,
     },
     LoadOlderComments {
         task: IssueId,
@@ -457,17 +492,83 @@ pub enum Call {
         #[serde(default)]
         quiet: bool,
     },
+    /// Puts the file at `path` on a task in the same way; its page shows it in `going`.
+    AddFile {
+        task: IssueId,
+        name: String,
+        path: String,
+    },
+    /// The list and the board of `project` show its tasks like this from now on.
+    ShowAs {
+        project: ProjectId,
+        showing: Showing,
+    },
+    /// The same change to each, taken back as one; those this person may not change stay as they are.
+    EditTasks {
+        ids: Vec<IssueId>,
+        change: TaskChange,
+    },
+    MoveTasks {
+        ids: Vec<IssueId>,
+        to: TasksTo,
+    },
+    /// Keeps the filter, the grouping and the order as a view, or as the one with this `id` from
+    /// now on. Replies with its id.
+    SaveView {
+        project: ProjectId,
+        #[serde(default)]
+        id: Option<ViewId>,
+        name: String,
+        showing: Showing,
+        layout: Layout,
+    },
+    RemoveView {
+        id: ViewId,
+    },
     /// Tries a file in `going` again.
     RetryFile {
-        id: MessageId,
+        id: Uuid,
     },
     /// Takes a file in `going` back. Replies with a `Draft` of what it replied to.
     CancelFile {
-        id: MessageId,
+        id: Uuid,
     },
-    /// Replies with a link to the file that works for a few minutes.
-    FileLink {
+    /// An ending that is not typed stays.
+    RenameFile {
         id: AttachmentId,
+        name: String,
+    },
+    /// Moves a file of a task to the trash, or brings it back.
+    TrashFile {
+        id: AttachmentId,
+        on: bool,
+    },
+    /// Replies with where on this phone a picture of the file lies: itself made smaller, or a page
+    /// of it, from 1.
+    ShowFile {
+        id: AttachmentId,
+        #[serde(default)]
+        page: Option<u32>,
+        small: bool,
+        /// The file itself will do on a server that makes no smaller pictures.
+        #[serde(default)]
+        itself: bool,
+    },
+    /// Replies with `FileWords`.
+    ReadFile {
+        id: AttachmentId,
+    },
+    /// Replies with `FileFacts`.
+    AboutFile {
+        id: AttachmentId,
+    },
+    /// Writes the file into `folder` and replies with where it lies. One for the app that opens its
+    /// kind `outside` is refused when that could run it.
+    SaveFile {
+        id: AttachmentId,
+        name: String,
+        folder: String,
+        outside: bool,
     },
     /// Replies with the id of the task with this key, or nothing while it may still arrive.
     FindTask {
@@ -497,6 +598,17 @@ pub enum Call {
     Undo,
 }
 
+/// How one task belongs to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tie {
+    /// The other holds it as a step.
+    Parent,
+    /// It waits for the other.
+    WaitsFor,
+    /// The other waits for it.
+    Blocks,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum TaskChange {
@@ -514,6 +626,9 @@ pub enum TaskChange {
     },
     Labels {
         value: Vec<LabelId>,
+    },
+    Kind {
+        value: IssueType,
     },
     Due {
         value: Option<Day>,
@@ -537,6 +652,13 @@ pub enum TaskChange {
     },
     Release {
         value: Option<MilestoneId>,
+    },
+    Sprint {
+        value: Option<CycleId>,
+    },
+    /// The task it is a step of.
+    Parent {
+        value: Option<IssueId>,
     },
 }
 
@@ -565,6 +687,10 @@ pub enum Screen {
     },
     Task {
         id: IssueId,
+    },
+    /// A project's tasks, shown as `ShowAs` says.
+    List {
+        id: ProjectId,
     },
     Timeline {
         id: ProjectId,
@@ -613,6 +739,7 @@ pub enum Event {
     Tasks(TasksData),
     Projects(ProjectsData),
     Project(ProjectData),
+    List(ListData),
     Task(Box<TaskData>),
     Timeline(TimelineData),
     Plans(PlansData),
@@ -1052,6 +1179,8 @@ pub struct ProjectData {
     pub columns: Vec<Column>,
     pub standing: Standing,
     pub can_create_task: bool,
+    /// Which of its tasks the columns hold.
+    pub showing: Showing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1101,8 +1230,18 @@ pub struct TaskData {
     pub parent: Option<Task>,
     pub subtasks: Vec<Task>,
     pub blocked_by: Vec<Task>,
+    /// Those that wait for it.
+    pub blocking: Vec<Task>,
     pub logged_minutes: u32,
+    pub kind: IssueType,
+    pub sprint: Option<SprintRef>,
     pub options: Options,
+    /// Oldest first. Whoever can comment can add one.
+    pub files: Vec<TaskFile>,
+    /// Its files in the trash, by name.
+    pub trashed: Vec<TaskFile>,
+    /// Those on their way onto it from this phone.
+    pub going: Vec<Going>,
     /// Oldest first.
     pub comments: Vec<Comment>,
     /// False until the server sent them.
@@ -1115,12 +1254,17 @@ pub struct TaskData {
 
 /// What a project's tasks can be set to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Options {
     pub states: Vec<State>,
     pub labels: Vec<Label>,
     pub people: Vec<Person>,
     pub milestones: Vec<PlanRef>,
     pub releases: Vec<PlanRef>,
+    /// Those that are not completed, by day.
+    pub sprints: Vec<SprintRef>,
+    /// Whether this person can add a label.
+    pub can_label: bool,
 }
 
 /// A milestone or release that a task can name.
@@ -1170,6 +1314,8 @@ pub struct Comment {
     pub created_ms: i64,
     pub edited: bool,
     pub deleted: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
     pub reactions: Vec<ReactionCount>,
 }
 
@@ -1453,16 +1599,6 @@ pub struct Called {
     pub refused: Vec<NotRung>,
 }
 
-/// A file on its way into a chat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Going {
-    /// The id of its message to be.
-    pub id: MessageId,
-    pub name: String,
-    /// Why it was not sent, until it is tried again.
-    pub error: Option<String>,
-}
-
 /// How many people a message to all of them tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1678,13 +1814,6 @@ pub struct EmojiBook {
 pub struct EmojiGroup {
     pub name: String,
     pub emoji: Vec<Emoji>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct File {
-    pub id: AttachmentId,
-    pub name: String,
-    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

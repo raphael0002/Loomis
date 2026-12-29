@@ -106,6 +106,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     val data by actions.loomis.compose.collectAsStateWithLifecycle()
     var more by rememberSaveable { mutableStateOf(false) }
     var field by rememberSaveable { mutableStateOf<Field?>(null) }
+    var making by rememberSaveable { mutableStateOf(false) }
     val offer = data ?: return Loading()
     val chosen = offer.projects.find { it.project.id == draft.project } ?: offer.projects.firstOrNull()
         ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), 15f)
@@ -185,7 +186,8 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             TextAction("Add urgency, labels or details", { more = true }, Modifier.offset(x = (-12).dp))
         }
     }
-    field?.let { FieldPicker(it, options, today, fields, ::set) { field = null } }
+    if (making) return NewLabelSheet(chosen.project.id, options.labels.size, { set(fields.copy(labels = fields.labels + it)) }) { making = false }
+    field?.let { FieldPicker(it, options, today, fields, ::set, { making = true }) { field = null } }
 }
 
 @Composable

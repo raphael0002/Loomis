@@ -97,11 +97,13 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Calling
 import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Ringer
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.core.Target
+import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.Invitee
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Person
@@ -118,10 +120,10 @@ import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPictures
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.LocalWatching
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
-import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Pictures
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.Sheets
@@ -153,8 +155,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -184,6 +186,10 @@ private data object CallRoute
 
 @Serializable
 private data class WatchRoute(val user: String)
+
+/** [files] as JSON: a page can only be asked for with plain words. */
+@Serializable
+private data class FilesRoute(val files: String, val at: String, val task: String?)
 
 /** The call, or a screen that is shared in it. */
 private val NavDestination.ofCall: Boolean get() = hasRoute<CallRoute>() || hasRoute<WatchRoute>()
@@ -374,6 +380,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun leaveWatch() {
                 if (nav.currentBackStackEntry?.destination?.hasRoute<WatchRoute>() == true) nav.popBackStack()
             }
+            override fun files(files: List<File>, at: String, task: String?) =
+                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files), at, task)) { launchSingleTop = true }
             override fun dial(person: Person, status: Status) =
                 if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
             override fun invite(channel: String, one: Invitee) =
@@ -503,11 +511,13 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
                 Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
-                is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, closed)
+                is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, sheet.parent, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
                 is Over.Share -> ShareSheet(sheet.task, closed)
+                is Over.Link -> TieSheet(sheet.task, sheet.parent, closed)
                 is Over.Facts -> ProjectFacts(sheet.project, closed)
                 is Over.PlanOf -> PlanPicker(sheet.task, sheet.kind, closed)
+                is Over.SprintOf -> SprintPicker(sheet.task, closed)
                 is Over.Plan -> PlanSheet(sheet.project, sheet.id, closed)
                 is Over.NewPlan -> NewPlanSheet(sheet.project, sheet.kind, sheet.into, closed)
                 Over.People -> PeopleSheet(closed)
@@ -602,6 +612,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TimerRoute> { TimerPage(transition) }
         composable<CallRoute> { CallPage() }
         composable<WatchRoute> { WatchPage(it.toRoute<WatchRoute>().user) }
+        composable<FilesRoute> { entry -> entry.toRoute<FilesRoute>().let { FilesPage(LoomisJson.decodeFromString(FileList, it.files), it.at, it.task) } }
     }
 }
 

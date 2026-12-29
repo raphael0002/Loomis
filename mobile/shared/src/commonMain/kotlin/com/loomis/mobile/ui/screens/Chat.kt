@@ -563,7 +563,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
         data?.going?.forEach { file ->
             key(file.id) {
-                GoingRow(file, { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
+                GoingRow(file, Modifier.padding(start = 20.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
             }
         }
         if (data?.canPost == false) {
@@ -642,7 +642,8 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 val after = { act: () -> Unit -> { close(); act() } }
                 SheetRows {
                     SheetRow("Take a photo", onClick = after { phone.photo(::upload) })
-                    SheetRow("Choose a file", "Up to 50 MB", onClick = after { phone.file(::upload) })
+                    SheetRow("Choose photos", onClick = after { phone.media(::upload) })
+                    SheetRow("Choose files", onClick = after { phone.files(::upload) })
                     SheetRow("Link a task", onClick = after { insert("#") })
                     SheetRow("Mention someone", onClick = after { insert("@") })
                 }
@@ -670,13 +671,14 @@ internal fun TextFieldState.put(text: String) = edit {
 
 /** A file that is not sent yet. What went wrong stands here until it is tried again or taken back. */
 @Composable
-private fun GoingRow(file: Going, onRetry: () -> Unit, onCancel: () -> Unit) = Row(
-    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 10.dp),
+internal fun GoingRow(file: Going, modifier: Modifier = Modifier, onRetry: () -> Unit, onCancel: () -> Unit) = Row(
+    modifier.fillMaxWidth().heightIn(min = 48.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     val words = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }
     if (file.error == null) {
         Quiet("Sending ${file.name}", words.pulses(), 13.5f)
+        file.percent?.let { Quiet("$it%", Modifier.clearAndSetSemantics { }, 13.5f) }
     } else {
         Text(file.error, words, LoomisTheme.colors.bad.text, style = type(13.5f))
         TextAction("Try again", onRetry)
