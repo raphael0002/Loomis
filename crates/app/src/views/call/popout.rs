@@ -1,17 +1,19 @@
-//! The call in a small window that stays over other programs: who speaks, and the controls. It
-//! comes by itself while Loomis is minimised, unless that is turned off.
-use domain::{ChannelId, UserId};
+//! The call in a small window that stays over other programs: who speaks or what is shared, and the
+//! controls. It comes by itself while Loomis is minimised, unless that is turned off.
+use domain::{ChannelId, Show, UserId};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Div, Entity, Render, Role, SharedString, Subscription,
+    AnyWindowHandle, App, Context, Div, Entity, Render, Role, SharedString, Stateful, Subscription,
     WeakEntity, Window, div, prelude::*, transparent_black,
 };
+use voice::Film;
 
 use super::{
     super::{Workspace, people::kit},
     bar::{self, Control},
     beside::{self, Beside, Corner, TOP, little, tell},
+    films::{Shot, pixels},
     screen::{hang_up, leave, round, running},
-    seat::Seat,
+    seat::{Seat, Spot},
     tile,
 };
 use crate::{
@@ -26,9 +28,10 @@ use crate::{
     unseen,
 };
 
-/// Design px of the window's card, of who speaks in it, and of its buttons.
-const WIDTH: f32 = 296.;
-const TILE: f32 = 124.;
+/// Design px of the window's card, of the picture in it, which is as wide as a screen, and of its
+/// buttons.
+const WIDTH: f32 = 340.;
+const TILE: f32 = 178.;
 const BUTTONS: f32 = 44.;
 const EDGE: f32 = 10.;
 const GAP: f32 = 10.;
@@ -52,7 +55,7 @@ struct PopOut {
     shown: Option<Shown>,
     /// Asks whether the window shall never come by itself, in place of the controls.
     asks: bool,
-    _follows: [Subscription; 2],
+    _follows: [Subscription; 3],
 }
 
 /// What the window shows of the call.
@@ -61,8 +64,21 @@ struct Shown {
     time: Option<String>,
     count: usize,
     seat: Seat,
+    screen: Option<Screen>,
+    /// Of the screen when that is watched, else of whoever is shown.
+    picture: Option<Shot>,
     mute: Control,
     sound: Control,
+    /// The camera and the screen, for whoever may show them.
+    filming: Option<[Control; 2]>,
+}
+
+/// A screen that someone else shares.
+struct Screen {
+    film: Film,
+    name: String,
+    /// Not put away.
+    watched: bool,
 }
 
 impl Beside for PopOut {
@@ -74,7 +90,7 @@ impl Beside for PopOut {
 impl PopOut {
     fn new(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let changed = cx.observe_in(workspace, window, |this, workspace, window, cx| {
-            this.shown = workspace.update(cx, |this, _| shown(this));
+            this.shown = workspace.update(cx, |this, cx| shown(this, window, cx));
             if this.shown.is_none() {
                 window.remove_window();
             }
@@ -85,13 +101,18 @@ impl PopOut {
         let gone = cx.observe_release_in(workspace, window, |_, _, window, _| {
             window.remove_window();
         });
+        // What only this window showed is not sent here any more.
+        let back = workspace.downgrade();
+        let closed = cx.on_release(move |_, cx| {
+            let _ = back.update(cx, |this, cx| this.film_small(None, cx));
+        });
         unseen::hide(window, workspace.read(cx).screen_is_seen());
         beside::keep_place(window, |calls, at| calls.small_at = Some(at), cx);
         Self {
             workspace: workspace.downgrade(),
-            shown: workspace.update(cx, |this, _| shown(this)),
+            shown: workspace.update(cx, |this, cx| shown(this, window, cx)),
             asks: false,
-            _follows: [changed, gone],
+            _follows: [changed, gone, closed],
         }
     }
 }
@@ -212,6 +233,30 @@ impl Workspace {
         }
     }
 
+    /// Presses a button of the call's page. Loomis comes to the front only when it asks something.
+    fn press_in_loomis(
+        &self,
+        press: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(main) = self.calls.rings.main_window() else {
+            return;
+        };
+        let pressed = cx.spawn(async move |this, cx| {
+            // Loomis may be closing.
+            let _ = main.update(cx, |_, window, cx| {
+                let asks = this.update(cx, |this, cx| {
+                    press(this, window, cx);
+                    this.calls.choosing.is_some()
+                });
+                if matches!(asks, Ok(true)) {
+                    front::bring(window, cx);
+                }
+            });
+        });
+        pressed.detach();
+    }
+
     /// Whom the small window shows: the loudest of the others, then whoever that was last.
     fn speaker(&mut self, seats: &[Seat]) -> Option<UserId> {
         let others = seats.iter().filter(|seat| !seat.me);
@@ -236,18 +281,50 @@ fn close(window: Option<AnyWindowHandle>, cx: &mut Context<Workspace>) {
     }
 }
 
-fn shown(this: &mut Workspace) -> Option<Shown> {
+fn shown(this: &mut Workspace, window: &Window, cx: &mut Context<Workspace>) -> Option<Shown> {
     let seats = this.seats();
     let speaker = this.speaker(&seats)?;
+    let me = this.engine.model().me();
     let call = this.calls.current.as_ref()?;
-    Some(Shown {
+    let screens = call.state.shown.iter().copied();
+    let screens = screens.filter(|film| film.show == Show::Screen && film.who != me);
+    let mut screens = screens.peekable();
+    let first = screens.peek().copied();
+    let large = screens.find(|film| call.screen.large == Some(Spot::Screen(film.who)));
+    let screen = large.or(first).and_then(|film| {
+        let whose = seats.iter().find(|seat| seat.user == film.who)?;
+        Some(Screen {
+            film,
+            name: whose.who.first().to_owned(),
+            watched: !this.calls.films.hidden.contains(&film),
+        })
+    });
+    let seat = seats.iter().find(|seat| seat.user == speaker)?.clone();
+    let own = this.own_shows();
+    let filming = (this.may_show(call.channel) || !own.is_empty()).then(|| {
+        [
+            bar::camera(own.has(Show::Camera), "pop-out-camera"),
+            bar::share(own.has(Show::Screen), "pop-out-share"),
+        ]
+    });
+    let mut shown = Shown {
         name: bar::name(this, call.channel),
         time: call.since.map(|since| running(since.elapsed())),
         count: seats.iter().filter(|seat| seat.rung.is_none()).count(),
         mute: bar::microphone(this, call, "pop-out-mute"),
         sound: bar::sound(this, "pop-out-sound"),
-        seat: seats.into_iter().find(|seat| seat.user == speaker)?,
-    })
+        seat,
+        screen,
+        picture: None,
+        filming,
+    };
+    let film = match &shown.screen {
+        Some(screen) if screen.watched => screen.film,
+        _ => Spot::Person(speaker).film(),
+    };
+    this.film_small(Some((film, pixels((WIDTH - EDGE * 2., TILE), window))), cx);
+    shown.picture = this.calls.films.shots.get(&film).cloned();
+    Some(shown)
 }
 
 fn small(
@@ -257,10 +334,6 @@ fn small(
     cx: &mut Context<PopOut>,
 ) -> impl IntoElement + use<> {
     let page = tokens::page(p.mode);
-    let count = match shown.count {
-        1 => "Only you".to_owned(),
-        count => format!("{count} people"),
-    };
     let below = if asks {
         never(&page, cx)
     } else {
@@ -273,8 +346,49 @@ fn small(
         .p(px(EDGE))
         .gap(px(GAP))
         .child(head(shown, &page, cx))
-        .child(tile::portrait(&shown.seat, count, TILE, p))
+        .child(stage(shown, p, cx))
         .child(below)
+}
+
+/// The shared screen, or whoever speaks. Watching it, and not, is a button on the picture: leaving
+/// the call is another one, among the controls.
+fn stage(shown: &Shown, p: &Palette, cx: &mut Context<PopOut>) -> Stateful<Div> {
+    let picture = shown.picture.as_ref();
+    let count = match shown.count {
+        1 => "Only you".to_owned(),
+        count => format!("{count} people"),
+    };
+    let Some(screen) = &shown.screen else {
+        return tile::portrait(&shown.seat, count, TILE, picture, p);
+    };
+    let film = screen.film;
+    let press = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.hide_film(film, cx);
+    };
+    let title = format!("{}\u{2019}s screen", screen.name);
+    let (id, name) = if screen.watched {
+        ("pop-out-unwatch", "Stop watching".to_owned())
+    } else {
+        ("pop-out-watch", format!("Watch {title}"))
+    };
+    let label = if screen.watched {
+        format!("Stop watching {title}")
+    } else {
+        name.clone()
+    };
+    let button = tile::on_stage(id, label, tell(press), cx)
+        .occlude()
+        .absolute()
+        .top(px(8.))
+        .left(px(8.))
+        .h(px(28.))
+        .text_size(px(12.5))
+        .child(name);
+    if screen.watched {
+        tile::projection(title, count, TILE, picture, p).child(button)
+    } else {
+        tile::portrait(&shown.seat, count, TILE, picture, p).child(button)
+    }
 }
 
 /// What the call is and how long it goes on; the way back to Loomis, and out of here.
@@ -318,8 +432,22 @@ fn controls(shown: &Shown, p: &Palette, page: &PageColors, cx: &mut Context<PopO
         this.toggle_sound(cx);
     };
     let sound = round(&shown.sound, page, tell(press), cx);
+    let filming = shown.filming.as_ref().map(|[camera, share]| {
+        let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.press_in_loomis(Workspace::press_camera, cx);
+        };
+        let camera = round(camera, page, tell(press), cx);
+        let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+            this.press_in_loomis(Workspace::press_share, cx);
+        };
+        [camera, round(share, page, tell(press), cx)]
+    });
     let leave = hang_up("pop-out-leave", p, tell(leave), cx);
-    row().child(mute).child(sound).child(leave)
+    row()
+        .child(mute)
+        .child(sound)
+        .children(filming.into_iter().flatten())
+        .child(leave)
 }
 
 fn row() -> Div {

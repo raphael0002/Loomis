@@ -3,18 +3,19 @@ use std::sync::Arc;
 
 use domain::Show;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, ObjectFit, Role, SharedString,
-    Stateful, Subscription, Task, Window, div, img, prelude::*, transparent_black,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, Role,
+    SharedString, Stateful, Subscription, Task, Toggled, Window, div, img, prelude::*,
+    transparent_black,
 };
 use voice::{Camera, Device, Film, Kind, NotShown, Offer, Pictures, Preview, Share, Source, Style};
 
 use super::{
-    super::{Workspace, people::kit},
-    films::Shot,
-    show,
+    super::{Workspace, list, people::kit},
+    films::{self, Shot},
+    show, tile,
 };
 use crate::{
-    components::scroller::Scroller,
+    components::{scroller::Scroller, segmented},
     icons::Icon,
     motion,
     scale::px,
@@ -28,7 +29,7 @@ use crate::{
 /// How wide the dialogs are, and the pictures in them.
 const SCREENS: f32 = 760.;
 const CAMERA: f32 = 520.;
-const CARD: (f32, f32) = (226., 128.);
+const CARD: (f32, f32) = (350., 191.);
 
 /// What the camera's preview is known by here; nobody else sees it.
 const NOBODY: domain::UserId = domain::UserId::from_uuid(uuid::Uuid::nil());
@@ -44,6 +45,9 @@ struct Offered {
 }
 
 struct Picking {
+    /// What is listed.
+    tab: Kind,
+    tabs: [FocusHandle; 2],
     offers: Vec<Offered>,
     chosen: Option<Source>,
     /// Still looking for more.
@@ -60,6 +64,8 @@ struct Trying {
     failed: Option<NotShown>,
     /// It is on its way into the call.
     goes: bool,
+    /// Whether from now on it goes on without this question.
+    always: bool,
     _finds: Task<()>,
     /// Takes in what the preview sees.
     follow: Task<()>,
@@ -168,9 +174,12 @@ impl Workspace {
                 }
             });
         });
+        let now = self.calls.share.map(|share| share.source);
         let picking = Picking {
+            tab: now.map_or(Kind::Window, |now| now.kind),
+            tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
             offers: Vec::new(),
-            chosen: None,
+            chosen: now,
             looks: true,
             _finds: finds,
         };
@@ -204,6 +213,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn list_offers(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(What::Screen(picking)) = self.choice() {
+            picking.tab = kind;
+            let at = KINDS.iter().position(|(each, ..)| *each == kind);
+            if let Some(focus) = at.and_then(|at| picking.tabs.get(at)) {
+                focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
     fn share_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(What::Screen(picking)) = self.choice() else {
             return;
@@ -215,7 +235,12 @@ impl Workspace {
         let title = found.map_or_else(String::new, |offer| offer.title.to_string());
         let style = self.calls.style;
         self.close_choice(window, cx);
-        self.share(Share { source, style }, title, cx);
+        let share = Share { source, style };
+        if self.calls.share.is_some() {
+            self.share_other(share, &title, cx);
+        } else {
+            self.share(share, title, cx);
+        }
     }
 
     /// Shows this person what their camera sees, before anybody else does.
@@ -233,7 +258,7 @@ impl Workspace {
                 }
             });
         });
-        let (preview, follow) = self.film_preview(device.clone(), cx);
+        let (preview, follow) = self.film_preview(NOBODY, device.clone(), cx);
         let trying = Trying {
             preview,
             shot: None,
@@ -241,15 +266,32 @@ impl Workspace {
             device,
             failed: None,
             goes: false,
+            always: false,
             _finds: finds,
             follow,
         };
         self.choose(What::Camera(trying), window, cx);
     }
 
-    fn film_preview(&self, device: Option<String>, cx: &Context<Self>) -> (Preview, Task<()>) {
+    /// Turns the camera on without a question. It runs while the server is still asked for the
+    /// place, so that this person sees themselves at once.
+    pub(super) fn start_camera(&mut self, cx: &mut Context<Self>) {
+        let device = self.prefs.calls().camera.clone();
+        let me = self.engine.model().me();
+        self.calls.warm = Some(self.film_preview(me, device.clone(), cx));
+        self.turn_camera_on(Camera { device }, cx);
+        cx.notify();
+    }
+
+    /// Runs a camera that only this person sees: in the dialog, or on the tile of `who`.
+    fn film_preview(
+        &self,
+        who: domain::UserId,
+        device: Option<String>,
+        cx: &Context<Self>,
+    ) -> (Preview, Task<()>) {
         let film = Film {
-            who: NOBODY,
+            who,
             show: Show::Camera,
         };
         let preview = (self.calls.sound.preview)(film, device);
@@ -268,7 +310,10 @@ impl Workspace {
             // Without a reason it was replaced or went into the call.
             let Some(why) = why else { return };
             let _ = this.update(cx, |this, cx| {
-                if let Some(What::Camera(trying)) = this.choice() {
+                if who != NOBODY {
+                    this.stop_camera(cx);
+                    this.show_toast(show::ended(Show::Camera, None, why), cx);
+                } else if let Some(What::Camera(trying)) = this.choice() {
                     trying.failed = Some(why);
                     cx.notify();
                 }
@@ -277,7 +322,10 @@ impl Workspace {
         (preview, follow)
     }
 
-    fn seen(&mut self, shot: Shot, cx: &mut Context<Self>) {
+    fn seen(&mut self, film: Film, shot: Shot, cx: &mut Context<Self>) {
+        if film.who != NOBODY {
+            return self.films_came(vec![(film, shot)], cx);
+        }
         let Some(What::Camera(trying)) = self.choice() else {
             return;
         };
@@ -288,7 +336,7 @@ impl Workspace {
     }
 
     fn take_camera(&mut self, device: Option<String>, cx: &mut Context<Self>) {
-        let (preview, follow) = self.film_preview(device.clone(), cx);
+        let (preview, follow) = self.film_preview(NOBODY, device.clone(), cx);
         if let Some(What::Camera(trying)) = self.choice() {
             trying.preview = preview;
             trying.follow = follow;
@@ -306,13 +354,19 @@ impl Workspace {
             return;
         }
         trying.goes = true;
-        let device = trying.device.clone();
+        let (device, always) = (trying.device.clone(), trying.always);
+        if always {
+            self.change_calls(|calls| calls.camera_at_once = true, cx);
+        }
         self.turn_camera_on(Camera { device }, cx);
         cx.notify();
     }
 
     /// The camera is in the call now, or could not get there.
     pub(super) fn camera_arrived(&mut self, there: bool, cx: &mut Context<Self>) {
+        if self.calls.warm.take().is_some() && !there {
+            self.follow_films(cx);
+        }
         let Some(What::Camera(trying)) = self.choice() else {
             return;
         };
@@ -337,13 +391,15 @@ async fn show_preview(
         let Some(frame) = came.remove(&film) else {
             continue;
         };
+        let room = this.read_with(&cx, |this, _| this.calls.films.room(film));
+        let Ok(room) = room else { return };
         let made = cx.background_executor();
-        let made = made.spawn(async move { Shot::new(frame.picture(None)) });
+        let made = made.spawn(async move { films::shot(film, &frame, room) });
         let Some(shot) = made.await else {
             continue;
         };
         if this
-            .update(&mut cx, |this, cx| this.seen(shot, cx))
+            .update(&mut cx, |this, cx| this.seen(film, shot, cx))
             .is_err()
         {
             return;
@@ -361,7 +417,8 @@ pub(in crate::views) fn layer(
     let page = tokens::page(theme::palette(cx).mode);
     let (label, width, body) = match &open.what {
         What::Screen(picking) => {
-            let body = screens(picking, this.calls.style, &open.ends, &page, cx);
+            let shared = this.calls.share.is_some();
+            let body = screens(picking, (this.calls.style, shared), &open.ends, &page, cx);
             ("Share your screen", SCREENS, body)
         }
         What::Camera(trying) => {
@@ -416,7 +473,7 @@ fn foot(page: &PageColors) -> Div {
 /// What can be shared, each with a small picture, and how it is sent.
 fn screens(
     picking: &Picking,
-    style: Style,
+    (style, shared): (Style, bool),
     ends: &kit::Ends,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -425,23 +482,34 @@ fn screens(
     let share = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.share_chosen(window, cx);
     };
-    let share = kit::primary("choose-share", "Share", page, share, cx)
+    let (name, line, go) = if shared {
+        (
+            "Share something else",
+            "Everyone goes on watching while you change it.",
+            "Switch",
+        )
+    } else {
+        (
+            "Share your screen",
+            "Everyone in the call sees what you choose, until you stop.",
+            "Share",
+        )
+    };
+    let share = kit::primary("choose-share", go, page, share, cx)
         .track_focus(&ends.last)
         .when(!ready, |button| button.opacity(0.45).cursor_default())
-        .child("Share");
+        .child(go);
     let cancel = kit::button("choose-cancel", "Cancel", page, kit::close, cx)
         .track_focus(&ends.first)
         .child("Cancel");
+    let tabs = tabs(picking, cx);
     let list = offers(picking, page, cx);
     div()
         .flex()
         .flex_col()
         .min_h_0()
-        .child(title(
-            "Share your screen",
-            "Everyone in the call sees what you choose, until you stop.",
-            page,
-        ))
+        .child(title(name, line, page))
+        .child(tabs)
         .child(list)
         .child(
             foot(page)
@@ -452,49 +520,81 @@ fn screens(
         )
 }
 
-fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Scroller {
-    let part = |kind: Kind, name: &'static str, cx: &mut Context<Workspace>| {
-        let of = picking.offers.iter().enumerate();
-        let of: Vec<_> = of
-            .filter(|(_, offer)| offer.source.kind == kind)
-            .map(|(at, offer)| card(at, offer, picking.chosen == Some(offer.source), page, cx))
-            .collect();
-        let head = div()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(page.mu)
-            .child(name);
-        (!of.is_empty()).then(|| {
-            let cards = div().flex().flex_wrap().gap(px(10.)).children(of);
-            let part = div().flex().flex_col().gap(px(8.));
-            part.child(head).child(cards)
-        })
+/// What a kind of offer is called, and its test selector.
+const KINDS: [(Kind, &str, &str); 2] = [
+    (Kind::Window, "Applications", "choose-windows"),
+    (Kind::Screen, "Screens", "choose-screens"),
+];
+
+/// Applications or screens. The arrow keys change over, as in every row of tabs.
+fn tabs(picking: &Picking, cx: &mut Context<Workspace>) -> Div {
+    let mode = theme::palette(cx).mode;
+    let each = KINDS.into_iter().zip(&picking.tabs);
+    let each = each.map(|((kind, name, id), focus)| {
+        let on = picking.tab == kind;
+        segmented::tab(id.into(), name, on, focus, segmented::Size::Large, mode)
+            .on_click(cx.listener(move |this, _, window, cx| this.list_offers(kind, window, cx)))
+            .child(name)
+    });
+    let each: Vec<_> = each.collect();
+    let other = match picking.tab {
+        Kind::Window => Kind::Screen,
+        Kind::Screen => Kind::Window,
     };
-    let nothing = picking.offers.is_empty().then(|| {
-        let text = if picking.looks {
-            "Looking for your screens and windows\u{2026}"
-        } else {
-            "There is nothing to share on this computer."
+    let track = segmented::track(
+        "choose-kinds",
+        "What to share",
+        segmented::Size::Large,
+        mode,
+    )
+    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "left" | "right") {
+            cx.stop_propagation();
+            this.list_offers(other, window, cx);
+        }
+    }))
+    .children(each);
+    div()
+        .flex_none()
+        .px(px(20.))
+        .pb(px(12.))
+        .flex()
+        .child(track)
+}
+
+fn offers(picking: &Picking, page: &PageColors, cx: &mut Context<Workspace>) -> Scroller {
+    let listed = picking.offers.iter().enumerate();
+    let listed = listed.filter(|(_, offer)| offer.source.kind == picking.tab);
+    let cards: Vec<_> = listed
+        .map(|(at, offer)| card(at, offer, picking.chosen == Some(offer.source), page, cx))
+        .collect();
+    let nothing = cards.is_empty().then(|| {
+        let text = match (picking.looks, picking.tab) {
+            (true, Kind::Window) => "Looking for your open windows\u{2026}",
+            (true, Kind::Screen) => "Looking for your screens\u{2026}",
+            (false, Kind::Window) => "No application has a window open.",
+            (false, Kind::Screen) => "There is no screen to share.",
         };
         div()
             .id("choose-nothing")
             .role(Role::Status)
             .aria_label(text)
+            .w_full()
             .py(px(48.))
             .text_center()
             .text_size(px(13.5))
             .text_color(page.mu)
             .child(text)
     });
-    Scroller::new("choose-list", Role::List, "Screens and windows", page.menu)
+    Scroller::new("choose-list", Role::List, "What you can share", page.menu)
         .fill()
         .px(px(20.))
         .pb(px(16.))
         .flex()
-        .flex_col()
-        .gap(px(16.))
-        .children(part(Kind::Screen, "Screens", cx))
-        .children(part(Kind::Window, "Windows", cx))
+        .flex_wrap()
+        .content_start()
+        .gap(px(10.))
+        .children(cards)
         .children(nothing)
 }
 
@@ -507,10 +607,7 @@ fn card(
 ) -> Stateful<Div> {
     let (source, hov) = (offer.source, page.hov);
     let picture = match &offer.shot {
-        Some(shot) => img(shot.image.clone())
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
+        Some(shot) => tile::whole(shot).into_any_element(),
         None => ui::icon(Icon::ScreenShare, 22., page.mu2).into_any_element(),
     };
     let id = SharedString::from(format!("choose-{at}"));
@@ -525,6 +622,7 @@ fn card(
         }
     });
     let picture = div()
+        .relative()
         .w_full()
         .h(px(CARD.1))
         .rounded(px(8.))
@@ -641,6 +739,7 @@ fn camera(
         ))
         .child(mirror(trying, page))
         .children(cameras(trying, page, cx))
+        .child(always(trying, page, cx))
         .child(foot(page).mt(px(16.)).justify_end().child(cancel).child(go))
 }
 
@@ -678,6 +777,34 @@ fn mirror(trying: &Trying, page: &PageColors) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .child(inside)
+}
+
+/// That this question is not asked again.
+fn always(trying: &Trying, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let on = trying.always;
+    let label = "Always turn on my camera without asking";
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        if let Some(What::Camera(trying)) = this.choice() {
+            trying.always = !trying.always;
+            cx.notify();
+        }
+    };
+    let hov = page.hov;
+    let tick = kit::pressable("choose-always".into(), label.into(), press, cx)
+        .role(Role::CheckBox)
+        .aria_toggled(Toggled::from(on))
+        .h(px(32.))
+        .px(px(8.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(transparent_black())
+        .font_weight(FontWeight::NORMAL)
+        .text_color(page.tx2)
+        .hover(move |row| row.bg(hov))
+        .child(list::tick_box(Toggled::from(on), page))
+        .child(label);
+    // Its box stands under the edge of the picture.
+    div().px(px(12.)).pt(px(10.)).flex().child(tick)
 }
 
 /// The cameras, when there is a choice.

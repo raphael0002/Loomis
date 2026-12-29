@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use gpui_kit::{
     Anchor, Bounds, ClickEvent, DispatchPhase, FocusHandle, HitboxBehavior, MouseDownEvent, Pixels,
-    Point, Window, anchored, canvas, div, point, prelude::*, size,
+    Point, SharedString, Window, anchored, canvas, div, point, prelude::*, size,
 };
 
 use crate::{motion, scale::px};
@@ -19,7 +19,7 @@ struct Spots {
     pressed: Option<Bounds<Pixels>>,
     /// The control Enter or Space has just pressed.
     keyed: Option<Bounds<Pixels>>,
-    named: Vec<(&'static str, Bounds<Pixels>)>,
+    named: Vec<(SharedString, Bounds<Pixels>)>,
     held: Vec<(FocusHandle, Bounds<Pixels>)>,
 }
 
@@ -73,13 +73,14 @@ pub(crate) fn held(focus: &FocusHandle) -> Option<Bounds<Pixels>> {
 
 pub(crate) fn named(name: &str) -> Option<Bounds<Pixels>> {
     SPOTS.with_borrow(|spots| {
-        let spot = spots.named.iter().find(|(known, _)| *known == name);
+        let spot = spots.named.iter().find(|(known, _)| known == name);
         spot.map(|(_, bounds)| *bounds)
     })
 }
 
 /// A child that marks its parent under `name`.
-pub(crate) fn name(name: &'static str) -> impl IntoElement {
+pub(crate) fn name(name: impl Into<SharedString>) -> impl IntoElement {
+    let name = name.into();
     canvas(
         move |bounds, _, _| SPOTS.with_borrow_mut(|spots| spots.named.push((name, bounds))),
         |_, (), _, _| {},

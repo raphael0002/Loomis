@@ -7,7 +7,7 @@ use std::{
 
 use domain::{Show, UserId};
 use livekit::{
-    options::{VideoCodec, VideoEncoding},
+    options::{VideoCodec, VideoEncoding, VideoPreset},
     prelude::{
         LocalParticipant, LocalTrack, LocalVideoTrack, RemoteTrackPublication, RemoteVideoTrack,
         Room, TrackDimension, TrackKind, TrackPublishOptions, TrackSid, TrackSource,
@@ -88,7 +88,16 @@ impl Shows {
         let me = id(room.local_participant().identity().as_str());
         let pictures = self.pictures.clone();
         let mirror = |show| me.map(|who| (Film { who, show }, pictures.clone()));
-        if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
+        if let (Some(own), Some(share)) = (&mut self.screen, setup.screen)
+            && own.wanted.style == share.style
+            && !own.feed.is_stopped()
+        {
+            // The others go on watching while something else comes into the picture.
+            if own.wanted != share {
+                own.wanted = share;
+                screen::start(share.source, share.style, &own.feed);
+            }
+        } else if self.screen.as_ref().map(|own| own.wanted) != setup.screen {
             // The one before has to be over first: two would not fit.
             self.screen = None;
             self.screen = setup.screen.map(|share| {
@@ -248,7 +257,7 @@ const fn show(source: TrackSource) -> Option<Show> {
 const fn dimension(size: Size) -> TrackDimension {
     match size {
         Size::Small => TrackDimension(640, 360),
-        Size::Large => TrackDimension(1920, 1080),
+        Size::Large => TrackDimension(2560, 1440),
     }
 }
 
@@ -284,15 +293,28 @@ impl Sent for Share {
         self.style == screen::Style::Text
     }
 
+    /// Text is packed by AV1, which keeps letters sharp and has the time for it at this rate; whoever
+    /// has a weak connection gets fewer pictures of it, not smaller ones. Video is VP8, the fastest,
+    /// with a small size beside it for them and for small tiles.
     fn options(&self) -> TrackPublishOptions {
-        let (bitrate, gives_way) = match self.style {
-            screen::Style::Text => (3_000_000, DegradationPreference::MaintainResolution),
-            screen::Style::Video => (2_500_000, DegradationPreference::Balanced),
+        let rate = self.style.rate();
+        let options = match self.style {
+            screen::Style::Text => TrackPublishOptions {
+                video_codec: VideoCodec::AV1,
+                simulcast: false,
+                scalability_mode: Some("L1T3".to_owned()),
+                degradation_preference: Some(DegradationPreference::MaintainResolution),
+                ..options(6_000_000, rate)
+            },
+            screen::Style::Video => TrackPublishOptions {
+                simulcast_layers: Some(vec![VideoPreset::new(960, 540, 600_000, 15.)]),
+                degradation_preference: Some(DegradationPreference::Balanced),
+                ..options(8_000_000, rate)
+            },
         };
         TrackPublishOptions {
             source: TrackSource::Screenshare,
-            degradation_preference: Some(gives_way),
-            ..options(bitrate, self.style.rate())
+            ..options
         }
     }
 }

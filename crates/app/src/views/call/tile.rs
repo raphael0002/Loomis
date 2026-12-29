@@ -1,7 +1,7 @@
 //! One person of a call: their face, their name, and what is always seen of how they are.
 use domain::{Show, UserId};
 use gpui_kit::{
-    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
+    BoxShadow, Context, Div, FontWeight, Img, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
     SharedString, Stateful, div, img, prelude::*, transparent_black, white,
 };
 
@@ -10,7 +10,7 @@ use super::{
         Workspace,
         people::kit::{self, Press},
     },
-    films::Films,
+    films::{Films, Shot},
     glide::Shown,
     seat::{Rung, Seat, Spot},
 };
@@ -20,6 +20,7 @@ use crate::{
     icons::Icon,
     motion,
     scale::px,
+    spots,
     theme::{self, Palette},
     ui::{
         self, pictures,
@@ -63,6 +64,11 @@ pub(in crate::views) fn live() -> Div {
         .child("LIVE")
 }
 
+/// What the tile of `user` is called.
+pub(super) fn id(user: UserId) -> SharedString {
+    format!("call-tile-{user}").into()
+}
+
 /// The tile of one person, with what their camera sees; `alone` when there is nobody to enlarge
 /// them among.
 pub(super) fn tile(
@@ -81,26 +87,27 @@ pub(super) fn tile(
     let picture = films.shots.get(&spot.film());
     let small = height < LOW;
     let round = if small { 10. } else { 14. };
-    let face = match picture {
-        Some(of) => img(of.image.clone())
+    // The face stays until the picture is there, which fades in over it.
+    let face = initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill);
+    let filmed = picture.map(|of| {
+        let picture = img(of.image.clone())
             .absolute()
             .inset_0()
             .size_full()
             // Inside the edge of the tile.
             .rounded(px(round - 2.))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => initials(seat, (width.min(height) * 0.42).clamp(36., 132.), ink, fill)
-            .into_any_element(),
-    };
+            .object_fit(ObjectFit::Cover);
+        motion::enter("call-camera-picture", picture, Styled::opacity)
+    });
+    let starts = seat.me && seat.shows.has(Show::Camera) && picture.is_none() && !small;
     let foot = foot(seat, name(seat), small, ink, picture.is_some(), &page);
     let label = match (alone, large == Some(spot)) {
         (true, _) => seat.label(),
         (false, true) => format!("{}. Show everybody", seat.label()),
         (false, false) => format!("{}. Enlarge", seat.label()),
     };
-    let id = SharedString::from(format!("call-tile-{user}"));
-    let selector = id.to_string();
+    let id = id(user);
+    let (selector, place) = (id.to_string(), id.clone());
     div()
         .id(id)
         .debug_selector(move || selector)
@@ -127,8 +134,11 @@ pub(super) fn tile(
         .items_center()
         .justify_center()
         .focus_visible(|tile| tile.border_color(FOCUS_RING))
+        .child(spots::name(place))
         .child(face)
+        .children(filmed)
         .child(foot)
+        .children(starts.then(|| starting(&page)))
         .when(!alone && !shown.left, |tile| {
             tile.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
@@ -144,6 +154,29 @@ pub(super) fn tile(
                 this.open_seat_menu(user, window, cx);
             }
         }))
+}
+
+/// The camera is on, and its first picture on the way.
+fn starting(page: &PageColors) -> Stateful<Div> {
+    let text = "Your camera is starting\u{2026}";
+    div()
+        .id("call-camera-starts")
+        .role(Role::Status)
+        .aria_label(text)
+        .absolute()
+        .top(px(12.))
+        .left(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(page.card)
+        .text_size(px(12.5))
+        .text_color(page.tx2)
+        .child(motion::pulse(7., page.acc_fill, page.b2))
+        .child(text)
 }
 
 /// A short name on a tile.
@@ -187,10 +220,8 @@ pub(super) fn screen_tile(
     let picture = films.shots.get(&film).filter(|_| !hidden);
     let inside = match picture {
         Some(of) => {
-            let picture = img(of.image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain);
-            let picture = div().size_full().child(picture);
+            let picture = whole(of).debug_selector(|| "call-shared-picture".to_owned());
+            let picture = div().relative().size_full().child(picture);
             motion::enter("call-shared-picture", picture, Styled::opacity).into_any_element()
         }
         None => blank(seat, film, hidden, small, &page, cx).into_any_element(),
@@ -295,11 +326,11 @@ fn blank(
 }
 
 /// A button on a dark ground, whatever the theme.
-fn on_stage(
+pub(super) fn on_stage<V: 'static>(
     id: &'static str,
     label: impl Into<SharedString>,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     kit::pressable(id.into(), label.into(), press, cx)
         .h(px(32.))
@@ -323,10 +354,17 @@ fn stop_sharing(cx: &mut Context<Workspace>) -> Stateful<Div> {
 
 /// The corner of the screen that this person shares.
 fn over_own_screen(cx: &mut Context<Workspace>) -> Div {
+    let change = |this: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.change_share(window, cx);
+    };
+    let change = on_stage("call-tile-change", "Share something else", change, cx).child("Change");
     div()
         .absolute()
         .top(px(8.))
         .right(px(8.))
+        .flex()
+        .gap(px(6.))
+        .child(change)
         .child(stop_sharing(cx))
 }
 
@@ -342,7 +380,8 @@ fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
     let hide = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
         this.hide_film(film, cx);
     };
-    let hide = on_stage("call-tile-hide", format!("Hide {title}"), hide, cx).child("Hide");
+    let label = format!("Stop watching {title}");
+    let hide = on_stage("call-tile-hide", label, hide, cx).child("Stop watching");
     div()
         .absolute()
         .top(px(8.))
@@ -382,15 +421,19 @@ fn foot(
         .children(signs(seat, small, page))
 }
 
-/// One person of the call alone, with `count` of how many there are. Nothing on it is pressed.
-pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let (fill, ink) = seat.who.colours(p);
-    let name = match &seat.rung {
-        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
-        None => name(seat),
-    };
-    let count = div()
+/// All of a picture in the middle of its place, which has to be `relative`. In the flow a high one
+/// would take the room its own shape asks for, and be cut off.
+pub(super) fn whole(shot: &Shot) -> Img {
+    img(shot.image.clone())
+        .absolute()
+        .inset_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+}
+
+/// How many are in the call, in the corner of the small window's picture.
+fn counted(count: String, page: &PageColors) -> Div {
+    div()
         .absolute()
         .top(px(8.))
         .right(px(8.))
@@ -400,7 +443,79 @@ pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> 
         .bg(page.card)
         .text_size(px(11.5))
         .text_color(page.tx2)
-        .child(count);
+        .child(count)
+}
+
+/// A shared screen alone, with `count` of how many are in the call.
+pub(super) fn projection(
+    title: String,
+    count: String,
+    height: f32,
+    picture: Option<&Shot>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let waits = picture.is_none().then(|| {
+        let line = div().text_size(px(13.)).text_color(page.tx2);
+        line.child("The picture is on its way\u{2026}")
+    });
+    let picture = picture.map(|of| {
+        whole(of)
+            .debug_selector(|| "pop-out-picture".to_owned())
+            .rounded(px(10.))
+    });
+    div()
+        .id("call-projection")
+        .debug_selector(|| "pop-out-stage".to_owned())
+        .role(Role::Image)
+        .aria_label(format!("{title}, live"))
+        .relative()
+        .flex_none()
+        .h(px(height))
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(page.soft)
+        .border_2()
+        .border_color(page.b2)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(picture)
+        .children(waits)
+        .child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .right(px(8.))
+                .bottom(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(live())
+                .child(on_picture(caption(title, true))),
+        )
+        .child(counted(count, &page))
+}
+
+/// One person of the call alone, with what their camera sees and `count` of how many there are.
+pub(super) fn portrait(
+    seat: &Seat,
+    count: String,
+    height: f32,
+    picture: Option<&Shot>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let (fill, ink) = seat.who.colours(p);
+    let name = match &seat.rung {
+        Some(rung) => format!("{}: {}", seat.who.first(), rung.text),
+        None => name(seat),
+    };
+    let filmed = picture.map(|of| {
+        let picture = img(of.image.clone());
+        let picture = picture.absolute().inset_0().size_full();
+        picture.rounded(px(10.)).object_fit(ObjectFit::Cover)
+    });
     div()
         .id("call-portrait")
         .role(Role::Image)
@@ -420,8 +535,9 @@ pub(super) fn portrait(seat: &Seat, count: String, height: f32, p: &Palette) -> 
         .items_center()
         .justify_center()
         .child(initials(seat, height * 0.46, ink, fill))
-        .child(foot(seat, name, false, ink, false, &page))
-        .child(count)
+        .children(filmed)
+        .child(foot(seat, name, false, ink, picture.is_some(), &page))
+        .child(counted(count, &page))
 }
 
 /// Someone who is rung into the call, or did not come: the place they would take, and what can be

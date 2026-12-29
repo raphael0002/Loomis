@@ -2,7 +2,7 @@
 use std::{
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -21,7 +21,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use super::{Feed, Frame, NotShown, Picture, fit};
 
 /// How large the small pictures are from which one is chosen.
-const SMALL: (u32, u32) = (320, 180);
+const SMALL: (u32, u32) = (640, 360);
 /// A smaller window has nothing to show.
 const LEAST: (u32, u32) = (120, 60);
 /// Some windows need a moment until they give a picture, and some never give one.
@@ -57,25 +57,35 @@ pub struct Offer {
 /// What a shared screen is to be good at.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
-    /// Every letter can be read; full HD, 15 pictures a second.
+    /// Every letter can be read: 1440p, up to 30 pictures a second.
     #[default]
     Text,
-    /// Movement is even; 720p, 30 pictures a second.
+    /// Movement is even: 1080p, up to 60 pictures a second.
     Video,
 }
 
 impl Style {
     pub(crate) const fn size(self) -> (u32, u32) {
         match self {
-            Self::Text => (1920, 1080),
-            Self::Video => (1280, 720),
+            Self::Text => (2560, 1440),
+            Self::Video => (1920, 1080),
+        }
+    }
+
+    /// How many capturers take turns. On Windows each waits some 50 ms for the graphics card to hand
+    /// over a large picture, however fast the computer is; what a Mac has comes by itself.
+    const fn eyes(self) -> u32 {
+        match self {
+            _ if !cfg!(windows) => 1,
+            Self::Text => 2,
+            Self::Video => 3,
         }
     }
 
     pub(crate) const fn rate(self) -> u32 {
         match self {
-            Self::Text => 15,
-            Self::Video => 30,
+            Self::Text => 30,
+            Self::Video => 60,
         }
     }
 }
@@ -174,20 +184,61 @@ fn small(kind: Kind, found: &CaptureSource) -> Option<Picture> {
     None
 }
 
-/// Lets `feed` have the pictures of a screen or window until it is stopped.
+/// Lets `feed` have the pictures of a screen or window until it is stopped, or until another one
+/// is started for it.
 pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
-    let to = feed.clone();
-    let thread = thread::Builder::new().name("screen".to_owned());
-    let started = thread.spawn(move || {
-        let why = run(source, style, &to);
-        to.fail(why);
+    let take = Arc::new(Take {
+        feed: feed.clone(),
+        turn: feed.begin(),
+        asked: AtomicU32::new(0),
+        given: Mutex::new(0),
     });
-    if started.is_err() {
-        feed.fail(NotShown::Refused);
+    for eye in 0..style.eyes() {
+        let take = take.clone();
+        let thread = thread::Builder::new().name("screen".to_owned());
+        let started = thread.spawn(move || {
+            let why = run(source, style, &take, eye);
+            // The others only help.
+            if take.goes_on() && (eye == 0 || why == NotShown::Gone) {
+                take.feed.fail(why);
+            }
+        });
+        if started.is_err() && eye == 0 {
+            feed.fail(NotShown::Refused);
+        }
     }
 }
 
-fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
+/// One screen or window on its way into a feed.
+struct Take {
+    feed: Arc<Feed>,
+    turn: u32,
+    /// Counts the pictures that were asked for.
+    asked: AtomicU32,
+    /// The newest one that was given.
+    given: Mutex<u32>,
+}
+
+impl Take {
+    fn goes_on(&self) -> bool {
+        self.feed.is_turn(self.turn)
+    }
+
+    /// Gives the picture that was asked for as `number`, unless a newer one was faster.
+    fn give(&self, number: u32, picture: I420Buffer) {
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if number > *given && self.goes_on() {
+            *given = number;
+            self.feed.give(picture);
+        }
+    }
+
+    fn has_begun(&self) -> bool {
+        *self.given.lock().unwrap_or_else(PoisonError::into_inner) > 0
+    }
+}
+
+fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32) -> NotShown {
     let there = list(source.kind);
     let Some(found) = there.into_iter().find(|found| found.id() == source.id) else {
         return NotShown::Gone;
@@ -195,12 +246,16 @@ fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
     let Some(mut capturer) = capturer(source.kind) else {
         return NotShown::Refused;
     };
-    let over = Arc::new(AtomicBool::new(false));
-    let (to, gone) = (feed.clone(), over.clone());
+    let (over, number) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU32::new(0)),
+    );
+    let (to, gone, asked) = (take.clone(), over.clone(), number.clone());
     capturer.start_capture(Some(found), move |frame| match frame {
         Ok(frame) => {
+            let number = asked.load(Ordering::Acquire);
             if let Some(picture) = pack(&frame, style.size()) {
-                to.give(picture);
+                to.give(number, picture);
             }
         }
         Err(CaptureError::Permanent) => gone.store(true, Ordering::Release),
@@ -209,13 +264,18 @@ fn run(source: Source, style: Style, feed: &Arc<Feed>) -> NotShown {
     });
     let step = Duration::from_secs(1) / style.rate();
     let begun = Instant::now();
-    while !feed.is_stopped() {
-        let next = Instant::now() + step;
+    thread::sleep(step * eye);
+    while take.goes_on() {
+        let next = Instant::now() + step * style.eyes();
+        number.store(
+            take.asked.fetch_add(1, Ordering::AcqRel) + 1,
+            Ordering::Release,
+        );
         capturer.capture_frame();
         if over.load(Ordering::Acquire) {
             return NotShown::Gone;
         }
-        if feed.size.borrow().is_none() && begun.elapsed() > FIRST_LIMIT {
+        if !take.has_begun() && begun.elapsed() > FIRST_LIMIT {
             return NotShown::Refused;
         }
         thread::sleep(next.saturating_duration_since(Instant::now()));
