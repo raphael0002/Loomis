@@ -239,7 +239,12 @@ data class TasksData(
 data class TaskGroup(val group: DueGroup, val tasks: List<Task>)
 
 @Serializable
-data class ProjectsData(val projects: List<ProjectCard>, val canCreate: Boolean)
+data class ProjectsData(
+    val projects: List<ProjectCard>,
+    val canCreate: Boolean,
+    /** Archived ones this person can bring back. */
+    val archived: List<ProjectRef> = emptyList(),
+)
 
 @Serializable
 data class ProjectCard(

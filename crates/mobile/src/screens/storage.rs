@@ -78,7 +78,7 @@ impl View<'_> {
     }
 
     /// Those who left come last: their files are still there.
-    fn everyone(&self) -> Vec<Person> {
+    fn uploaders(&self) -> Vec<Person> {
         let mut members: Vec<_> = self.model.members().collect();
         members.sort_by_key(|one| (one.status != MembershipStatus::Active, &one.name, one.user));
         let users = members.into_iter().map(|one| one.user);
@@ -105,7 +105,7 @@ impl View<'_> {
         StoredFiles {
             files: files.collect(),
             more: listed.more,
-            everyone: self.everyone(),
+            everyone: self.uploaders(),
             everywhere: self.live().into_iter().map(project_ref).collect(),
         }
     }

@@ -23,9 +23,11 @@ mod files;
 mod listing;
 mod people;
 mod plans;
+mod project;
 mod shelves;
 mod sprints;
 mod tasks;
+mod team;
 mod time;
 
 pub(crate) use channel::call_name;
@@ -37,6 +39,7 @@ pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
 pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};
+pub(crate) use team::save_role;
 
 const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";
@@ -63,19 +66,7 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
     let view = View::new(&model);
     let issue = |id, action| permit(&model, &view, id, action);
     Ok(match call {
-        Call::EditTask { id, change } => {
-            issue(id, Action::EditIssue)?;
-            if let TaskChange::Parent {
-                value: Some(parent),
-            } = change
-            {
-                tasks::check_parent(&model, id, parent)?;
-            }
-            vec![Op::UpdateIssue {
-                id,
-                patch: patch(change)?,
-            }]
-        }
+        Call::EditTask { id, change } => tasks::edited(&model, &view, id, change)?,
         call @ (Call::MoveTask { .. } | Call::ToggleDone { .. }) => {
             tasks::moved(&model, &view, &call)?
         }
@@ -149,6 +140,16 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::RemovePlan { .. }
         | Call::Ship { .. }
         | Call::Unship { .. }) => plans::ops(&model, &view, call)?,
+        call @ (Call::SetRole { .. }
+        | Call::SetTeamLead { .. }
+        | Call::SetFinance { .. }
+        | Call::SignOutMember { .. }
+        | Call::Invite { .. }
+        | Call::ResendInvitation { .. }
+        | Call::CancelInvitation { .. }) => team::ops(&model, &view, call)?,
+        call @ (Call::EditProject { .. } | Call::SetProjectRole { .. }) => {
+            project::ops(&model, &view, call)?
+        }
         call @ (Call::MakeSprint { .. }
         | Call::StartSprint { .. }
         | Call::EditSprint { .. }

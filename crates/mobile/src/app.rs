@@ -20,8 +20,8 @@ use domain::{
     can_run_workspace, workspace_look,
 };
 use protocol::{
-    CallAction, EmailChoices, Here, JoinVoice, Me, MessageScope, ModerateCall, Op, Provider,
-    RejectCode, ShowInCall, Tokens, WhyNotRung,
+    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
+    Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -44,8 +44,8 @@ use crate::{
     vault,
     writes::{
         GONE, UNEXPECTED, back, belong, call_name, create_channel, create_project, create_task,
-        draft, make_label, open_direct, ops, read_chat, save_draft, save_view, task_from_message,
-        ties,
+        draft, make_label, open_direct, ops, read_chat, save_draft, save_role, save_view,
+        task_from_message, ties,
     },
 };
 
@@ -1076,6 +1076,8 @@ impl Desk {
             call @ (Call::SetPicture { .. } | Call::RemovePicture | Call::SetLook { .. }) => {
                 self.dress(id, call).err().map(Err)
             }
+            Call::InviteLink => self.invite_link(id, None).err().map(Err),
+            Call::ChangeInviteLink { change } => self.invite_link(id, Some(change)).err().map(Err),
             Call::Extra(call) => self.extra(id, call),
             other => Some(self.act(other)),
         }
@@ -1122,6 +1124,26 @@ impl Desk {
                 Err(_) => "You\u{2019}re offline. Nothing was changed.",
             };
             Err(error.into())
+        });
+        Ok(())
+    }
+
+    fn invite_link(&self, id: i64, change: Option<InviteLinkChange>) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let asked = engine.ask(async move |auth, token, workspace| match change {
+            Some(change) => auth.change_invite_link(&token, workspace, change).await,
+            None => auth.invite_link(&token, workspace).await,
+        });
+        self.await_answer(id, asked, move |got| match got {
+            Ok(link) => done(link),
+            Err(AuthError::Server(403)) => Err("Your role can\u{2019}t invite people.".into()),
+            Err(AuthError::Server(_)) if change.is_some() => {
+                Err("The invite link was not changed.".into())
+            }
+            Err(_) if change.is_some() => {
+                Err("You\u{2019}re offline. The invite link was not changed.".into())
+            }
+            Err(_) => Err("The invite link did not load.".into()),
         });
         Ok(())
     }
@@ -1408,6 +1430,10 @@ impl Desk {
                 let model = live.engine.model();
                 done(View::new(&model).search(&query))
             }
+            Call::CheckAddresses { text } => {
+                let model = live.engine.model();
+                done(View::new(&model).addressed(&text))
+            }
             Call::FindTask { key } => match live.engine.model().issue_by_key(&key) {
                 None if live.settled() => Err("That task is no longer here.".into()),
                 found => done(found),
@@ -1511,6 +1537,11 @@ impl Desk {
                 let (id, op) = save_view(&live.engine, call)?;
                 self.mutate(vec![op])?;
                 done(id)
+            }
+            call @ Call::SaveRole { .. } => {
+                let (id, op) = save_role(&live.engine.model(), call)?;
+                let Done { undo, .. } = self.edit(vec![op])?;
+                Ok(Done { undo, ..done(id)? })
             }
             call @ Call::MakeLabel { .. } => {
                 let (id, op) = make_label(&live.engine, call)?;

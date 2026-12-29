@@ -3,12 +3,12 @@
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
     AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, FileKind,
-    FileRules, FolderId, Health, IssueId, IssueType, LabelId, Layout, MessageId, MilestoneId,
-    NotificationId, Notify, PictureId, Presence, Priority, ProjectId, Reach, Reaction, RingsFrom,
-    Shout, Show, Shown, StatusCategory, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
-    usual_look,
+    FileRules, FolderId, Health, InvitationId, IssueId, IssueType, LabelId, Layout, MessageId,
+    MilestoneId, NotificationId, Notify, PictureId, Presence, Priority, ProjectId, ProjectRole,
+    Reach, Reaction, RingsFrom, RoleId, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
+    ViewId, WorkflowStateId, WorkspaceId, usual_look,
 };
-use protocol::{CallAction, EmailChoices, FileListing, Provider};
+use protocol::{CallAction, EmailChoices, FileListing, InviteLinkChange, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,8 +17,10 @@ mod documents;
 mod extras;
 mod files;
 mod listing;
+mod project;
 mod sprints;
 mod storage;
+mod team;
 mod voice;
 
 pub use channel::*;
@@ -26,8 +28,10 @@ pub use documents::*;
 pub use extras::*;
 pub use files::*;
 pub use listing::*;
+pub use project::*;
 pub use sprints::*;
 pub use storage::*;
+pub use team::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,12 +183,6 @@ pub enum Call {
         task: IssueId,
     },
     StopTimer,
-    /// `text` as people write it: "1h 30m yesterday fixing the login".
-    LogTime {
-        task: IssueId,
-        text: String,
-    },
-    /// As the stepper on the sheet gives it, without anything to read.
     LogMinutes {
         task: IssueId,
         minutes: u32,
@@ -239,6 +237,64 @@ pub enum Call {
     /// Its tasks stay, without it.
     RemovePlan {
         id: MilestoneId,
+    },
+    EditProject {
+        id: ProjectId,
+        change: ProjectChange,
+    },
+    /// Puts someone in a project, gives them another role there, or takes them out.
+    SetProjectRole {
+        project: ProjectId,
+        user: UserId,
+        role: Option<ProjectRole>,
+    },
+    /// Gives someone another role in the workspace.
+    SetRole {
+        user: UserId,
+        role: RoleId,
+    },
+    /// Puts someone in another person's team.
+    SetTeamLead {
+        user: UserId,
+        lead: Option<UserId>,
+    },
+    /// Lets someone see budgets and rates.
+    SetFinance {
+        user: UserId,
+        on: bool,
+    },
+    /// On every device they use.
+    SignOutMember {
+        user: UserId,
+    },
+    /// Replies with `Addressed`: what a typed or pasted text holds.
+    CheckAddresses {
+        text: String,
+    },
+    Invite {
+        emails: Vec<String>,
+        role: RoleId,
+        projects: Vec<ProjectId>,
+    },
+    ResendInvitation {
+        id: InvitationId,
+    },
+    CancelInvitation {
+        id: InvitationId,
+    },
+    /// Replies with the workspace's `InviteLink`.
+    InviteLink,
+    /// Turns it on or off, or gives it another address. Replies with it as it is then.
+    ChangeInviteLink {
+        change: InviteLinkChange,
+    },
+    /// Without an id it is a new one, made from `copy_of`. Replies with its id.
+    SaveRole {
+        id: Option<RoleId>,
+        copy_of: Option<RoleId>,
+        name: String,
+        about: String,
+        rights: Vec<Grant>,
     },
     /// A new sprint, two weeks from the first free day. Replies with its id.
     MakeSprint {
@@ -838,6 +894,17 @@ pub enum Screen {
         #[serde(default)]
         order: WaitingOrder,
     },
+    /// What a project is and who is in it.
+    Settings {
+        id: ProjectId,
+    },
+    /// The people of the workspace, and who is asked to join.
+    People,
+    /// One of them, and what can be changed about them.
+    Member {
+        user: UserId,
+    },
+    Roles,
     Inbox,
     Chats,
     /// A channel, or the answers to one message in it.
@@ -890,6 +957,10 @@ pub enum Event {
     Plans(PlansData),
     Documents(DocumentsData),
     Sprints(SprintsData),
+    Settings(Box<SettingsData>),
+    People(PeopleData),
+    Member(Box<MemberData>),
+    Roles(RolesData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
@@ -1312,6 +1383,8 @@ pub struct TaskGroup {
 pub struct ProjectsData {
     pub projects: Vec<ProjectCard>,
     pub can_create: bool,
+    /// Archived ones this person can bring back.
+    pub archived: Vec<ProjectRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

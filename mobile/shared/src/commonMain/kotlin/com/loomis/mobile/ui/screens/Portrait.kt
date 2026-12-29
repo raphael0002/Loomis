@@ -177,7 +177,8 @@ internal fun CropSheet(picture: ImageBitmap, verb: String, corner: Float?, onClo
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Text("Drag to move it, pinch to zoom.", color = LoomisTheme.colors.text2, style = type(14.5f), textAlign = TextAlign.Center)
             Canvas(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(round(20)).pointerInput(size) {
+                // On a low screen it gives way to the buttons.
+                Modifier.weight(1f, fill = false).aspectRatio(1f).clip(round(20)).pointerInput(size) {
                     detectTransformGestures { at, moved, zoomed, _ ->
                         val scale = this.size.width / cut.side(size)
                         // What lies under the fingers stays there.

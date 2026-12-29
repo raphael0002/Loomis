@@ -62,6 +62,7 @@ object Icons {
     val Pin = stroke("M12 17v5M9 4h6l-.6 6l3.6 3.5V17H6v-3.5L9.6 10z")
     val Unread = stroke("M4 6h9M4 12h16M4 18h16M19 7a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3z")
     val Keep = stroke("M7 4h10a1 1 0 0 1 1 1v16l-6-4l-6 4V5a1 1 0 0 1 1-1z")
+    val Settings = stroke("M4 8h9M19 8h1M16 5.5v5M4 16h1M11 16h9M8 13.5v5")
     val Folder = stroke("M3 7a2 2 0 0 1 2-2h4l2.5 2.5H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
     val Rows = stroke("M4 6h16M4 12h16M4 18h16")
     val Cards = stroke("M4 5h6.5v6H4zM13.5 5H20v6h-6.5zM4 14h6.5v5H4zM13.5 14H20v5h-6.5z")

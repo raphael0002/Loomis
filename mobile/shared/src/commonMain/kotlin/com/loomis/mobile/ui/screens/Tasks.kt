@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -147,21 +148,22 @@ private fun ProjectPages(project: String) {
         Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         Arrangement.spacedBy(8.dp),
         Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 2 else 4,
+        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 3 else 5,
     ) {
-        val each = Modifier.weight(1f)
-        PageTile(Icons.Sprint, "Sprints", each) { go.sprints(project) }
-        PageTile(Icons.Timeline, "Timeline", each) { go.timeline(project) }
-        PageTile(Icons.Milestone, "Milestones", each, late) { go.plans(project) }
-        PageTile(Icons.Folder, "Documents", each) { go.documents(project) }
+        PageTile(Icons.Sprint, "Sprints") { go.sprints(project) }
+        PageTile(Icons.Timeline, "Timeline") { go.timeline(project) }
+        PageTile(Icons.Milestone, "Milestones", late) { go.plans(project) }
+        PageTile(Icons.Folder, "Documents") { go.documents(project) }
+        PageTile(Icons.Settings, "Settings") { go.settings(project) }
     }
 }
 
+/** As wide as its name asks for: five names of one size fit a narrow phone. */
 @Composable
-private fun PageTile(icon: ImageVector, name: String, modifier: Modifier, late: Boolean = false, onOpen: () -> Unit) {
+private fun FlowRowScope.PageTile(icon: ImageVector, name: String, late: Boolean = false, onOpen: () -> Unit) {
     val colors = LoomisTheme.colors
     Column(
-        modifier.press(onOpen, Corners.Control).semantics { if (late) stateDescription = "One is late" }
+        Modifier.weight(name.length.toFloat()).press(onOpen, Corners.Control).semantics { if (late) stateDescription = "One is late" }
             .background(colors.soft, Corners.Control).heightIn(min = 60.dp).padding(horizontal = 4.dp, vertical = 9.dp),
         Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally,
