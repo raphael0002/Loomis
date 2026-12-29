@@ -1,5 +1,5 @@
 //! Folders of a project's documents as the UI reads them, and the optimistic effect of writing them.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use domain::{FolderId, Folders, ProjectId};
 use protocol::{AttachmentRow, FolderRow, Op, Row};
@@ -30,6 +30,21 @@ impl Model {
     /// Whether the server has the folder, so that files can be sent to it.
     pub fn folder_arrived(&self, id: FolderId) -> bool {
         self.confirmed.folders.contains_key(&id)
+    }
+
+    /// How many files and folders lie right in each folder, also in one that was removed, without
+    /// those that were removed on their own.
+    pub fn folder_items(&self, project: ProjectId) -> HashMap<FolderId, u64> {
+        let folders = self.shown.folders.values();
+        let folders = folders.filter(|row| row.project == project && !row.archived);
+        let files = self.shown.attachments.values();
+        let files = files.filter(|row| row.project == project && !row.archived);
+        let within = folders.map(|row| row.parent);
+        let mut items = HashMap::new();
+        for id in within.chain(files.map(|row| row.folder)).flatten() {
+            *items.entry(id).or_default() += 1;
+        }
+        items
     }
 
     /// The project's own documents that are not removed, newest first.

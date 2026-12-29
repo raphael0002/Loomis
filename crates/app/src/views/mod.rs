@@ -1687,6 +1687,7 @@ impl Workspace {
             || !std::mem::take(&mut self.list.chosen).is_empty()
             || self.leave_timeline_popup(window, cx)
             || self.clear_page_picks(window, cx)
+            || self.clear_doc_picks(window, cx)
             // The sheet lies over the page.
             || (self.sheet_fits() && self.panel_shown() && self.close_panel(window, cx))
             || self.close_people(window, cx)
@@ -2362,8 +2363,9 @@ impl Workspace {
         if self.toasts.is_empty() {
             return None;
         }
-        // Over My tasks' bulk bar (`MyTasks.dc.html:288`) and a call's buttons, not on them.
+        // Over the bar of what is picked (`MyTasks.dc.html:288`) and a call's buttons, not on them.
         let over_a_bar = self.choosing_tasks()
+            || self.choosing_docs()
             || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()
@@ -2445,7 +2447,7 @@ fn planning_actions(
         .on_action(cx.listener(move |this, _: &PickRelease, window, cx| release(this, window, cx)))
         .on_action(cx.listener(move |this, _: &PickCycle, window, cx| cycle(this, window, cx)))
         .on_action(cx.listener(|this, _: &AttachFile, window, cx| this.attach(window, cx)))
-        .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_here(cx)))
+        .on_action(cx.listener(|this, _: &PasteFiles, window, cx| this.paste_here(window, cx)))
         .on_action(cx.listener(|this, _: &ArchiveIssue, window, cx| {
             let tasks = this.targets();
             this.archive_or_restore(&tasks, window, cx);

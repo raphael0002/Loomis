@@ -1,47 +1,45 @@
-//! Docs (G then D): the open project's own documents, such as its architecture or SRS
+//! Docs (G then D): the open project's own documents in folders, such as its architecture or SRS
 //! (`Documents.dc.html`, the library). Everyone who sees the project opens them; members who may
-//! edit its issues upload and remove them. Files dropped from Explorer onto the page upload too.
-use std::cmp::Ordering;
+//! edit its issues add, sort and remove them. Files and folders dropped from Explorer onto the page
+//! or one of its folders upload there.
+use std::{cmp::Ordering, collections::HashSet};
 
-use domain::{Action, AttachmentId, Day, ProjectId, Target, can};
+use domain::{
+    Action, AttachmentId, Day, FileKind, Folder, FolderId, ProjectId, Target, UserId, can,
+};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Role,
-    SharedString, Stateful, Subscription, Toggled, Window,
-    component::{
-        input::{InputEvent, InputState},
-        tooltip::Tooltip,
-    },
+    AnyElement, Div, Entity, FocusHandle, KeyDownEvent, Role, SharedString, Stateful, Subscription,
+    Window,
+    component::input::{InputEvent, InputState},
     div,
     prelude::*,
-    relative, transparent_black,
 };
-use protocol::AttachTo;
+use protocol::AttachmentRow;
 
 use super::{
-    OpenDocs, Workspace,
-    files::{Item, art_or_tile, file_keys, more, sending, tile, trash_button},
+    ChooseAll, OpenDocs, ToggleChosen, Workspace,
+    files::{Item, arriving},
     planning::{date_text, size_text, today},
     project_header::{self, avatar_slots},
     sprints::{
         kit::{self, Person},
-        lines::{Line, Rows, Walk, lines},
+        lines::Walk,
         rise,
     },
 };
 use crate::{
-    components::segmented::{self, Size},
-    icons::Icon,
     scale::px,
-    theme::{self, Palette},
+    theme,
     ui::{self, tokens},
 };
 
-/// How many documents Recently added shows.
-const RECENT: usize = 4;
-/// The narrowest card and the space between two.
-const CARD: f32 = 230.;
-const GAP: f32 = 14.;
-const CARD_HEIGHT: f32 = 180.;
+mod act;
+mod bring;
+mod rows;
+mod tools;
+mod tree;
+
+pub(super) use bring::{Clashes, same_dialog};
 
 /// What the list can be sorted by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,53 +47,171 @@ enum Column {
     Name,
     Kind,
     Owner,
+    Size,
     Added,
 }
 
-/// The columns with the design's widths; Task has no data, so its tenth goes to the name.
-const COLUMNS: [(Column, &str, f32); 4] = [
-    (Column::Name, "Name", 0.54),
-    (Column::Kind, "Type", 0.14),
-    (Column::Owner, "Owner", 0.18),
+/// The columns and their share of the width.
+const COLUMNS: [(Column, &str, f32); 5] = [
+    (Column::Name, "Name", 0.42),
+    (Column::Kind, "Type", 0.11),
+    (Column::Owner, "Owner", 0.22),
+    (Column::Size, "Size", 0.11),
     (Column::Added, "Added", 0.14),
 ];
+
+/// A folder or a file of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Thing {
+    Folder(FolderId),
+    File(AttachmentId),
+}
+
+/// What the page lists while nothing is searched for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// `None` is the top.
+    In(Option<FolderId>),
+    Trash,
+}
+
+/// How the page shows its things, kept on this device for each project.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    /// Cards instead of the list.
+    grid: bool,
+    /// The column sorted by, and whether from its high end.
+    sort: (Column, bool),
+}
+
+impl Look {
+    fn kept(number: Option<u8>) -> Self {
+        let number = number.unwrap_or(18);
+        let column = COLUMNS.get(usize::from(number / 4));
+        Self {
+            grid: number & 1 == 1,
+            sort: (
+                column.map_or(Column::Added, |(column, ..)| *column),
+                number & 2 == 2,
+            ),
+        }
+    }
+
+    fn number(self) -> u8 {
+        let (by, down) = self.sort;
+        let column = (0_u8..)
+            .zip(COLUMNS)
+            .find(|(_, (column, ..))| *column == by);
+        column.map_or(4, |(at, _)| at) * 4 + u8::from(down) * 2 + u8::from(self.grid)
+    }
+}
 
 pub(super) struct Screen {
     /// The screen itself, focused while it has no rows, so its keys still work.
     pub(super) focus: FocusHandle,
-    pub(super) walk: Walk<AttachmentId>,
-    /// Narrows the documents to those whose name holds it.
+    pub(super) walk: Walk<Thing>,
+    /// Whose documents these are: another project starts at its top.
+    of: Option<ProjectId>,
+    place: Place,
+    /// The folders opened in the tree.
+    open: HashSet<FolderId>,
+    /// Narrows the documents of all folders to those whose name holds it.
     search: Entity<InputState>,
     query: String,
-    /// Cards instead of the list.
-    grid: bool,
+    kind: Option<FileKind>,
+    person: Option<UserId>,
+    look: Look,
+    /// Where a pick with Shift begins.
+    from: Option<Thing>,
     views: [FocusHandle; 2],
-    /// The column sorted by, and whether from its high end.
-    sort: (Column, bool),
-    upload: FocusHandle,
+    /// New folder, Upload, Type, Owner and Sort.
+    buttons: [FocusHandle; 5],
     _search: Subscription,
+}
+
+impl Screen {
+    /// Whether things of all folders are listed together.
+    fn searches(&self) -> bool {
+        self.place != Place::Trash
+            && (!self.query.is_empty() || self.kind.is_some() || self.person.is_some())
+    }
 }
 
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenDocs, window, cx| this.open_docs(window, cx)))
 }
 
-/// One document as the page lists it.
+/// One folder or document as the page lists it.
 #[derive(Clone)]
-struct Doc {
-    item: Item,
+struct Entry {
+    thing: Thing,
+    name: SharedString,
+    /// The name as it is sorted and searched.
+    plain: String,
+    /// The file itself; `None` for a folder.
+    item: Option<Item>,
     /// "PDF", "DOCX", or "FILE" when the name has no extension.
     kind: SharedString,
-    size: String,
+    /// Bytes, or how many things are in the folder.
+    size: u64,
     owner: Option<Person>,
     added_ms: i64,
+    /// The folder it lies in, where things of several are listed.
+    within: Option<String>,
 }
 
-impl Doc {
+impl Entry {
+    fn file(file: &AttachmentRow, owner: Option<Person>, within: Option<String>) -> Self {
+        let kind = file
+            .name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext)
+            .filter(|ext| !ext.is_empty() && ext.len() <= 4)
+            .unwrap_or("file")
+            .to_uppercase();
+        Self {
+            thing: Thing::File(file.id),
+            name: file.name.clone().into(),
+            plain: file.name.to_lowercase(),
+            item: Some(Item::stored(file)),
+            kind: kind.into(),
+            size: file.size,
+            owner,
+            added_ms: file.created_ms,
+            within,
+        }
+    }
+
+    fn folder(folder: &Folder<'_>, items: u64, within: Option<String>) -> Self {
+        Self {
+            thing: Thing::Folder(folder.id),
+            name: folder.name.to_owned().into(),
+            plain: folder.name.to_lowercase(),
+            item: None,
+            kind: "Folder".into(),
+            size: items,
+            owner: None,
+            added_ms: folder.id.made_ms().unwrap_or_default(),
+            within,
+        }
+    }
+
     fn owner_name(&self) -> &str {
-        self.owner
-            .as_ref()
-            .map_or("Someone", |person| person.name.as_str())
+        match (&self.owner, &self.item) {
+            (Some(person), _) => person.name.as_str(),
+            (None, Some(_)) => "Someone",
+            (None, None) => "",
+        }
+    }
+
+    /// "1.2 MB", or "6 items" of a folder.
+    fn size_text(&self) -> String {
+        match (&self.item, self.size) {
+            (Some(_), size) => size_text(size),
+            (None, 0) => "Empty".to_owned(),
+            (None, 1) => "1 item".to_owned(),
+            (None, items) => format!("{items} items"),
+        }
     }
 
     /// "Today", "Yesterday", "Dec 10".
@@ -109,11 +225,14 @@ impl Doc {
     }
 
     fn by(&self, other: &Self, column: Column) -> Ordering {
-        let text = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
         match column {
-            Column::Name => text(&self.item.name, &other.item.name),
-            Column::Kind => text(&self.kind, &other.kind),
-            Column::Owner => text(self.owner_name(), other.owner_name()),
+            Column::Name => self.plain.cmp(&other.plain),
+            Column::Kind => self.kind.cmp(&other.kind),
+            Column::Owner => {
+                let name = |entry: &Self| entry.owner_name().to_lowercase();
+                name(self).cmp(&name(other))
+            }
+            Column::Size => self.size.cmp(&other.size),
             Column::Added => self.added_ms.cmp(&other.added_ms),
         }
     }
@@ -127,29 +246,41 @@ impl Workspace {
         if self.docs.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles"));
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search names"));
             let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
                 if let InputEvent::Change = event
                     && let Some(screen) = &mut this.docs
                 {
                     screen.query = search.read(cx).value().trim().to_lowercase();
+                    screen.walk.picked.clear();
+                    if screen.place == Place::Trash && !screen.query.is_empty() {
+                        screen.place = Place::In(None);
+                    }
                     cx.notify();
                 }
             });
+            let stop = || cx.focus_handle().tab_stop(true);
+            let (views, buttons) = ([(); 2].map(|()| stop()), [(); 5].map(|()| stop()));
             let screen = Screen {
                 focus: cx.focus_handle(),
                 walk: Walk::new(),
+                of: None,
+                place: Place::In(None),
+                open: HashSet::new(),
                 search,
                 query: String::new(),
-                grid: false,
-                views: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
-                sort: (Column::Added, true),
-                upload: cx.focus_handle().tab_stop(true),
+                kind: None,
+                person: None,
+                look: Look::kept(None),
+                from: None,
+                views,
+                buttons,
                 _search: searched,
             };
             screen.focus.focus(window, cx);
             self.docs = Some(screen);
         }
+        self.settle_docs();
         cx.notify();
     }
 
@@ -162,17 +293,69 @@ impl Workspace {
         true
     }
 
-    /// J and K: the next or previous document of the list.
+    /// Follows the open project, and leaves a folder that is not there any more.
+    fn settle_docs(&mut self) {
+        let Some(project) = self.selected else { return };
+        let model = self.engine.model();
+        let Some(screen) = &mut self.docs else { return };
+        if screen.of != Some(project) {
+            screen.of = Some(project);
+            screen.place = Place::In(None);
+            (screen.kind, screen.person, screen.from) = (None, None, None);
+            screen.walk.picked.clear();
+            screen.look = Look::kept(self.prefs.docs_look(project));
+        }
+        if let Place::In(folder) = screen.place
+            && model.folders(project).is_there(folder).is_err()
+        {
+            screen.place = Place::In(None);
+        }
+    }
+
+    /// Where new files and folders go: the open folder, or the top.
+    pub(super) fn docs_folder(&self) -> Option<FolderId> {
+        match self.docs.as_ref().map(|screen| screen.place) {
+            Some(Place::In(folder)) => folder,
+            Some(Place::Trash) | None => None,
+        }
+    }
+
+    /// Opens a folder of the page, the top, or the trash.
+    pub(super) fn show_docs_at(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle_docs();
+        let above = match (place, self.selected) {
+            (Place::In(Some(folder)), Some(project)) => {
+                self.engine.model().folders(project).path(folder)
+            }
+            _ => Vec::new(),
+        };
+        let Some(screen) = &mut self.docs else { return };
+        screen.place = place;
+        screen.open.extend(above);
+        screen.from = None;
+        screen.walk = Walk::new();
+        (screen.kind, screen.person) = (None, None);
+        screen.focus.focus(window, cx);
+        let search = screen.search.clone();
+        search.update(cx, |search, cx| search.set_value("", window, cx));
+        if let Some(screen) = &mut self.docs {
+            screen.query.clear();
+        }
+        cx.notify();
+    }
+
+    /// J and K: the next or previous row of the list.
     pub(super) fn step_docs(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected else {
             return;
         };
-        let order: Vec<_> = self
-            .shown_docs(project)
-            .iter()
-            .map(|doc| doc.item.id)
-            .collect();
-        if let Some(screen) = self.docs.as_mut().filter(|screen| !screen.grid) {
+        let order = self.docs_order(project);
+        if let Some(screen) = self.docs.as_mut().filter(|screen| !screen.look.grid) {
             screen.walk.step(&order, delta, window, cx);
         }
     }
@@ -190,60 +373,135 @@ impl Workspace {
         can(&actor, Action::EditIssue, &target)
     }
 
-    fn upload_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.selected {
-            self.pick_files_for(AttachTo::Project(project), window, cx);
-        }
+    /// Everything the page lists now, in its order.
+    fn docs_order(&self, project: ProjectId) -> Vec<Thing> {
+        let entries = self.entries(project).into_iter();
+        entries.map(|entry| entry.thing).collect()
     }
 
-    fn drop_docs(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        if let Some(project) = self.selected {
-            self.drop_files(AttachTo::Project(project), paths, cx);
+    /// The files the preview steps through: those the page lists, or else the newest first.
+    pub(super) fn docs_files(&self, project: ProjectId) -> Vec<Item> {
+        if self.docs.is_some() && self.selected == Some(project) {
+            let entries = self.entries(project).into_iter();
+            return entries.filter_map(|entry| entry.item).collect();
         }
-    }
-
-    /// Every document of the project, newest first.
-    fn project_docs(&self, project: ProjectId) -> Vec<Doc> {
         let model = self.engine.model();
-        let slots = avatar_slots(&model);
-        model
-            .documents(project)
-            .into_iter()
-            .map(|file| {
-                let kind = file
-                    .name
-                    .rsplit_once('.')
-                    .map(|(_, ext)| ext)
-                    .filter(|ext| !ext.is_empty() && ext.len() <= 4)
-                    .unwrap_or("file")
-                    .to_uppercase();
-                Doc {
-                    item: Item::stored(file),
-                    kind: kind.into(),
-                    size: size_text(file.size),
-                    owner: model.member(file.uploader).map(|member| Person {
-                        user: member.user,
-                        name: member.name.clone(),
-                        slot: slots.get(&member.user).copied(),
-                    }),
-                    added_ms: file.created_ms,
-                }
-            })
-            .collect()
+        let files = model.documents(project).into_iter();
+        files.map(Item::stored).collect()
     }
 
-    /// The documents the search lets through, as sorted.
-    fn shown_docs(&self, project: ProjectId) -> Vec<Doc> {
-        let mut docs = self.project_docs(project);
-        if let Some(screen) = &self.docs {
-            docs.retain(|doc| doc.item.name.to_lowercase().contains(&screen.query));
-            let (column, down) = screen.sort;
-            docs.sort_by(|a, b| {
-                let order = a.by(b, column);
-                if down { order.reverse() } else { order }
+    /// What the page lists now: folders first, each part as sorted.
+    fn entries(&self, project: ProjectId) -> Vec<Entry> {
+        let Some(screen) = &self.docs else {
+            return Vec::new();
+        };
+        let model = self.engine.model();
+        let folders = model.folders(project);
+        let documents = model.documents(project);
+        // Whatever lies in a folder this device does not know stands at the top.
+        let known = |folder: Option<FolderId>| folder.filter(|id| folders.get(*id).is_some());
+        let items = model.folder_items(project);
+        let path = |folder: Option<FolderId>| -> String {
+            let path = folder.map_or_default(|id| folders.path(id));
+            let names = path.iter().filter_map(|id| folders.get(*id));
+            names.map(|f| f.name).collect::<Vec<_>>().join(" / ")
+        };
+        let (searches, trash) = (screen.searches(), screen.place == Place::Trash);
+        let within = |folder| (searches || trash).then(|| path(folder));
+        let lies_here = |folder| screen.place == Place::In(known(folder));
+
+        let shown_folder = |folder: &Folder| {
+            if trash {
+                folder.archived
+            } else if searches {
+                screen.kind.is_none()
+                    && screen.person.is_none()
+                    && folder.name.to_lowercase().contains(&screen.query)
+                    && !folders.in_trash(Some(folder.id))
+            } else {
+                !folder.archived && lies_here(folder.parent)
+            }
+        };
+        let shown = folders.iter().filter(shown_folder);
+        let mut entries: Vec<Entry> = shown
+            .map(|folder| {
+                let items = items.get(&folder.id).copied().unwrap_or_default();
+                Entry::folder(&folder, items, within(folder.parent))
+            })
+            .collect();
+
+        let slots = avatar_slots(&model);
+        let shown_file = |file: &&AttachmentRow| {
+            trash
+                || if searches {
+                    screen.person.is_none_or(|person| person == file.uploader)
+                        && screen
+                            .kind
+                            .is_none_or(|kind| kind == FileKind::of_type(&file.mime))
+                        && file.name.to_lowercase().contains(&screen.query)
+                } else {
+                    lies_here(file.folder)
+                }
+        };
+        let files = if trash {
+            model.trashed(project, None)
+        } else {
+            documents
+        };
+        entries.extend(files.into_iter().filter(shown_file).map(|file| {
+            let owner = model.member(file.uploader).map(|member| Person {
+                user: member.user,
+                name: member.name.clone(),
+                slot: slots.get(&member.user).copied(),
             });
+            Entry::file(file, owner, within(file.folder))
+        }));
+        let (column, down) = screen.look.sort;
+        entries.sort_by(|a, b| {
+            let order = a.by(b, column);
+            let order = if down { order.reverse() } else { order };
+            let folders_first = a.item.is_some().cmp(&b.item.is_some());
+            folders_first
+                .then(order)
+                .then_with(|| a.plain.cmp(&b.plain))
+        });
+        entries
+    }
+
+    fn pick_all_docs(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.selected else { return };
+        let all = self.docs_order(project);
+        if let Some(screen) = &mut self.docs {
+            screen.walk.picked = all;
+            cx.notify();
         }
-        docs
+    }
+
+    fn docs_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let Some(screen) = &self.docs else { return };
+        let current = screen.walk.current(window);
+        // Not while something is typed in the search.
+        if current.is_none() && !screen.focus.is_focused(window) {
+            return;
+        }
+        match key {
+            "backspace" if !modifiers.modified() => {
+                let Place::In(Some(folder)) = screen.place else {
+                    return;
+                };
+                let up = self.engine.model().folder(folder).and_then(|f| f.parent);
+                self.show_docs_at(Place::In(up), window, cx);
+            }
+            "f2" => {
+                if let Some(thing) = current {
+                    self.ask_doc_name(thing, window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -254,505 +512,92 @@ pub(super) fn render(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     this.docs.as_ref()?;
+    this.settle_docs();
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
     let project = this.selected?;
     let may = this.may_edit_docs(project);
-    let all = this.project_docs(project);
-    let shown = this.shown_docs(project);
+    let entries = this.entries(project);
     let width = this.page_width(window) - 56.;
-    let upload = may.then(|| upload(this, &p, cx)).flatten();
-    let header = project_header::top(this, project, ("docs-team", upload), window, &p, cx);
-    let toolbar = toolbar(this, all.len(), window, &p, cx);
-    let screen = this.docs.as_ref()?;
-    let recent = !screen.grid && screen.query.is_empty() && !all.is_empty();
-    let body = if all.is_empty() {
-        empty(may, &page).into_any_element()
-    } else if shown.is_empty() {
-        let none = kit::nothing("No documents found", "Try a shorter search.", &page);
-        kit::card(&page).child(none).into_any_element()
-    } else if screen.grid {
-        let grid = grid(&shown, width, cx);
-        rise("docs-grid-in", grid, 0).into_any_element()
+    let main = may.then(|| tools::main(this, &p, cx)).flatten();
+    let header = project_header::top(this, project, ("docs-team", main), window, &p, cx);
+    let filled = this.docs_are_filled(project);
+    let tree = (filled && width >= tree::FROM).then(|| tree::render(this, project, may, &page, cx));
+    let trash = this.docs.as_ref()?.place == Place::Trash;
+    let about = (project, may, entries.len());
+    let toolbar = tools::toolbar(this, about, tree.is_some(), window, &p, cx);
+    let across = if tree.is_some() {
+        width - tree::WIDTH - tree::GAP
     } else {
-        let sort = screen.sort;
-        let list = list(shown, (sort, width), &p, cx);
-        rise("docs-list-in", list, 40).into_any_element()
+        width
     };
-    let recent = recent.then(|| {
-        let newest = &all[..all.len().min(RECENT)];
-        recently_added(this, newest, width, &p, cx)
-    });
-    let to = AttachTo::Project(project);
-    let under = sending(this, to, &p, cx);
+    let bulk = tools::bulk(this, &entries, &p, cx);
+    let body = rows::body(this, entries, (filled, may, across), &p, cx);
+    let under = arriving(this, project, &p, cx);
     let under = (!under.is_empty()).then(|| kit::card(&page).p(px(6.)).children(under));
+    let main = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .children(under)
+        .child(body);
+    let into = this.docs_folder();
     let screen = this.docs.as_ref()?;
-    let (accent, hover) = (page.acc, page.drop_bg);
+    let page_body = div()
+        .id("docs")
+        .key_context("Docs")
+        .track_focus(&screen.focus)
+        .role(Role::Region)
+        .aria_label("Documents")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&screen.walk.scroll)
+        .on_key_down(cx.listener(Workspace::docs_keys))
+        .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.pick_all_docs(cx)))
+        .on_action(cx.listener(|this, _: &ToggleChosen, window, cx| {
+            let screen = this.docs.as_ref();
+            match screen.and_then(|screen| screen.walk.current(window)) {
+                Some(thing) => this.toggle_doc(thing, cx),
+                None => cx.propagate(),
+            }
+        }));
+    // What is dropped beside the folders goes to the open one.
+    let page_body = act::takes_files(page_body, into, may && !trash, &page, cx).child(
+        div()
+            .pt(px(22.))
+            .px(px(28.))
+            // Room for the bar of picked things over the last row.
+            .pb(px(if bulk.is_some() { 96. } else { 40. }))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(header)
+            .child(toolbar)
+            .child(rise(
+                "docs-in",
+                div()
+                    .id("docs-parts")
+                    .flex()
+                    .items_start()
+                    .gap(px(tree::GAP))
+                    .children(tree)
+                    .child(main),
+                0,
+            )),
+    );
     Some(
         div()
-            .id("docs")
-            .key_context("Docs")
-            .track_focus(&screen.focus)
-            .role(Role::Region)
-            .aria_label("Documents")
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&screen.walk.scroll)
-            // Files dragged in from Explorer light the page up and upload where they land.
-            .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                style.border_color(accent).bg(hover)
-            })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_docs(paths, cx)))
-            .child(
-                div()
-                    .pt(px(22.))
-                    .px(px(28.))
-                    .pb(px(40.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .child(header)
-                    .child(toolbar)
-                    .children(under)
-                    .children(recent)
-                    .child(body),
-            )
+            .child(page_body)
+            .children(bulk.map(ui::over_foot))
             .into_any_element(),
     )
 }
 
-/// Upload, for those who may.
-fn upload(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
-    let screen = this.docs.as_ref()?;
-    Some(
-        ui::primary("docs-upload", "Upload", &screen.upload, p)
-            .tooltip("Upload documents, or drop files on this page")
-            .on_click(cx.listener(|this, _, window, cx| this.upload_docs(window, cx)))
-            .child(ui::icon(Icon::Upload, 14., tokens::page(p.mode).onpri))
-            .child(ui::words("Upload"))
-            .into_any_element(),
-    )
-}
-
-/// How many there are, the trash, the search, and List or Grid.
-fn toolbar(
-    this: &Workspace,
-    count: usize,
-    window: &Window,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    let Some(screen) = &this.docs else {
-        return div();
-    };
-    let count = match count {
-        1 => "1 document".to_owned(),
-        n => format!("{n} documents"),
-    };
-    let trash = this.selected.and_then(|project| {
-        let of = AttachTo::Project(project);
-        let count = this.engine.model().trashed(project, None).len();
-        (count > 0).then(|| trash_button(count, of, &page, cx))
-    });
-    let search = kit::search_field(
-        ("docs-search", "Search titles"),
-        (&screen.search, 230.),
-        window,
-        &page,
-        cx,
-    );
-    let views = [
-        (false, "docs-list-view", "List", Icon::List),
-        (true, "docs-grid-view", "Grid", Icon::Project),
-    ];
-    let views = views
-        .into_iter()
-        .zip(&screen.views)
-        .map(|((grid, id, name, icon), focus)| {
-            let on = grid == screen.grid;
-            segmented::tab(id.into(), name, on, focus, Size::Small, p.mode)
-                .role(Role::Button)
-                .aria_toggled(Toggled::from(on))
-                .w(px(32.))
-                .px_0()
-                .rounded(px(8.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(screen) = &mut this.docs {
-                        screen.grid = grid;
-                        cx.notify();
-                    }
-                }))
-                .child(ui::icon(icon, 15., if on { page.tx } else { page.mu }))
-        });
-    let views = segmented::track("docs-views", "View", Size::Large, p.mode)
-        .role(Role::Group)
-        .children(views);
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(13.))
-                .text_color(page.mu)
-                .child(count),
-        )
-        .children(trash)
-        .child(search)
-        .child(views)
-}
-
-/// No documents: one sentence, and where to drop them.
-fn empty(may: bool, page: &tokens::PageColors) -> Div {
-    let hint = if may {
-        "Upload the architecture, SRS or any file the team needs, or drop files here."
-    } else {
-        "Members who edit this project's issues add them."
-    };
-    kit::card(page).child(kit::nothing("No documents yet", hint, page))
-}
-
-/// The newest documents as cards.
-fn recently_added(
-    this: &mut Workspace,
-    docs: &[Doc],
-    width: f32,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let section = div()
-        .id("docs-recent")
-        .role(Role::Group)
-        .aria_label("Recently added")
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens::page(p.mode).tx3)
-                .child("Recently added"),
-        )
-        .child(cards(this, docs, width, p, cx));
-    rise("docs-recent-in", section, 0).into_any_element()
-}
-
-/// How many `minmax(230px, 1fr)` columns fit, 14 px apart.
-fn across(width: f32) -> u16 {
-    (1..=64)
-        .rev()
-        .find(|n| f32::from(*n) * (CARD + GAP) - GAP <= width)
-        .unwrap_or(1)
-}
-
-/// One row of cards.
-fn cards(
-    this: &mut Workspace,
-    docs: &[Doc],
-    width: f32,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    div()
-        .grid()
-        .grid_cols(across(width))
-        .gap(px(GAP))
-        .children(docs.iter().map(|doc| card(this, doc, p, cx)))
-}
-
-/// Every document as a card, the rows in view drawn.
-fn grid(docs: &[Doc], width: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let rows = Rows {
-        items: docs
-            .chunks(across(width).into())
-            .map(<[Doc]>::to_vec)
-            .collect(),
-        height: CARD_HEIGHT + GAP,
-        id: |row: &Vec<Doc>| row[0].item.id,
-        walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
-    };
-    let draw =
-        move |this: &mut Workspace, row: &Vec<Doc>, line: &Line, cx: &mut Context<Workspace>| {
-            cards(this, row, width, line.p, cx).into_any_element()
-        };
-    div()
-        .id("doc-grid")
-        .role(Role::List)
-        .aria_label(format!("Documents, {}", docs.len()))
-        .child(lines(rows, draw, cx))
-}
-
-/// Opens the document in the preview.
-fn open(doc: &Doc, cx: &Context<Workspace>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
-    let item = doc.item.clone();
-    let workspace = cx.entity();
-    move |_, window, cx| {
-        cx.stop_propagation();
-        workspace.update(cx, |this, cx| this.preview(&item, window, cx));
-    }
-}
-
-/// The ⋯ of a document, seen while the pointer or the keyboard is on it.
-fn menu(doc: &Doc, focused: bool, page: &tokens::PageColors, cx: &mut Context<Workspace>) -> Div {
-    let more = more(&doc.item, page, cx);
-    kit::on_hover(div().flex_none().child(more), focused)
-}
-
-/// A document as a card: a page with its name and kind, its name, and who added it when.
-fn card(
-    this: &mut Workspace,
-    doc: &Doc,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let art = art_or_tile(this, &doc.item, (104., 13.), &page, cx);
-    let (edge, lift) = (page.b4, ui::hovered(p));
-    let title = div()
-        .id("doc-title")
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {}", doc.item.name)))
-        .tab_index(0)
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(transparent_black())
-        .focus_visible(|title| title.border_color(tokens::FOCUS_RING))
-        .text_size(px(13.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(page.tx)
-        .cursor_pointer()
-        .on_click(open(doc, cx))
-        .child(doc.item.name.clone());
-    let foot = div()
-        .pt(px(12.))
-        .pr(px(10.))
-        .pb(px(11.))
-        .pl(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .child(
-            div()
-                .min_h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(title)
-                .child(more(&doc.item, &page, cx)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .child(kit::face(doc.owner.as_ref(), 18., p))
-                .child(format!("{} \u{b7} {}", doc.kind, doc.added())),
-        );
-    let selector = format!("doc-card-{}", doc.item.name);
-    let card = div()
-        .id(SharedString::from(format!("doc-card-{}", doc.item.id)))
-        .debug_selector(move || selector.clone())
-        .group("task-row")
-        .role(Role::ListItem)
-        .aria_label(doc.item.name.clone())
-        .h(px(CARD_HEIGHT))
-        .min_w_0()
-        .rounded(px(14.))
-        .border_1()
-        .border_color(page.b2)
-        .bg(page.card)
-        .flex()
-        .flex_col()
-        .hover(move |card| card.border_color(edge).shadow(lift.clone()))
-        .child(art)
-        .child(foot);
-    file_keys(card, &doc.item, cx)
-}
-
-/// The cells of a line, as wide as their columns; Type and Owner leave a narrow page.
-fn cells(line: Stateful<Div>, width: f32, cells: [Div; 4]) -> Stateful<Div> {
-    let wide = width > 664.;
-    let last = COLUMNS.len() - 1;
-    let shown = |column: Column| wide || matches!(column, Column::Name | Column::Added);
-    let all: f32 = COLUMNS
-        .iter()
-        .filter(|(column, ..)| shown(*column))
-        .map(|(.., share)| share)
-        .sum();
-    line.children(
-        cells
-            .into_iter()
-            .zip(COLUMNS)
-            .enumerate()
-            .filter(|(_, (_, (column, ..)))| shown(*column))
-            .map(|(at, (cell, (.., share)))| {
-                cell.w(relative(share / all))
-                    .flex_none()
-                    .pl(px(if at == 0 { 16. } else { 10. }))
-                    .pr(px(if at == last { 16. } else { 10. }))
-            }),
-    )
-}
-
-/// The documents as a table whose headings sort it.
-fn list(
-    docs: Vec<Doc>,
-    (sort, width): ((Column, bool), f32),
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let page = tokens::page(p.mode);
-    let count = docs.len();
-    let heads =
-        COLUMNS.map(|(column, name, _)| div().flex().child(heading(column, name, sort, &page, cx)));
-    let head = div().id("docs-head").h(px(38.)).flex().items_center();
-    let rows = lines(
-        Rows {
-            items: docs,
-            height: 46.,
-            id: |doc: &Doc| doc.item.id,
-            walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
-        },
-        move |this, doc, line, cx| row(this, doc, line, width, cx),
-        cx,
-    );
-    kit::card(&page)
-        .id("doc-list")
-        .role(Role::List)
-        .aria_label(format!("Documents, {count}"))
-        .overflow_hidden()
-        .child(cells(head, width, heads))
-        .child(rows)
-        .children(ui::corners(14., page.b1, page.bg))
-}
-
-/// A column's name; pressing it sorts by it, pressing it again turns the order.
-fn heading(
-    column: Column,
-    name: &'static str,
-    (by, down): (Column, bool),
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
-    let on = by == column;
-    let label = match (on, down) {
-        (false, _) => format!("Sort by {name}"),
-        (true, true) => format!("{name}, sorted high to low"),
-        (true, false) => format!("{name}, sorted low to high"),
-    };
-    let tx = page.tx;
-    div()
-        .id(name)
-        .debug_selector(move || format!("docs-sort-{name}"))
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .h(px(26.))
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(transparent_black())
-        .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if on { page.tx } else { page.mu })
-        .cursor_pointer()
-        .hover(move |head| head.text_color(tx))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(screen) = &mut this.docs {
-                // Names and people read from A; dates from the newest.
-                screen.sort = (column, if on { !down } else { column == Column::Added });
-                cx.notify();
-            }
-        }))
-        .child(name)
-        .when(on, |head| {
-            let arrow = if down {
-                Icon::ToBacklog
-            } else {
-                Icon::ToSprint
-            };
-            head.child(ui::icon(arrow, 11., page.tx))
-        })
-}
-
-/// One document: its tile, name, kind, who added it and when. Its size is in the tooltip.
-fn row(
-    this: &mut Workspace,
-    doc: &Doc,
-    line: &Line,
-    width: f32,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let page = tokens::page(line.p.mode);
-    let added = doc.added();
-    let art = tile(this, &doc.item, (30., 9.), &page, cx);
-    let label = format!(
-        "{}, {} \u{b7} {} \u{b7} {added}",
-        doc.item.name,
-        doc.size,
-        doc.owner_name()
-    );
-    let name = div()
-        .flex()
-        .items_center()
-        .gap(px(11.))
-        .child(art)
-        .child(
-            div()
-                .debug_selector(|| "doc-open".to_owned())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(page.tx)
-                .child(doc.item.name.clone()),
-        )
-        .child(menu(doc, line.focused, &page, cx));
-    let owner = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .text_color(page.tx2)
-        .child(kit::face(doc.owner.as_ref(), 22., line.p))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(doc.owner_name().to_owned()),
-        );
-    let size = SharedString::from(doc.size.clone());
-    let base = kit::row(
-        format!("doc-{}", doc.item.id).into(),
-        (Role::ListItem, label),
-        line,
-        (0., false),
-    )
-    .h(px(46.))
-    .gap_0()
-    .text_size(px(13.))
-    .tooltip(move |window, cx| Tooltip::new(size.clone()).build(window, cx))
-    .on_click(open(doc, cx));
-    let base = file_keys(base, &doc.item, cx);
-    let cell = |text: SharedString| div().text_color(page.tx3).truncate().child(text);
-    cells(
-        base,
-        width,
-        [name, cell(doc.kind.clone()), owner, cell(added.into())],
-    )
-    .into_any_element()
-}
+#[cfg(test)]
+mod tests;

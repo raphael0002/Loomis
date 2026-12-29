@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    CycleId, Day, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order, Priority,
-    ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
+    CycleId, Day, FolderId, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId, Order,
+    Priority, ProjectId, ProjectRole, Reaction, TemplateId, UserId, WorkflowStateId,
 };
 use gpui_kit::{
     ElementId, Entity, EventEmitter, Role, ScrollHandle, SharedString, Subscription, Toggled,
@@ -80,6 +80,8 @@ pub(super) enum Value {
     /// A project's health, or `None` for the one its dates give.
     Health(Option<Health>),
     Project(ProjectId),
+    /// A folder of documents, or the top.
+    Folder(Option<FolderId>),
     /// Ask someone new in.
     Invite,
 }

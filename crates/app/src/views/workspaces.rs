@@ -206,6 +206,14 @@ impl Workspace {
                     self.show_toast("That file was deleted, or is not yours to see.", cx);
                 }
             }
+            To::Folder(id) => {
+                if !self.follow_folder_link(id, window, cx) {
+                    if !over {
+                        return;
+                    }
+                    self.show_toast("That folder was deleted, or is not yours to see.", cx);
+                }
+            }
             To::Channel(id) => {
                 let here = self.engine.model().channel(id).is_some();
                 if here {
