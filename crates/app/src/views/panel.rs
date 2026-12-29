@@ -848,7 +848,7 @@ impl Workspace {
                 let project = *project;
                 match value {
                     Value::Template(template) => {
-                        self.make_issue_from_template(project, template, cx);
+                        self.make_issue_from_template(template, cx);
                     }
                     Value::NewIssue => {
                         self.close_picker(window, cx);

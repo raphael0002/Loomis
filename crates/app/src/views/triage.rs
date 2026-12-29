@@ -2,7 +2,7 @@
 //! project's Todo, Shift+Delete declines it (archived, with Undo), J/K move between rows. Below,
 //! the repeating issues: R repeats a template, Shift+Delete stops a repeat.
 use crate::scale::px;
-use domain::{IssueId, ProjectId, RecurringId, SortKey, TemplateId};
+use domain::{IssueId, ProjectId, RecurringId, TemplateId};
 use gpui_kit::{
     AnyElement, FocusHandle, FontWeight, Role, ScrollHandle, SharedString, Window, div, prelude::*,
 };
@@ -230,40 +230,19 @@ impl Workspace {
         focus.focus(window, cx);
     }
 
-    /// Makes an issue from `template` at the end of the project's first Todo state.
+    /// Makes an issue from `template` at the end of its project's first Todo state.
     pub(super) fn make_issue_from_template(
         &mut self,
-        project: ProjectId,
         template: TemplateId,
         cx: &mut Context<Self>,
     ) {
-        let target = {
+        let op = {
             let model = self.engine.model();
-            let state = model
-                .states()
-                .filter(|state| {
-                    state.project == project && state.category == domain::StatusCategory::Todo
-                })
-                .min_by(|a, b| a.sort_key.cmp(&b.sort_key))
-                .map(|state| state.id);
-            state.and_then(|state| {
-                let last = model
-                    .issues()
-                    .filter(|issue| issue.state == state && !issue.archived)
-                    .map(|issue| &issue.sort_key)
-                    .max();
-                let sort_key = SortKey::between(last, None).ok()?;
-                Some((state, sort_key))
-            })
+            let made = model.template(template).map(|row| model.from_template(row));
+            made.flatten().map(|(_, op)| op)
         };
-        let Some((state, sort_key)) = target else {
+        let Some(op) = op else {
             return self.show_toast("This project has no Todo state yet.", cx);
-        };
-        let op = Op::CreateIssueFromTemplate {
-            id: IssueId::from_uuid(Uuid::now_v7()),
-            template,
-            state,
-            sort_key,
         };
         if self.send(vec![op], cx) {
             self.show_toast("Made a task from the template.", cx);
@@ -389,20 +368,19 @@ impl Workspace {
         let Ok(days) = text.trim().parse::<u32>() else {
             return self.show_toast("Type a number of days, 1 to 365.", cx);
         };
-        let Some(project) = self.selected else {
-            return;
-        };
         if !(1..=domain::RECURRENCE_EVERY_MAX).contains(&days) {
             return self.show_toast("Type a number of days, 1 to 365.", cx);
         }
-        let op = Op::CreateRecurring {
-            id: RecurringId::from_uuid(Uuid::now_v7()),
-            project,
-            template,
-            starts_on: today(),
-            every_days: days,
+        let ops = {
+            let model = self.engine.model();
+            model
+                .template(template)
+                .map(|row| model.repeat(row, days, today(), today()))
         };
-        if let Some(step) = self.edit(vec![op], cx) {
+        let Some(ops) = ops else {
+            return;
+        };
+        if let Some(step) = self.edit(ops, cx) {
             self.show_undo(format!("Repeating every {}.", days_text(days)), step, cx);
         }
     }

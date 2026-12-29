@@ -77,7 +77,11 @@ internal fun AuditPage() {
         loading = false
         val reply = loomis.call(Setup.Audit(kind, words))
         problem = reply.error
-        reply.read(AuditLog.serializer())?.let { log = it }
+        reply.read(AuditLog.serializer())?.let {
+            log = it
+            // Older entries asked for meanwhile belong to the list before.
+            loading = false
+        }
     }
     LaunchedEffect(online) { if (online && problem != null) tries++ }
     fun older(now: AuditLog) {

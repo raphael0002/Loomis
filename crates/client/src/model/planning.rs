@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use domain::{
     AttachmentId, CycleId, CyclePhase, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind,
-    ProjectId, held_days, issue_labels, milestone_about, milestone_name, overlaps, phase,
-    progress_step, running_since, unfinished,
+    ProjectId, RecurringId, SortKey, StatusCategory, held_days, issue_labels, milestone_about,
+    milestone_name, overlaps, phase, progress_step, running_since, unfinished,
 };
 use protocol::{
     Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
@@ -55,6 +55,58 @@ impl Model {
 
     pub fn recurring_row(&self, id: domain::RecurringId) -> Option<&RecurringRow> {
         self.shown.recurring.get(&id)
+    }
+
+    /// The write that makes a task from `template` at the end of the project's first To do, and the
+    /// task's id. `None` while the project has no such status.
+    pub fn from_template(&self, template: &TemplateRow) -> Option<(IssueId, Op)> {
+        let state = self
+            .states()
+            .filter(|state| {
+                state.project == template.project && state.category == StatusCategory::Todo
+            })
+            .min_by(|a, b| a.sort_key.cmp(&b.sort_key))?
+            .id;
+        let live = self
+            .issues()
+            .filter(|issue| issue.state == state && !issue.archived);
+        let last = live.map(|issue| &issue.sort_key).max();
+        let id = IssueId::from_uuid(Uuid::now_v7());
+        let op = Op::CreateIssueFromTemplate {
+            id,
+            template: template.id,
+            state,
+            sort_key: SortKey::between(last, None).ok()?,
+        };
+        Some((id, op))
+    }
+
+    /// The writes that repeat `template` from the day `starts`. The server makes the tasks at
+    /// night, so one that is due `today` is made at once and the server goes on with the next.
+    pub fn repeat(
+        &self,
+        template: &TemplateRow,
+        every_days: u32,
+        starts: Day,
+        today: Day,
+    ) -> Vec<Op> {
+        let first = (starts == today).then(|| self.from_template(template));
+        let first = first.flatten().map(|(_, op)| op);
+        let step = i32::try_from(every_days).unwrap_or(i32::MAX);
+        let starts_on = if first.is_some() {
+            starts.plus(step)
+        } else {
+            starts
+        };
+        let mut ops = vec![Op::CreateRecurring {
+            id: RecurringId::from_uuid(Uuid::now_v7()),
+            project: template.project,
+            template: template.id,
+            starts_on,
+            every_days,
+        }];
+        ops.extend(first);
+        ops
     }
 
     /// Issues `issue` waits on, live ones only.

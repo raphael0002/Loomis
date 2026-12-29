@@ -1,23 +1,25 @@
 //! Triage, templates and tasks that repeat.
 use client::{Engine, Model};
 use domain::{
-    Action, IssueId, RECURRENCE_EVERY_MAX, RecurringId, StatusCategory, TEMPLATE_NAME_MAX,
-    TemplateId, WorkflowStateId, template_name,
+    Action, IssueId, RECURRENCE_EVERY_MAX, StatusCategory, TEMPLATE_NAME_MAX, TemplateId,
+    WorkflowStateId, template_name,
 };
 use protocol::{Op, TemplateRow, TriageAction};
 use uuid::Uuid;
 
-use super::{GONE, NOT_ALLOWED, UNEXPECTED, end_of, permit, sentence};
+use super::{GONE, NOT_ALLOWED, UNEXPECTED, permit, sentence};
 use crate::{message::Triage, screens::View};
 
-/// Accepted tasks and those from a template start there, as the server has it.
+const NO_TO_DO: &str = "This project has no Todo status yet.";
+
+/// Accepted tasks start there, as the server has it.
 fn to_do(view: &View, project: domain::ProjectId) -> Result<WorkflowStateId, &'static str> {
     let board = view.board(project).into_iter();
     board
         .filter(|state| state.category == StatusCategory::Todo)
         .map(|state| state.id)
         .next()
-        .ok_or("This project has no Todo status yet.")
+        .ok_or(NO_TO_DO)
 }
 
 /// The template `id`, when this person may do `action` in its project.
@@ -36,8 +38,11 @@ fn template<'a>(
     }
 }
 
-/// The write that carries out `call`, and the task it makes if it makes one.
-pub(crate) fn triage_ops(engine: &Engine, call: Triage) -> Result<(Op, Option<IssueId>), String> {
+/// The writes that carry out `call`, and the task they make when it is to be opened.
+pub(crate) fn triage_ops(
+    engine: &Engine,
+    call: Triage,
+) -> Result<(Vec<Op>, Option<IssueId>), String> {
     let model = engine.model();
     let view = View::new(&model);
     let op = match call {
@@ -80,15 +85,8 @@ pub(crate) fn triage_ops(engine: &Engine, call: Triage) -> Result<(Op, Option<Is
         }
         Triage::StartTemplate { id: from } => {
             let row = template(&model, &view, from, Action::CreateIssue)?;
-            let state = to_do(&view, row.project)?;
-            let id = IssueId::from_uuid(Uuid::now_v7());
-            let op = Op::CreateIssueFromTemplate {
-                id,
-                template: from,
-                state,
-                sort_key: end_of(&view, state)?,
-            };
-            return Ok((op, Some(id)));
+            let (id, op) = model.from_template(row).ok_or(NO_TO_DO)?;
+            return Ok((vec![op], Some(id)));
         }
         Triage::RepeatTemplate {
             id,
@@ -101,17 +99,12 @@ pub(crate) fn triage_ops(engine: &Engine, call: Triage) -> Result<(Op, Option<Is
                     "Choose a number of days, 1 to {RECURRENCE_EVERY_MAX}."
                 ));
             }
-            // The server makes one task for every day that was missed.
+            // The server would make one task for every day that was missed.
             if starts < view.today {
                 return Err("Choose today or a later day.".into());
             }
-            Op::CreateRecurring {
-                id: RecurringId::from_uuid(Uuid::now_v7()),
-                project: row.project,
-                template: id,
-                starts_on: starts.checked().map_err(sentence)?,
-                every_days,
-            }
+            let starts = starts.checked().map_err(sentence)?;
+            return Ok((model.repeat(row, every_days, starts, view.today), None));
         }
         Triage::StopRepeat { id } => {
             let row = model.recurring_row(id).filter(|row| !row.archived);
@@ -121,5 +114,5 @@ pub(crate) fn triage_ops(engine: &Engine, call: Triage) -> Result<(Op, Option<Is
             Op::ArchiveRecurring { id, archived: true }
         }
     };
-    Ok((op, None))
+    Ok((vec![op], None))
 }
