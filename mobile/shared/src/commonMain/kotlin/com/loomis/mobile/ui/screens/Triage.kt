@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -217,7 +218,7 @@ private fun RepeatRow(repeat: Repeat, data: TriageData, modifier: Modifier, onSt
             Text(repeat.name ?: "Removed template", style = type(16f, Medium, -0.01f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Quiet(repeat.words(data.today), size = 13.5f)
         }
-        if (data.canRepeat) IconAction(Icons.Stop, "Stop ${repeat.name ?: "this repeat"}", onStop, size = 21.dp)
+        if (data.canRepeat) IconAction(Icons.Stop, "Stop ${repeat.name ?: "this repeat"}", onStop, Modifier.offset(x = 14.dp), size = 21.dp)
     }
 }
 
@@ -251,8 +252,10 @@ private fun TemplateMenu(template: Template, data: TriageData, sheets: Sheets<Te
     SheetRows {
         if (data.canMake) {
             SheetRow("Start a task") {
-                close()
-                actions.send(TriageCall.StartTemplate(template.id)) { reply -> reply.read(String.serializer())?.let(go::task) }
+                actions.send(TriageCall.StartTemplate(template.id)) { reply ->
+                    close()
+                    reply.read(String.serializer())?.let(go::task)
+                }
             }
         }
         if (data.canRepeat) SheetRow("Repeat", "Have a task made every few days", onClick = open(TemplateOver.Repeat(template)))
