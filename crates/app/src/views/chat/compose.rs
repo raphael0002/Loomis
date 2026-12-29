@@ -1,5 +1,6 @@
 //! The composer under a conversation and under a thread, with a draft for each, and the field a
 //! sent message is changed in (`Inbox.dc.html:192-199`).
+use crate::ui::Clickable as _;
 use std::{cell::RefCell, path::PathBuf};
 
 use client::{Connection, Draft, FileSource, NewFile};
@@ -1214,7 +1215,7 @@ fn tells(
         .items_center()
         .font_weight(FontWeight::MEDIUM)
         .text_color(if on { page.acc } else { page.mu })
-        .cursor_pointer()
+        .clickable()
         .hover(move |part| part.bg(hov))
         .focus_visible(|part| part.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.turn_quiet(place, cx)))

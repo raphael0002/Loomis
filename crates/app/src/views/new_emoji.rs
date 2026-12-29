@@ -33,6 +33,8 @@ pub(super) struct NewEmoji {
     save: FocusHandle,
     busy: bool,
     error: Option<SharedString>,
+    /// The name as it was last sent.
+    sent: SharedString,
     _typed: Subscription,
 }
 
@@ -48,12 +50,13 @@ impl NewEmoji {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("party_cat"));
         name.update(cx, |name, cx| name.focus(window, cx));
         let typed = cx.subscribe(&name, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => {
+            // Enter is also a change, of nothing.
+            InputEvent::Change if this.name.read(cx).value() != this.sent => {
                 this.error = None;
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.submit(cx),
-            InputEvent::Focus | InputEvent::Blur => {}
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
         });
         Self {
             picture: Rc::new(picture),
@@ -63,6 +66,7 @@ impl NewEmoji {
             save: cx.focus_handle().tab_stop(true),
             busy: false,
             error: None,
+            sent: SharedString::default(),
             _typed: typed,
         }
     }
@@ -77,7 +81,8 @@ impl NewEmoji {
         if self.busy {
             return;
         }
-        let written = self.name.read(cx).value().to_lowercase();
+        self.sent = self.name.read(cx).value();
+        let written = self.sent.to_lowercase();
         let written = written.trim().trim_matches(':').replace([' ', '-'], "_");
         match emoji_name(&written) {
             Ok(name) if self.taken.iter().any(|taken| taken == name) => {

@@ -1,6 +1,7 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees
 //! (`Reports.dc.html`). Money shows for finance members only. A project's row opens in place:
 //! its people, its burn against the budget, and the way to its Time & budget. D sets its dates.
+use crate::ui::Clickable as _;
 use std::{collections::HashSet, f32::consts::FRAC_PI_2};
 
 use crate::scale::px;
@@ -1077,7 +1078,7 @@ fn head(
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{name}, {state}")))
         .track_focus(focus)
-        .cursor_pointer()
+        .clickable()
         .h(px(26.))
         .rounded(px(6.))
         .border_1()
@@ -1224,7 +1225,7 @@ fn table_row(
         .rounded(px(8.))
         .border_2()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_report(project, cx)));
     let turn = if open { FRAC_PI_2 } else { 0. };

@@ -1,5 +1,6 @@
 //! What falls due in this person's next two weeks and which projects it is for, between the
 //! figures and the toolbar of My tasks (`MyTasks.dc.html`, "Your next two weeks", "By project").
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use client::Model;
@@ -171,7 +172,7 @@ fn chosen(day: Day, today: Day, page: &PageColors, cx: &mut Context<Workspace>) 
         .flex()
         .items_center()
         .gap(px(6.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.info_fg)

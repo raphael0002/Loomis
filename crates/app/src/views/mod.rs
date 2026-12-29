@@ -153,6 +153,7 @@ actions!(
         EditComment,
         DeleteComment,
         OpenInbox,
+        OpenChat,
         ToggleRead,
         ReadAll,
         PickLabels,
@@ -540,7 +541,7 @@ impl Workspace {
                 "Loomis keeps running, so calls and messages still reach you. Open it or quit it \
                  from the {place}."
             );
-            inbox::notify(text.clone(), text, cx);
+            inbox::notify((text.clone(), text), inbox::Told::Loomis, window, cx);
         }
         true
     }

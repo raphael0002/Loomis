@@ -1,4 +1,5 @@
 //! A file as a card or a row, and the files of a task under its subtasks.
+use crate::ui::Clickable as _;
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
 use domain::{AttachmentId, FileKind, FolderId, IssueId, ProjectId};
@@ -396,7 +397,7 @@ fn pressed_file(
         .relative()
         .min_w_0()
         .border_1()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|file| file.border_color(tokens::FOCUS_RING))
         .child(spots::spot(Some(&focus)));
     file_keys(frame, item, cx).on_click({

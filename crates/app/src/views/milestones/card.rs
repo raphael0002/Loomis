@@ -1,4 +1,5 @@
 //! One milestone or release: how far it is, its date and its menu, and once open its tasks.
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc};
 
 use domain::{Day, IssueId, MilestoneId, MilestoneKind, Priority, Reach, StatusCategory, UserId};
@@ -248,7 +249,7 @@ fn head(
         .rounded(px(10.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .hover(move |head| head.bg(hov))
         .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.fold_planned(id, cx)))
@@ -498,7 +499,7 @@ fn menu(
         .rounded(px(8.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {

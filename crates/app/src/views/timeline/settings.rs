@@ -1,5 +1,6 @@
 //! One link's settings: which end waits for which, the gap between them, and the way out when its
 //! dates break it (`lk`, `Timeline.dc.html:195-201`).
+use crate::ui::Clickable as _;
 use domain::{LINK_GAP_MAX, LINK_OVERLAP_MAX, Link, LinkRule, PlanItem};
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FocusHandle, FontWeight, Pixels, Point, Rgba, Role, SharedString,
@@ -277,7 +278,7 @@ pub(super) fn button(
         .track_focus(&focus)
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|button| button.border_color(FOCUS_RING))

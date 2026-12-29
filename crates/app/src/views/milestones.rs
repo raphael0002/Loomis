@@ -1,5 +1,6 @@
 //! Milestones & releases (G then E): what the open project works towards and what it ships. Each
 //! opens to its tasks; whoever manages the project makes, changes and archives them here.
+use crate::ui::Clickable as _;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -620,7 +621,7 @@ fn section_head(
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |fold| fold.bg(hov))
         .focus_visible(|fold| fold.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.fold_reach(reach, open, cx)))

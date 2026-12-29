@@ -1,5 +1,6 @@
 //! Pieces the Sprints and Backlog pages draw alike: the team, the figures under the title, the
 //! search field and the parts of a task's row (`Sprints.dc.html`, `Backlog.dc.html`).
+use crate::ui::Clickable as _;
 use domain::{Day, IssueId, Priority, UserId};
 use gpui_kit::{
     App, BoxShadow, Div, Entity, Focusable as _, FontWeight, Rgba, Role, SharedString, Stateful,
@@ -285,7 +286,7 @@ pub(in crate::views) fn row(
         .gap(px(10.))
         .border_t_1()
         .border_color(page.line)
-        .cursor_pointer()
+        .clickable()
         .when(picked, |row| row.bg(page.row_sel))
         .hover(move |row| row.bg(page.row_hov_card))
         .focus_visible(move |row| {
@@ -395,7 +396,7 @@ fn property(
         .role(Role::Button)
         .aria_label(label)
         .flex_none()
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.open_picker_on(vec![id], property, window, cx);

@@ -3,6 +3,7 @@
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,8 +20,9 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, OpenHome, OpenInbox, OpenInsights,
-    OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar, Workspace,
+    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, OpenChat, OpenHome, OpenInbox,
+    OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar,
+    Workspace,
     mine::Kind,
     status,
     title_bar::{self, Menu},
@@ -41,7 +43,7 @@ pub(super) const RAIL: f32 = 68.;
 /// The narrowest window that has room for the whole sidebar (`breakpoints_px`, `tokens.json`).
 pub(super) const WHOLE: f32 = 1100.;
 /// Where People stands among the pages.
-const PEOPLE_PAGE: usize = 6;
+const PEOPLE_PAGE: usize = 7;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -64,10 +66,10 @@ pub(super) struct Fold {
 pub(super) struct Focus {
     create: FocusHandle,
     collapse: FocusHandle,
-    /// Home, Inbox, My tasks, Timesheet, Reports, Insights, People and Settings, from the top.
-    pages: [FocusHandle; 8],
+    /// Home, Inbox, Chat, My tasks, Timesheet, Reports, Insights, People and Settings, from the top.
+    pages: [FocusHandle; 9],
     /// The same pages on the rail, which a peek shows beside the whole sidebar.
-    rail_pages: [FocusHandle; 8],
+    rail_pages: [FocusHandle; 9],
     /// The rail's projects as last drawn.
     rail_projects: Vec<FocusHandle>,
     rail_scroll: ScrollHandle,
@@ -233,7 +235,7 @@ pub(super) fn control(
         .aria_label(label)
         // The handle decides whether this is a Tab stop.
         .track_focus(focus)
-        .cursor_pointer()
+        .clickable()
         .rounded(px(6.))
         .border_1()
         .border_color(transparent_black())
@@ -282,7 +284,7 @@ pub(super) fn row(
         .border_color(transparent_black())
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .relative()
         .when(current, |row| row.child(current_mark(id.clone(), p)))
         .child(ui::hover_fill((id, "fill"), 8., fill.opacity(0.), fill))
@@ -677,7 +679,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .child(ui::hover_fill(
                 (ElementId::from(id), "fill"),
                 9.,
@@ -761,7 +763,7 @@ fn nav_page(
         .child(div().flex_1().child(name))
 }
 
-/// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights,
+/// The main pages, in the design's order: Home, Inbox, Chat, My tasks, Timesheet, Reports, Insights,
 /// People and Settings.
 fn nav(
     this: &Workspace,
@@ -771,13 +773,22 @@ fn nav(
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
-    let unread = this.waiting_counts().to_me;
+    let counts = this.waiting_counts();
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
     };
-    let inbox_label = match unread {
-        0 => "Inbox, G then I".to_owned(),
-        n => format!("Inbox, {n} unread, G then I"),
+    let waits = |name: &str, unread: usize, key: &str| match unread {
+        0 => format!("{name}, {key}"),
+        n => format!("{name}, {n} unread, {key}"),
+    };
+    let badge = |row: Stateful<Div>, unread: usize| {
+        row.when(unread > 0, |row| {
+            row.child(ui::badge(
+                count(unread),
+                theme::UNREAD_FILL,
+                gpui_kit::white().into(),
+            ))
+        })
     };
     let mine_label = match mine {
         0 => "My tasks, G then M".to_owned(),
@@ -800,24 +811,30 @@ fn nav(
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
         )
-        .child(
+        .child(badge(
             page(
                 "inbox-entry",
                 "Inbox",
-                inbox_label,
+                waits("Inbox", counts.activity, "G then I"),
                 Icon::Inbox,
-                this.inbox.is_some(),
+                this.on_inbox(),
                 &stops[1],
             )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
-            .when(unread > 0, |row| {
-                row.child(ui::badge(
-                    count(unread),
-                    theme::UNREAD_FILL,
-                    gpui_kit::white().into(),
-                ))
-            }),
-        )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx)),
+            counts.activity,
+        ))
+        .child(badge(
+            page(
+                "chat-entry",
+                "Chat",
+                waits("Chat", counts.to_me, "G then C"),
+                Icon::Chat,
+                this.on_chat(),
+                &stops[2],
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChat), cx)),
+            counts.to_me,
+        ))
         .child(
             page(
                 "my-issues-entry",
@@ -825,7 +842,7 @@ fn nav(
                 mine_label,
                 Icon::Tasks,
                 this.showing(Kind::MyIssues),
-                &stops[2],
+                &stops[3],
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx))
             .when(mine > 0, |row| {
@@ -843,7 +860,7 @@ fn nav(
 
 impl Workspace {
     /// The handles of the pages this person has, from the top: a guest has none under People.
-    fn shown_pages(&self, pages: &[FocusHandle; 8]) -> Vec<FocusHandle> {
+    fn shown_pages(&self, pages: &[FocusHandle; 9]) -> Vec<FocusHandle> {
         let mut shown = pages.to_vec();
         if !self.has_work_page() {
             shown.remove(PEOPLE_PAGE);
@@ -853,10 +870,11 @@ impl Workspace {
 }
 
 /// The pages' handles, one of them a Tab stop: the focused one, else the open page, else Home.
-fn page_stops(this: &Workspace, pages: &[FocusHandle; 8], window: &Window) -> [FocusHandle; 8] {
+fn page_stops(this: &Workspace, pages: &[FocusHandle; 9], window: &Window) -> [FocusHandle; 9] {
     let open = [
         this.showing(Kind::Home),
-        this.inbox.is_some(),
+        this.on_inbox(),
+        this.on_chat(),
         this.showing(Kind::MyIssues),
         this.timesheet.is_some(),
         this.reports.is_some(),
@@ -876,7 +894,7 @@ fn page_stops(this: &Workspace, pages: &[FocusHandle; 8], window: &Window) -> [F
 /// there, and Settings.
 fn plain_pages(
     this: &Workspace,
-    stops: &[FocusHandle; 8],
+    stops: &[FocusHandle; 9],
     p: &theme::Palette,
 ) -> impl Iterator<Item = Stateful<Div>> {
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
@@ -900,7 +918,7 @@ fn plain_pages(
             "Timesheet, G then T".to_owned(),
             Icon::Clock,
             this.timesheet.is_some(),
-            &stops[3],
+            &stops[4],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
         page(
@@ -909,7 +927,7 @@ fn plain_pages(
             "Reports, G then R".to_owned(),
             Icon::Reports,
             this.reports.is_some(),
-            &stops[4],
+            &stops[5],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
         page(
@@ -918,7 +936,7 @@ fn plain_pages(
             hint("Insights, Ctrl+Shift+I").to_owned(),
             Icon::Insights,
             this.insights.is_some(),
-            &stops[5],
+            &stops[6],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
     ]
@@ -930,7 +948,7 @@ fn plain_pages(
         hint("Settings, Ctrl+Shift+M").to_owned(),
         Icon::Settings,
         this.people.is_some(),
-        &stops[7],
+        &stops[8],
     )
     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))])
 }
@@ -970,7 +988,7 @@ fn workspace_radio(
                     BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
                 ])
             } else {
-                radio.cursor_pointer().hover(move |style| style.bg(hov))
+                radio.clickable().hover(move |style| style.bg(hov))
             }
         })
         .flex()
@@ -1042,7 +1060,7 @@ fn workspaces(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .hover(move |style| style.bg(hov))
             .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateWorkspace), cx))
@@ -1098,7 +1116,7 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         .rounded(px(10.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .when(open, |row| row.bg(hov))
         .hover(move |style| style.bg(hov))
         .focus_visible(move |style| style.border_color(ring))

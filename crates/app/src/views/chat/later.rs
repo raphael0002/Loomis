@@ -23,7 +23,7 @@ use crate::{
         panel::Aim,
         people::kit,
         picker::{Picker, Typed, Value},
-        planning::{chat_clock_at, day_and_minute, day_at, day_text, ms_at, plain, today},
+        planning::{clock_at, day_and_minute, day_at, day_text, ms_at, plain, today},
     },
 };
 
@@ -43,8 +43,8 @@ pub(in crate::views) enum When {
 const QUICK: [&str; 4] = [
     "In 1 hour",
     "In 3 hours",
-    "Tomorrow at 9:00 AM",
-    "Monday at 9:00 AM",
+    "Tomorrow at 9:00 am",
+    "Monday at 9:00 am",
 ];
 
 /// When `text` is, in milliseconds since 1970, if that is still to come.
@@ -59,7 +59,7 @@ fn moment_ms(text: &str) -> Option<i64> {
 
 /// "tomorrow at 9:00 am".
 pub(super) fn at_text(ms: i64) -> String {
-    format!("{} at {}", day_text(day_at(ms), today()), chat_clock_at(ms))
+    format!("{} at {}", day_text(day_at(ms), today()), clock_at(ms))
 }
 
 /// What is typed or picked, on the day chosen in the month.
@@ -105,11 +105,16 @@ impl Workspace {
         let choices = QUICK.into_iter().zip(0..);
         let choices = choices.map(|(name, at)| plain(name, Value::Minutes(at)));
         let choices = choices.collect();
+        // The poll being made stays under its picker, which closes every other popup.
+        let poll = self.chat.as_mut().and_then(|chat| chat.poll.take());
         self.show_picker(Aim::Chat(Pick::When(when)), window, cx, |window, cx| {
             Picker::new(when.title(), choices, None, window, cx)
                 .typed(typed)
                 .on_moment(first, Rc::new(move |day| day >= first), on_day, cx)
         });
+        if let Some(chat) = &mut self.chat {
+            chat.poll = poll;
+        }
     }
 
     pub(super) fn when_typed(

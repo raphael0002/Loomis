@@ -2,6 +2,7 @@
 //! timer. Views and view state only: the rules come from `domain`, every write goes through the
 //! engine.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -1047,7 +1048,7 @@ fn card_row(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(cx.listener(|this, _, _, cx| this.timer_main(cx)))
         .child(ui::icon(icon, 12., ink));
@@ -1124,7 +1125,7 @@ fn card_details(
             .justify_center()
             .text_size(px(12.5))
             .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(move |style| style.border_color(ring))
     };
     let pause = if card.run == Run::On {

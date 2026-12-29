@@ -1,5 +1,6 @@
 //! Bringing files and whole folders to the page: the folders on this computer are walked and made
 //! there too, and a file whose name is taken is asked about.
+use crate::ui::Clickable as _;
 use std::{
     collections::{HashSet, VecDeque},
     fs, io,
@@ -493,7 +494,7 @@ fn for_all(
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|line| line.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .text_color(page.tx2)
         .on_click(cx.listener(|this, _, _, cx| {

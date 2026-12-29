@@ -62,6 +62,7 @@ impl Write {
         if !is_voice_note(voice.ms, &voice.bars) {
             return Err(reject(RejectCode::Invalid));
         }
+        self.open_channel(channel).await?;
         // Before the message takes the file, so that its row says so from the start.
         let spoken = sqlx::query!(
             "UPDATE attachments SET voice_ms = $1, voice_bars = $2 \

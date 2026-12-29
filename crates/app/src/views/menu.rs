@@ -1,6 +1,7 @@
 //! The small menus of every page (`Reports.dc.html:146-152`): a titled panel of 34 px rows, a tick
 //! on the chosen one. The page handles the picks and mostly keeps a [`Menu`]; Down and Up walk the
 //! rows, Esc or a press outside closes it.
+use crate::ui::Clickable as _;
 use gpui_kit::{
     Anchor, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent,
     Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, deferred, div, point,
@@ -168,7 +169,7 @@ pub(super) fn row(
         .border_color(transparent_black())
         .text_size(px(13.))
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(|row| row.bg(page.hov))
         .focus(|row| row.bg(page.hov))
         // In dark, `hov` alone hardly shows on a menu.

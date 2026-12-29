@@ -301,12 +301,14 @@ impl Workspace {
     }
 
     /// Takes a group away; its channels go back among the others.
-    pub(super) fn remove_group(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn remove_group(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.group_name(id) else {
             return;
         };
         let remove = |layout: &mut ChannelLayout| layout.groups.retain(|group| group.id != id);
         self.sort_channels(format!("{name} removed. Its channels stay"), remove, cx);
+        // The button that had the keyboard went with it.
+        self.focus_chat(window, cx);
     }
 }
 

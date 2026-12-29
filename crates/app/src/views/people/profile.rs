@@ -78,16 +78,10 @@ fn parse_week(text: &str) -> Option<u16> {
     (minutes <= WEEK_MINUTES_MAX).then_some(minutes)
 }
 
-/// "9:00 am".
-pub(in super::super) fn clock(minute: u16) -> String {
-    let text = day_clock_text(minute).to_lowercase();
-    text.trim_start_matches('0').to_owned()
-}
-
 fn day_text(day: Option<(u16, u16)>) -> String {
     day.map_or_else(
         || "Not set".to_owned(),
-        |(starts, ends)| format!("{} – {}", clock(starts), clock(ends)),
+        |(starts, ends)| format!("{} – {}", day_clock_text(starts), day_clock_text(ends)),
     )
 }
 

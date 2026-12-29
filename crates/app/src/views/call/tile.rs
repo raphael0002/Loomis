@@ -1,4 +1,5 @@
 //! One person of a call: their face, their name, and what is always seen of how they are.
+use crate::ui::Clickable as _;
 use domain::{Show, UserId};
 use gpui_kit::{
     BoxShadow, Context, Div, FontWeight, Img, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
@@ -140,7 +141,7 @@ pub(super) fn tile(
         .child(foot)
         .children(starts.then(|| starting(&page)))
         .when(!alone && !shown.left, |tile| {
-            tile.cursor_pointer()
+            tile.clickable()
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
         })
         .on_mouse_down(
@@ -277,7 +278,7 @@ pub(super) fn screen_tile(
         .child(foot)
         .children(tools)
         .when(!shown.left, |tile| {
-            tile.cursor_pointer()
+            tile.clickable()
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
         })
 }

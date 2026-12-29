@@ -1,4 +1,5 @@
 //! Passing a message on: to a few channels and people at once, with a note of one's own.
+use crate::ui::Clickable as _;
 use domain::{ChannelId, ChannelKind, FORWARD_MAX, MESSAGE_MAX, MessageId, UserId, message_text};
 use gpui_kit::{
     AnyElement, Div, Entity, Focusable, FontWeight, Role, SharedString, Stateful, Subscription,
@@ -533,7 +534,7 @@ fn row(
         .items_center()
         .gap(px(10.))
         .text_size(px(13.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |row| row.bg(hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_place(to, cx)))

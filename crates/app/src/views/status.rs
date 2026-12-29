@@ -1,8 +1,11 @@
 //! A person's status in words, and where one sets their own: the card on their own picture, and
 //! Ctrl+K.
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
-use domain::{Choice as Chosen, ChosenStatus, Presence, QUICK_STATUS, Shown, parse_clock};
+use domain::{
+    Choice as Chosen, ChosenStatus, Presence, QUICK_STATUS, Shown, day_clock_text, parse_clock,
+};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyBinding, Pixels,
     Role, ScrollHandle, SharedString, Stateful, Subscription, Toggled, Window, actions,
@@ -15,9 +18,8 @@ use gpui_kit::{
 use super::{
     NextIssue, OpenPeople, PreviousIssue, ToggleTheme, Workspace, menu,
     panel::Aim,
-    people::clock,
     picker::{Picker, Typed, Value},
-    planning::{chat_clock_at, day_at, day_text, morning_after, ms_at, plain, today},
+    planning::{clock_at, day_at, day_text, morning_after, ms_at, plain, today},
     thread::ago,
     title_bar::{self, Menu},
 };
@@ -107,7 +109,7 @@ pub(super) const fn name(presence: Presence) -> &'static str {
 
 /// When something ends: "10:50 am", or "tomorrow, 8:00 am".
 pub(super) fn until_text(ms: i64) -> String {
-    let (day, today, clock) = (day_at(ms), today(), chat_clock_at(ms));
+    let (day, today, clock) = (day_at(ms), today(), clock_at(ms));
     if day == today {
         clock
     } else {
@@ -181,7 +183,7 @@ fn next_time(minute: u16, now_ms: i64) -> Option<i64> {
 
 /// The time a person typed for do not disturb, as the picker offers it.
 fn offered(typed: &str) -> Option<String> {
-    Some(format!("Until {}", clock(parse_clock(typed)?)))
+    Some(format!("Until {}", day_clock_text(parse_clock(typed)?)))
 }
 
 /// The own status being set.
@@ -560,7 +562,7 @@ fn field(this: &Workspace, page: &PageColors, cx: &Context<Workspace>) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .hover(move |button| button.bg(hov))
     };
     div()
@@ -640,7 +642,7 @@ fn chip(
         .items_center()
         .text_size(px(12.5))
         .text_color(if on { page.tx } else { page.tx2 })
-        .cursor_pointer()
+        .clickable()
         .hover(move |chip| chip.bg(hov))
         .focus(move |chip| chip.bg(hov))
         .focus_visible(|chip| chip.border_color(FOCUS_RING))

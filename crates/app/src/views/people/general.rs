@@ -1,5 +1,6 @@
 //! Settings' General, the workspace's own defaults, and Preferences, which are this person's own.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use client::Prefs;
 use domain::{Level, Permission, RoleKind, can_run_workspace, can_save_role};
 use gpui_kit::{
@@ -390,7 +391,7 @@ fn look_card(look: Look, on: bool, page: &PageColors) -> Stateful<Div> {
         .border_color(if on { page.acc_fill } else { page.b2 })
         .bg(page.card)
         .focus_visible(|card| card.border_color(FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(move |_, window, cx| theme::choose(look, window, cx))
         .child(
             div()

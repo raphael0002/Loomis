@@ -1,5 +1,6 @@
 //! Marks round the text someone selected while writing: the small bar over it, and a key for
 //! each. Pressing the same one again takes the marks off.
+use crate::ui::Clickable as _;
 use std::ops::Range;
 
 use gpui_kit::{
@@ -253,7 +254,7 @@ pub(super) fn bar(
             .items_center()
             .justify_center()
             .text_size(px(13.5))
-            .cursor_pointer()
+            .clickable()
             .hover(move |part| part.bg(hov))
             .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {

@@ -1,5 +1,6 @@
 //! Making a channel or changing its name and topic, starting a direct conversation, and what the
 //! chat's pickers do with a pick (`Inbox.dc.html:236-240`).
+use crate::ui::Clickable as _;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -1188,7 +1189,7 @@ fn person_row(
         .items_center()
         .gap(px(10.))
         .text_size(px(13.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |row| row.bg(hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_person(user, cx)))

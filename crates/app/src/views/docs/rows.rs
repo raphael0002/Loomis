@@ -1,4 +1,5 @@
 //! The folders and documents of the page, as a list whose headings sort it or as cards.
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -215,7 +216,7 @@ fn check(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .when(!picked && !focused, |check| {
             check
                 .opacity(0.55)
@@ -284,7 +285,7 @@ fn card(
         .text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, event, window, cx| {
             cx.stop_propagation();
             this.press_doc(thing, event, window, cx);
@@ -347,7 +348,7 @@ fn card(
         .bg(if picked { page.row_sel } else { page.card })
         .flex()
         .flex_col()
-        .cursor_pointer()
+        .clickable()
         .hover(move |card| card.border_color(edge).shadow(lift.clone()))
         .on_click(cx.listener(move |this, event, window, cx| {
             cx.stop_propagation();
@@ -461,7 +462,7 @@ fn heading(
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if on { page.tx } else { page.mu })
-        .cursor_pointer()
+        .clickable()
         .hover(move |head| head.text_color(tx))
         .on_click(cx.listener(move |this, _, _, cx| this.sort_docs(column, cx)))
         .child(name)

@@ -1,5 +1,6 @@
 //! The open conversation: its header, its messages as a list that draws only what is in view, and
 //! who is typing (`Inbox.dc.html:143-190`).
+use crate::ui::Clickable as _;
 use std::{
     iter,
     ops::Range,
@@ -916,7 +917,7 @@ fn members(title: &Title, faces: bool, p: &Palette, cx: &mut Context<Workspace>)
         .flex()
         .items_center()
         .gap(px(8.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -1038,7 +1039,7 @@ fn over(name: &'static str, label: String, p: &Palette) -> gpui_kit::Stateful<Di
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
 }

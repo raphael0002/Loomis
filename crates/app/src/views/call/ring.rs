@@ -17,7 +17,7 @@ use super::{
         chat::Who,
         confirm::{self, Question},
         import::SubmitImport,
-        inbox::notify,
+        inbox::{Told, notify},
         new_issue::SubmitIssue,
         new_project::SubmitProject,
         people::kit::{self, Press},
@@ -571,10 +571,10 @@ impl Workspace {
         let opens = beside::open(options, cx, move |window, cx| {
             cx.new(|cx| Cards::new(&workspace, window, cx))
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let opened = opens.await;
             // Loomis may be gone, and the cards go with it.
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if opened.is_err()
                     && let Some(card) = this.cards().first()
                 {
@@ -583,7 +583,7 @@ impl Workspace {
                     if this.screen_is_seen() {
                         this.show_toast(in_app, cx);
                     } else {
-                        notify(text, in_app, cx);
+                        notify((text, in_app), Told::Loomis, window, cx);
                     }
                 }
                 // Whoever stopped ringing while it opened needs no card.

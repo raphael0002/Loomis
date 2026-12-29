@@ -1,4 +1,5 @@
 //! How much of the running sprint each person has.
+use crate::ui::Clickable as _;
 use gpui_kit::{Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative};
 
 use super::{Load, Sprint, Sprints, burndown::Unit, kit, share, whole};
@@ -131,7 +132,7 @@ fn person_load(
         .border_1()
         .border_color(gpui_kit::transparent_black())
         .m(px(-1.))
-        .cursor_pointer()
+        .clickable()
         .when(on, |row| row.bg(page.hov))
         .hover(move |row| row.bg(page.hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))

@@ -1,4 +1,5 @@
 //! A bar for each day, stacked by project (`stk`, `Dashboard.dc.html:162-165, 297`).
+use crate::ui::Clickable as _;
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
@@ -124,7 +125,7 @@ impl Stacked {
                 column
                     .role(Role::Button)
                     .aria_toggled(Toggled::from(on == Some(at)))
-                    .cursor_pointer()
+                    .clickable()
                     .on_click(move |_, window, cx| go(at, window, cx))
             })
             .collect();

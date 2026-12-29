@@ -1,5 +1,6 @@
 //! Home's Waiting on you: unread mentions and assignments, answered or put away where they
 //! stand (`Dashboard.dc.html:128-135`).
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{CommentId, DomainError, IssueId, NotificationId, UserId, comment_body};
@@ -290,7 +291,7 @@ fn done_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .opacity(0.)
         .group_hover(group.clone(), |button| button.opacity(1.))
         .hover(move |button| button.bg(hov))

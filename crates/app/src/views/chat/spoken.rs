@@ -1,4 +1,5 @@
 //! Spoken messages: recording one, sending it, and hearing those of others.
+use crate::ui::Clickable as _;
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
@@ -640,7 +641,7 @@ fn listening(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(page.tx2)
         .bg(page.hov)
-        .cursor_pointer()
+        .clickable()
         .hover(|button| button.text_color(page.tx))
         .focus_visible(|button| button.border_1().border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -688,7 +689,7 @@ fn wave(
         .flex()
         .items_center()
         .justify_between()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|wave| wave.bg(tokens::FOCUS_RING.opacity(0.12)))
         .on_mouse_down(
             MouseButton::Left,

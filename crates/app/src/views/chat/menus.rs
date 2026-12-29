@@ -1007,7 +1007,7 @@ fn group_menu(
             menu::item("chat-group-remove", rows.get(1), remove, false, page).on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.close_chat_popup(window, cx);
-                    this.remove_group(id, cx);
+                    this.remove_group(id, window, cx);
                 }),
             ),
         )

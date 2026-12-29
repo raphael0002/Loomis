@@ -7,6 +7,7 @@ pub(super) const HEIGHT: f32 = 40.;
 use super::people::Section;
 use super::workspaces::Space;
 use crate::scale::px;
+use crate::ui::Clickable as _;
 use crate::{
     chrome,
     components::scroller::Scroller,
@@ -21,8 +22,8 @@ use gpui_kit::{
 use gpui_kit::{SharedString, component::tooltip::Tooltip};
 
 use super::{
-    CreateWorkspace, GoBack, GoForward, LogOut, OpenHome, OpenInbox, OpenReports, OpenTimeline,
-    OpenTimesheet, ToggleTheme, Workspace,
+    CreateWorkspace, GoBack, GoForward, LogOut, OpenChat, OpenHome, OpenInbox, OpenReports,
+    OpenTimeline, OpenTimesheet, ToggleTheme, Workspace,
     menu::{self, Side},
     status,
 };
@@ -58,7 +59,7 @@ pub(super) fn rows(this: &Workspace, menu: Menu) -> (usize, usize) {
                 first.unwrap_or_default(),
             )
         }
-        Menu::Search => (5, 0),
+        Menu::Search => (6, 0),
         Menu::Account => (status::ROWS, status::first(this)),
     }
 }
@@ -155,7 +156,7 @@ pub(super) fn render(
     };
     let status = *this.engine.watch().borrow();
     let waiting = this.engine.model().waiting();
-    let unread = this.waiting_counts().to_me;
+    let unread = this.waiting_counts().activity;
     let right = {
         let t = tokens::title_bar(p.mode);
         div()
@@ -210,7 +211,7 @@ fn switcher(this: &Workspace, t: &Tokens, p: &Palette, cx: &mut Context<Workspac
         .items_center()
         .gap(px(8.))
         .bg(open_bg)
-        .cursor_pointer()
+        .clickable()
         .hover(move |style| style.bg(hov))
         .aria_expanded(open)
         .on_click(opens(Menu::Workspace, cx))
@@ -355,7 +356,7 @@ fn workspace_head(
         .border_color(gpui_kit::transparent_black())
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .hover(move |button| button.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .flex()
         .items_center()
         .justify_center()
@@ -528,7 +529,7 @@ fn arrow(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .hover(move |style| style.bg(hov))
         .on_click(move |_, window, cx| {
             let action: Box<dyn gpui_kit::Action> = if id == "back" {
@@ -595,7 +596,7 @@ fn search(
                         .gap(px(8.))
                         .text_color(mu)
                         .text_size(px(12.5))
-                        .cursor_pointer()
+                        .clickable()
                         .hover(move |style| style.border_color(hover_border))
                         .aria_expanded(open)
                         .on_click(opens(Menu::Search, cx))
@@ -658,12 +659,18 @@ fn search_menu(
         ))
         .child(row(
             3,
+            ("jump-chat", Icon::Chat, "Chat"),
+            "G then C",
+            Box::new(OpenChat),
+        ))
+        .child(row(
+            4,
             ("jump-timesheet", Icon::Clock, "Timesheet"),
             "G then T",
             Box::new(OpenTimesheet),
         ))
         .child(row(
-            4,
+            5,
             ("jump-reports", Icon::Reports, "Reports"),
             "G then R",
             Box::new(OpenReports),
@@ -740,7 +747,7 @@ fn sync(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .text_color(tx2)
         .hover(move |style| style.bg(hov))
         .aria_expanded(open)
@@ -867,7 +874,7 @@ fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx))
         .relative()
@@ -893,7 +900,7 @@ fn bell(unread: usize, focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .hover(move |style| style.bg(hov))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
         .child(ui::icon(Icon::Bell, 16., tx2))

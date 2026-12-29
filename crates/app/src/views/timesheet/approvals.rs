@@ -1,5 +1,6 @@
 //! Team approvals: everyone's shown week, and any other still waiting (`Timesheet.dc.html:138`).
 //! Other people's hours never reach this app, so the page shows how each week stands, not its time.
+use crate::ui::Clickable as _;
 use domain::{Approval, Day, UserId};
 use gpui_kit::{
     Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative,
@@ -209,7 +210,7 @@ fn decision(
             .font_weight(FontWeight::MEDIUM)
             .flex()
             .items_center()
-            .cursor_pointer()
+            .clickable()
             .hover(move |button| button.bg(hov))
             .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
             .child(name)

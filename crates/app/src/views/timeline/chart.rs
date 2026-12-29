@@ -1,5 +1,6 @@
 //! The Timeline's drawing: the dates, the days behind the bars, the links and the lines
 //! themselves (`Timeline.dc.html:132-181`).
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{Calendar, Day, Edge, IssueId, PlanItem, Span, UserId};
@@ -358,7 +359,7 @@ pub(super) fn link_layer(
         }))
         .when_some(over, |layer, says| {
             layer
-                .cursor_pointer()
+                .clickable()
                 .tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
         })
         .child(links::paint(screen.links.clone(), (0., scrolled)))
@@ -548,7 +549,7 @@ fn chevron(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .hover(move |toggle| toggle.bg(hov))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(screen) = &mut this.timeline {
@@ -724,7 +725,7 @@ fn title(
         .min_w_0()
         .truncate()
         .rounded(px(4.))
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|name| name.shadow(focus_ring()))
         .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
         .tooltip(move |window, cx| Tooltip::new(says.clone()).build(window, cx))
@@ -758,7 +759,7 @@ fn tick(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, _, cx| this.tick_line(id, &title, done, cx)))
         .when(done, |tick| {
             tick.child(ui::icon(Icon::Tick, 10., gpui_kit::white().into()))
@@ -992,7 +993,7 @@ fn bar_controls(
             if may {
                 bar.cursor_grab()
             } else {
-                bar.cursor_pointer()
+                bar.clickable()
             }
         })
         .on_hover(cx.listener(move |this, over: &bool, _, cx| {

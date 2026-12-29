@@ -1,5 +1,6 @@
 //! Where a project's tasks spend their time, which are longest at each stage, and who has how much in progress
 //! (`Insights.dc.html:138-143`).
+use crate::ui::Clickable as _;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::scale::px;
@@ -305,7 +306,7 @@ fn stay_row(
         .border_color(transparent_black())
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .hover(move |row| row.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, window, cx| this.open_task(issue, window, cx)))
         .flex()
         .items_center()
@@ -359,7 +360,7 @@ fn stage_chip(
         .border_1()
         .border_color(transparent_black())
         .focus_visible(|chip| chip.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, _, cx| this.pick_stage(stage, cx)))
         .when(on, |chip| chip.shadow(rings))
         .min_w(px(36.))
@@ -390,7 +391,7 @@ fn waiting_row(
         .role(Role::Button)
         .aria_toggled(Toggled::from(on))
         .tab_index(0)
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(|this, _, _, cx| this.pick_stage(Stage::Waiting, cx)))
         .aria_label(SharedString::from(format!(
             "Waiting before work starts, {days}, not counted"

@@ -1,5 +1,6 @@
 //! Budget used, hours or cost of every project, week by week as running totals
 //! (`Reports.dc.html:118-131`).
+use crate::ui::Clickable as _;
 use domain::{Currency, Day, Money, axis_top, grouped, nearest_percent};
 use gpui_kit::{AnyElement, Context, Div, Role, Stateful, Window, div, prelude::*};
 
@@ -123,7 +124,7 @@ fn chip(
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .whitespace_nowrap()
         .text_size(px(12.5))
         .text_color(if hidden { page.mu } else { page.tx })
