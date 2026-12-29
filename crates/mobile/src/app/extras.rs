@@ -33,6 +33,16 @@ impl Desk {
                     skip,
                 },
             ),
+            Extra::FinishVoice { path } => {
+                self.finish_voice(id, path.into());
+                Ok(())
+            }
+            Extra::SendVoice {
+                channel,
+                thread,
+                path,
+            } => self.send_voice(id, channel, thread, path.into()),
+            Extra::HearVoice { id: file } => self.hear_voice(id, file),
             other => return Some(self.extra_write(other)),
         }
         .err()

@@ -65,4 +65,19 @@ sealed interface Extra : Call {
     @Serializable
     @SerialName("Remind")
     data class Remind(val id: String, val atMs: Long? = null) : Extra
+
+    /** Makes a file of what the microphone gave, which goes. Replies with [VoiceMade][com.loomis.mobile.ui.model.VoiceMade]. */
+    @Serializable
+    @SerialName("FinishVoice")
+    data class FinishVoice(val path: String) : Extra
+
+    /** Sends a file that [FinishVoice] made. */
+    @Serializable
+    @SerialName("SendVoice")
+    data class SendVoice(val channel: String, val thread: String?, val path: String) : Extra
+
+    /** Replies with the path of a spoken message on this phone. */
+    @Serializable
+    @SerialName("HearVoice")
+    data class HearVoice(val id: String) : Extra
 }

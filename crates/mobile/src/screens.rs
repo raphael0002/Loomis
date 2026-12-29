@@ -581,6 +581,7 @@ fn file(id: AttachmentId, name: &str, size: u64, mime: &str) -> File {
         kind,
         pictured: kind == FileKind::Picture || has_copies(kind, mime),
         opens: opens_outside(name, &[]),
+        voice: None,
     }
 }
 

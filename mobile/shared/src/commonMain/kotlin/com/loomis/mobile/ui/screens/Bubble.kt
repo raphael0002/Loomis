@@ -208,7 +208,7 @@ private fun Said(message: Message, talk: Talk) {
     }
     message.poll?.let { PollCard(message.id, it) }
     message.task?.let { TaskTile(it) { go.task(it.id) } }
-    message.files.forEach { FileTile(it, message.files) }
+    message.files.forEach { file -> if (file.voice != null) VoiceTile(file) { talk.about(message) } else FileTile(file, message.files) }
     if (message.decided) Mark(Icons.Check, "Decision", colors.ok.text)
     if (message.pinned) Mark(Icons.Pin, "Pinned", colors.quiet)
     if (message.reactions.isNotEmpty()) Reactions(message, talk)

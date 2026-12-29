@@ -114,6 +114,7 @@ interface Phone {
 
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
+    val speech: Speech
 }
 
 /** Notifications while the app is closed. */

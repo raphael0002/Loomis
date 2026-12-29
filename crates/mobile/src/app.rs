@@ -84,6 +84,7 @@ pub trait Host: Send + Sync + 'static {
 
 mod extras;
 mod files;
+mod voice;
 
 pub struct App {
     mail: mpsc::UnboundedSender<Mail>,

@@ -14,7 +14,7 @@ use crate::{
     mentions::{Named, first_name, to_names},
     message::{
         Chat, ChatData, ChatsData, Colleague, EmojiCount, File, Kept, KeptData, LastWord, Message,
-        Person, Place, Quote, Reacted, Replied, RepliedState, ShoutSize, WhoWrites,
+        Person, Place, Quote, Reacted, Replied, RepliedState, ShoutSize, Voice, WhoWrites,
     },
     rich::Text,
 };
@@ -392,7 +392,8 @@ impl View<'_> {
     }
 
     fn replied_to(&self, row: &MessageRow) -> String {
-        if row.files.is_empty() || !self.text(row).line.is_empty() {
+        let spoken = row.files.iter().any(|file| file.voice.is_some());
+        if spoken || row.files.is_empty() || !self.text(row).line.is_empty() {
             return self.said(row);
         }
         let pictures = row.files.iter().all(|file| file.mime.starts_with("image/"));
@@ -492,6 +493,10 @@ impl View<'_> {
         if !text.line.is_empty() {
             return text.line.clone();
         }
+        if let Some(voice) = row.files.iter().find_map(|file| file.voice.as_ref()) {
+            let seconds = voice.ms / 1000;
+            return format!("Voice message, {}:{:02}", seconds / 60, seconds % 60);
+        }
         if !row.files.is_empty() {
             return "Sent a file".into();
         }
@@ -523,7 +528,13 @@ fn short_call(said: &str) -> String {
 fn files(files: &[MessageFile]) -> Vec<File> {
     let files = files.iter();
     files
-        .map(|one| super::file(one.id, &one.name, one.size, &one.mime))
+        .map(|one| File {
+            voice: one.voice.as_ref().map(|voice| Voice {
+                ms: voice.ms,
+                bars: voice.bars.clone(),
+            }),
+            ..super::file(one.id, &one.name, one.size, &one.mime)
+        })
         .collect()
 }
 

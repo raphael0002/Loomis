@@ -317,6 +317,10 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     var went by rememberSaveable { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
     val sending = rememberOnce()
+    val tape = LocalVoices.current.tape(channel, thread)
+    val grip = remember { Hold() }
+    // A recording ends when its chat goes, and waits there.
+    DisposableEffect(tape) { onDispose { tape.finish() } }
     val people by rememberUpdatedState(data?.people.orEmpty())
     val low by remember { derivedStateOf { list.firstVisibleItemIndex <= 2 } }
 
@@ -639,6 +643,16 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             focus,
             gap = 2.dp,
             onLater = if (edits) null else ::askLater,
+            instead = if (tape.on) {
+                { TapeBar(tape, grip) }
+            } else {
+                null
+            },
+            end = if (edits) {
+                null
+            } else {
+                { TapeButton(tape, channel, thread, grip) }
+            },
         ) {
             IconAction(Icons.Attach, "Attach", { sheets.show(ChatOver.Attach) }, size = 25.dp)
             IconAction(Icons.Smile, "Emoji", { sheets.show(ChatOver.Smile) }, size = 24.dp)
@@ -671,8 +685,8 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 needs = true,
             )
             is ChatOver.DropFile -> Confirm(
-                "Do not send this file?",
-                "“${sheet.file.name}” has not gone out yet. To send it later, choose it again.",
+                if (sheet.file.voice != null) "Remove this voice message?" else "Do not send this file?",
+                if (sheet.file.voice != null) "It has not gone out yet, and is lost." else "“${sheet.file.name}” has not gone out yet. To send it later, choose it again.",
                 "Do not send",
                 { actions.send(Call.CancelFile(sheet.file.id)) { reply -> reply.read(Unsent.serializer())?.let { answer(it.replyTo, it.quiet) } } },
                 sheets::closed,
@@ -723,15 +737,16 @@ internal fun GoingRow(file: Going, modifier: Modifier = Modifier, onRetry: () ->
     modifier.fillMaxWidth().heightIn(min = 48.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
+    val name = file.voice?.let { "your voice message, ${voiceClock(it)}" } ?: file.name
     val words = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }
     if (file.error == null) {
-        Quiet("Sending ${file.name}", words.pulses(), 13.5f)
+        Quiet("Sending $name", words.pulses(), 13.5f)
         file.percent?.let { Quiet("$it%", Modifier.clearAndSetSemantics { }, 13.5f) }
     } else {
         Text(file.error, words, LoomisTheme.colors.bad.text, style = type(13.5f))
         TextAction("Try again", onRetry)
     }
-    IconAction(Icons.Close, "Do not send ${file.name}", onCancel, size = 18.dp, tint = LoomisTheme.colors.quiet)
+    IconAction(Icons.Close, "Do not send $name", onCancel, size = 18.dp, tint = LoomisTheme.colors.quiet)
 }
 
 /** Whether the person a reply is to hears of it. */

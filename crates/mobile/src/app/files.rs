@@ -308,7 +308,7 @@ impl Desk {
         )
     }
 
-    fn await_file<T: Send + 'static>(
+    pub(super) fn await_file<T: Send + 'static>(
         &self,
         id: i64,
         ask: impl FnOnce(&Live) -> Job<Result<T, FileError>>,
@@ -326,7 +326,7 @@ impl Desk {
 }
 
 /// Writes what is to be seen to `path` and answers with it.
-fn keep(got: Result<Seen, FileError>, path: &Path) -> Answer {
+pub(super) fn keep(got: Result<Seen, FileError>, path: &Path) -> Answer {
     let written = got.and_then(|seen| {
         // Asked for twice at once, neither reads what the other has half written.
         let part = path.with_file_name(Uuid::now_v7().to_string());

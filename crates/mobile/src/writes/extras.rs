@@ -57,7 +57,10 @@ pub(crate) fn extra_op(engine: &Engine, call: Extra) -> Result<Option<Op>, Strin
         | Extra::SendWaiting { .. }
         | Extra::DropLater { .. }
         | Extra::Remind { .. }) => later_op(&model, call, now)?,
-        Extra::SearchMessages { .. } => return Err(UNEXPECTED.into()),
+        Extra::SearchMessages { .. }
+        | Extra::FinishVoice { .. }
+        | Extra::SendVoice { .. }
+        | Extra::HearVoice { .. } => return Err(UNEXPECTED.into()),
     }))
 }
 

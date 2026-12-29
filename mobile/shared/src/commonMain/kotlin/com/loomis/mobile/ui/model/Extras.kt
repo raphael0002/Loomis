@@ -21,6 +21,14 @@ data class FoundMessage(val place: Place, val author: Person? = null, val text: 
 @Serializable
 data class Piece(val text: String, val hit: Boolean = false)
 
+/** How long a spoken message is, and how loud each part of it, from 0 to 100. */
+@Immutable
+@Serializable
+data class Voice(val ms: Int, val bars: List<Int>)
+
+@Serializable
+data class VoiceMade(val path: String, val ms: Int, val bars: List<Int>)
+
 /** A message that waits for its time to be sent; [failed] when that came and it could not be. */
 @Serializable
 data class Waiting(val id: String, val place: Place, val said: String, val atMs: Long, val failed: Boolean = false)

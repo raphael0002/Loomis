@@ -6,7 +6,7 @@ use std::{
 };
 
 use domain::{ChannelId, IssueId, MessageId};
-use protocol::AttachTo;
+use protocol::{AttachTo, VoiceNote};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -20,6 +20,9 @@ pub(crate) struct Parcel {
     #[serde(flatten)]
     pub(crate) to: To,
     pub(crate) name: String,
+    /// It is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice: Option<VoiceNote>,
     #[serde(skip)]
     pub(crate) state: State,
 }
@@ -30,6 +33,7 @@ impl Parcel {
             id: Uuid::now_v7(),
             to,
             name,
+            voice: None,
             state: State::Waiting,
         }
     }
@@ -216,6 +220,7 @@ impl Parcels {
                 State::Failed { why, .. } => Some(why.clone()),
                 State::Waiting | State::Sending { .. } | State::Landed => None,
             },
+            voice: one.voice.as_ref().map(|voice| voice.ms),
         });
         going.collect()
     }

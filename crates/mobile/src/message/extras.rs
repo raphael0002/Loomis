@@ -1,5 +1,5 @@
 //! What came to the chats later: searching them, and more.
-use domain::{ChannelId, MessageId, UserId};
+use domain::{AttachmentId, ChannelId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
 
 use super::{Person, Place};
@@ -53,6 +53,32 @@ pub enum Extra {
         #[serde(default)]
         at_ms: Option<i64>,
     },
+    /// Makes a file of what the microphone gave: 16-bit samples of one channel, 16 000 in a
+    /// second. They go. Replies with `VoiceMade`.
+    FinishVoice { path: String },
+    /// Sends a file that `FinishVoice` made.
+    SendVoice {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+        path: String,
+    },
+    /// Replies with the path of a spoken message on this phone.
+    HearVoice { id: AttachmentId },
+}
+
+/// How long a spoken message is, and how loud each part of it, from 0 to 100.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    pub ms: u32,
+    pub bars: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceMade {
+    pub path: String,
+    #[serde(flatten)]
+    pub voice: Voice,
 }
 
 /// A message that waits for its time.

@@ -540,7 +540,14 @@ data class ChatData(
 
 /** A file on its way into a chat or onto a task: how far it is, or the [error] that keeps it. */
 @Serializable
-data class Going(val id: String, val name: String, val percent: Int? = null, val error: String? = null)
+data class Going(
+    val id: String,
+    val name: String,
+    val percent: Int? = null,
+    val error: String? = null,
+    /** How long it is, when it is a spoken message. */
+    val voice: Int? = null,
+)
 
 /** Everyone in a channel, or those who are here now. */
 @Serializable
@@ -709,6 +716,7 @@ data class File(
     val pictured: Boolean,
     /** Another app may be asked to open it. */
     val opens: Boolean,
+    val voice: Voice? = null,
     val by: Person? = null,
     val createdMs: Long? = null,
     val canChange: Boolean = false,
