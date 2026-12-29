@@ -404,7 +404,7 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
                 standing.target?.let { SheetRow("Target date", end = shortDay(it, here.today), onClick = null) }
             }
             SheetRow("Open the board", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Board) }
-            SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Timeline) }
+            SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.timeline(project.id) }
             SheetRow("Milestones & releases", mark = { ProjectMark(project) }) { close(); go.plans(project.id) }
         }
     }

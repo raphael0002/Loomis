@@ -119,6 +119,7 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.LocalOwnEmoji
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPictures
 import com.loomis.mobile.ui.parts.LocalPrefs
@@ -163,7 +164,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
-import com.loomis.mobile.ui.parts.LocalOwnEmoji
 
 @Serializable
 private data object MainRoute
@@ -173,6 +173,9 @@ private data class TaskRoute(val id: String)
 
 @Serializable
 private data class PlansRoute(val project: String)
+
+@Serializable
+private data class TimelineRoute(val project: String)
 
 @Serializable
 private data class ChannelRoute(val id: String)
@@ -353,8 +356,10 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun project(id: String, view: TaskView) {
                 place.project = id
                 place.view = view
+                place.mine = false
                 tab(Tab.Tasks)
             }
+            override fun timeline(project: String) = nav.navigate(TimelineRoute(project)) { launchSingleTop = true }
             override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
             override fun channel(id: String) = nav.navigate(ChannelRoute(id)) { launchSingleTop = true }
             override fun decisions() = nav.navigate(DecisionsRoute) { launchSingleTop = true }
@@ -379,7 +384,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             }
 
             private fun openSheet(asked: Over) {
-                if (asked is Over.Make) taskDraft.value = taskDraft.value.opened(place.project.takeIf { place.view != TaskView.Mine }, me, here.today)
+                if (asked is Over.Make) taskDraft.value = taskDraft.value.opened(place.project.takeIf { !place.mine }, me, here.today)
                 sheets.show(asked)
             }
 
@@ -426,9 +431,9 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Channel -> "That channel is no longer here".takeIf { entry.channel == screen.id }
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
                 is Screen.Documents -> "That project is no longer here".takeIf { entry.documents == screen.id }
-                is Screen.Project, is Screen.Timeline -> {
-                    val id = (screen as? Screen.Project)?.id ?: (screen as Screen.Timeline).id
-                    if (place.project == id) place.project = null
+                is Screen.Timeline -> "That project is no longer here".takeIf { entry.timeline == screen.id }
+                is Screen.Project -> {
+                    if (place.project == screen.id) place.project = null
                     null
                 }
                 else -> null
@@ -575,7 +580,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
 
 /** Where a person is among the tabs. */
 @Stable
-internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, project: String? = null, activity: Boolean = false) {
+internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, project: String? = null, activity: Boolean = false, mine: Boolean = true) {
     private var shown by mutableStateOf(tab)
     var tab: Tab
         get() = shown
@@ -584,6 +589,9 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, proje
             shown = next
         }
     var view by mutableStateOf(view)
+
+    /** Tasks shows your own ones instead of a project. */
+    var mine by mutableStateOf(mine)
     var project by mutableStateOf(project)
 
     /** Chat shows what happened instead of the chats. */
@@ -597,8 +605,12 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, proje
 
     companion object {
         val Saver = listSaver<Place, String>(
-            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString()) },
-            { (tab, view, project, activity) -> Place(Tab.valueOf(tab), TaskView.valueOf(view), project.ifEmpty { null }, activity.toBoolean()) },
+            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString(), it.mine.toString()) },
+            { saved ->
+                // An earlier version may have kept it, with a view that is gone and without the last part.
+                val (tab, view, project, activity) = saved
+                Place(Tab.valueOf(tab), TaskView.entries.find { it.name == view } ?: TaskView.Board, project.ifEmpty { null }, activity.toBoolean(), saved.getOrNull(4) != "false")
+            },
         )
     }
 }
@@ -613,6 +625,7 @@ internal enum class Way { Page, Jump, Stay }
 internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat != top) Way.Page else if (at != null) Way.Jump else Way.Stay
 
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
+private val NavBackStackEntry.timeline: String? get() = if (destination.hasRoute<TimelineRoute>()) toRoute<TimelineRoute>().project else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
 private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
 private val NavBackStackEntry.channel: String? get() = if (destination.hasRoute<ChannelRoute>()) toRoute<ChannelRoute>().id else null
@@ -640,6 +653,7 @@ private fun Pages(nav: NavHostController, place: Place) {
     ) {
         composable<MainRoute> { Main(place) }
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
+        composable<TimelineRoute> { TimelinePage(it.toRoute<TimelineRoute>().project) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
         composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
         composable<StorageRoute> { StoragePage() }

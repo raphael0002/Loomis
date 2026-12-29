@@ -88,7 +88,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
     Reports("Reports", Icons.Reports),
 }
 
-enum class TaskView(val title: String) { Mine("Mine"), List("List"), Board("Board"), Timeline("Timeline") }
+enum class TaskView(val title: String) { Board("Board"), List("List") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
@@ -153,6 +153,7 @@ interface Go {
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
+    fun timeline(project: String)
 
     /** The milestones and releases of a project. */
     fun plans(project: String)

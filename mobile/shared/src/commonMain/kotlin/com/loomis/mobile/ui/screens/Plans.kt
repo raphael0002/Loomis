@@ -11,14 +11,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -96,37 +94,6 @@ internal fun Plan.ink(): Color {
         Reach.Late -> colors.bad.text
         Reach.Reached -> colors.ok.text
         Reach.Upcoming, Reach.Undated -> colors.text2
-    }
-}
-
-/** The way to the milestones and releases of a project, with the next one named. */
-@Composable
-internal fun PlansEntry(project: String) {
-    Watch(Screen.Plans(project))
-    val go = LocalGo.current
-    val open by LocalActions.current.loomis.openPlans.collectAsStateWithLifecycle()
-    val data = open[project]
-    val next = data?.run { milestones + releases }?.filter { it.day != null && it.reach != Reach.Reached }?.minByOrNull { it.day ?: 0 }
-    val detail = if (next != null) "${next.name}, ${next.whenWords(data.today)}" else "Goals to reach and versions to ship"
-    ProjectEntry(Icons.Milestone, "Milestones & releases", detail, { go.plans(project) }, if (next?.reach == Reach.Late) next.ink() else LoomisTheme.colors.quiet)
-}
-
-/** The way from a project's tasks to another of its pages. */
-@Composable
-internal fun ProjectEntry(icon: ImageVector, title: String, detail: String, onClick: () -> Unit, color: Color = LoomisTheme.colors.quiet) {
-    val colors = LoomisTheme.colors
-    Row(
-        Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 16.dp).fillMaxWidth().press(onClick, Corners.Control)
-            .background(colors.soft, Corners.Control).heightIn(min = 62.dp).padding(start = 16.dp, top = 9.dp, end = 14.dp, bottom = 9.dp),
-        Arrangement.spacedBy(14.dp),
-        Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(21.dp), tint = colors.text2)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = color, style = type(13f, figures = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Icon(Icons.Next, null, Modifier.size(18.dp), tint = colors.quiet)
     }
 }
 

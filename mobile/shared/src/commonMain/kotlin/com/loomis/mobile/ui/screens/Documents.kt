@@ -45,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -111,16 +110,6 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-
-/** The way to the documents of a project. */
-@Composable
-internal fun DocumentsEntry(project: String) {
-    Watch(Screen.Documents(project))
-    val go = LocalGo.current
-    val open by LocalActions.current.loomis.openDocuments.collectAsStateWithLifecycle()
-    val files = open[project]?.files ?: 0
-    ProjectEntry(Icons.Folder, "Documents", if (files == 0) "Files and folders of the project" else count(files, "file"), { go.documents(project) })
-}
 
 /** The files of a project in their folders. */
 @Composable

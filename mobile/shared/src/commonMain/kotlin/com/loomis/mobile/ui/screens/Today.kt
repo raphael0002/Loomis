@@ -230,7 +230,7 @@ private fun NeedCard(need: Need, today: Int, modifier: Modifier) {
                 "${risk.title} runs to ${shortDay(risk.ends, today)}.",
                 "See timeline",
                 modifier,
-            ) { go.project(need.project.id, TaskView.Timeline) }
+            ) { go.timeline(need.project.id) }
         }
         is Need.Budget -> {
             val standing = need.standing
