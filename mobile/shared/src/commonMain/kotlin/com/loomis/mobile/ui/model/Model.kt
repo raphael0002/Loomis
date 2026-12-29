@@ -518,7 +518,13 @@ data class Chat(
 data class LastWord(val author: String, val mine: Boolean, val text: String, val createdMs: Long)
 
 @Serializable
-data class Colleague(val person: Person, val role: String, val status: Status)
+data class Colleague(
+    val person: Person,
+    val role: String,
+    val status: Status,
+    /** Of the channels, they can only be in those for clients. */
+    val guest: Boolean = false,
+)
 
 @Serializable
 data class ChatData(

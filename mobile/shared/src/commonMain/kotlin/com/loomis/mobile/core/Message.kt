@@ -374,7 +374,15 @@ sealed interface Call {
     /** Replies with its id. */
     @Serializable
     @SerialName("CreateChannel")
-    data class CreateChannel(val name: String, val private: Boolean, val members: List<String>, val voice: Boolean = false) : Call
+    data class CreateChannel(
+        val name: String,
+        val private: Boolean,
+        val members: List<String>,
+        val voice: Boolean = false,
+        /** Guests can be in it, and [private] says nothing. */
+        val client: Boolean = false,
+        val topic: String = "",
+    ) : Call
 
     /** Joins, adds, leaves or takes out: [user] may be this person. */
     @Serializable

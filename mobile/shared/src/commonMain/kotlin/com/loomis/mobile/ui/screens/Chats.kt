@@ -85,6 +85,7 @@ import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.weekSpan
@@ -487,17 +488,20 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
     val haptics = LocalHaptics.current
     val data by actions.loomis.chats.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf("") }
+    var topic by rememberSaveable { mutableStateOf("") }
     var private by rememberSaveable { mutableStateOf(false) }
+    var client by rememberSaveable { mutableStateOf(false) }
     var voice by rememberSaveable { mutableStateOf(false) }
     var members by remember { mutableStateOf(emptySet<String>()) }
     val sending = rememberOnce()
     val focus = remember { FocusRequester() }
     var made by remember { mutableStateOf(false) }
-    Written({ !made && name.isNotBlank() }, onClosed) { closed ->
+    Written({ !made && (name.isNotBlank() || topic.isNotBlank()) }, onClosed) { closed ->
         Sheet("New channel", closed) { close ->
             fun create() {
                 if (name.isBlank()) return actions.refuse("Give the channel a name first")
-                sending.send(Call.CreateChannel(name, private, members.toList(), voice)) { reply ->
+                val welcome = data?.people.orEmpty().filter { client || !it.guest }.map { it.person.id }
+                sending.send(Call.CreateChannel(name, private, members.filter { it in welcome }, voice, client, topic.trim())) { reply ->
                     haptics.confirm()
                     made = true
                     close()
@@ -507,8 +511,13 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
             LaunchedEffect(Unit) { focus.requestFocus() }
             Form({ MainButton("Create channel", ::create, enabled = !sending.busy) }) {
                 Plain(name, { name = channelText(it) }, "What is it about?", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::create)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Quiet("Topic (optional)")
+                    Plain(topic, { topic = it.replace('\n', ' ') }, "What belongs here", type(16f), Modifier.soft().fillMaxWidth(), onDone = ::create)
+                }
                 Group("Who is in it") {
-                    val people = data?.people.orEmpty().map { it.person }
+                    // Guests are only offered where they can be.
+                    val people = data?.people.orEmpty().filter { client || !it.guest }.map { it.person }
                     people.forEach { person ->
                         val on = person.id in members
                         ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
@@ -524,6 +533,12 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
                     SheetRow("Private", "Only the people in it can find and read it", turned = private) {
                         haptics.toggle(!private)
                         private = !private
+                        client = false
+                    }
+                    SheetRow("For a client", "Guests you add read and write here. Everyone sees that they do", turned = client) {
+                        haptics.toggle(!client)
+                        client = !client
+                        private = false
                     }
                 }
             }
