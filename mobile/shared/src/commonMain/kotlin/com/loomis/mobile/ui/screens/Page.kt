@@ -115,6 +115,9 @@ sealed interface Over {
     /** When a task or milestone is, what it waits for and what it holds up. */
     data class Dates(val project: String, val id: String) : Over
 
+    /** What can be done with a task on GitHub. */
+    data class TaskGit(val task: Task) : Over
+
     /** One milestone or release: how it stands, its tasks, and what can be done with it. */
     data class Plan(val project: String, val id: String) : Over
 
@@ -169,6 +172,9 @@ interface Go {
     /** What waits on the triage of a project. */
     fun triage(project: String)
     fun templates(project: String)
+
+    /** The repositories of a project, and what happened in them. */
+    fun github(project: String)
 
     /** Every project, archived ones too, to look after them. */
     fun projects()

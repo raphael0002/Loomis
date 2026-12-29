@@ -20,6 +20,7 @@ mod chat;
 mod documents;
 mod extras;
 mod files;
+mod github;
 mod listing;
 mod people;
 mod plans;
@@ -39,6 +40,10 @@ pub(crate) use chat::{
 pub(crate) use documents::{clash, erase};
 pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
+pub(crate) use github::{
+    branch_in, connect_repo, disconnect_repo, found_at, link_git, may_connect, task_repos,
+    unlink_git,
+};
 pub(crate) use listing::save_view;
 pub(crate) use schedule::schedule_op;
 pub(crate) use tasks::{make_label, ties};

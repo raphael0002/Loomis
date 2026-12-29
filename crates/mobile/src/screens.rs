@@ -26,6 +26,7 @@ mod channel;
 mod chat;
 mod documents;
 mod extras;
+mod github;
 pub(crate) mod home;
 mod listing;
 mod plans;
@@ -128,6 +129,12 @@ impl<'a> View<'a> {
             Screen::Sprints { id, order } => self
                 .sprints(id, order)
                 .map_or(Event::Gone { screen }, Event::Sprints),
+            Screen::GitHub { id } => self
+                .github(id)
+                .map_or(Event::Gone { screen }, Event::GitHub),
+            Screen::TaskGit { id } => self
+                .task_git(id)
+                .map_or(Event::Gone { screen }, Event::TaskGit),
             Screen::Schedule { id } => self
                 .schedule(id)
                 .map_or(Event::Gone { screen }, Event::Schedule),

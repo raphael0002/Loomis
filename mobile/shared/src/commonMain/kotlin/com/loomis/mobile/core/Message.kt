@@ -10,6 +10,7 @@ import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.FileKind
+import com.loomis.mobile.ui.model.GitHubData
 import com.loomis.mobile.ui.model.Grant
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
@@ -47,6 +48,7 @@ import com.loomis.mobile.ui.model.SprintTo
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TasksTo
@@ -916,6 +918,16 @@ sealed interface Screen {
     @SerialName("Schedule")
     data class Schedule(val id: String) : Screen
 
+    /** The repositories of a project, and what happened in them. */
+    @Serializable
+    @SerialName("GitHub")
+    data class GitHub(val id: String) : Screen
+
+    /** What GitHub has of a task. */
+    @Serializable
+    @SerialName("TaskGit")
+    data class TaskGit(val id: String) : Screen
+
     /** A project's documents, shown as [Call.ShowDocuments] says. */
     @Serializable
     @SerialName("Documents")
@@ -1041,6 +1053,8 @@ sealed interface Event {
     data class Plans(val data: PlansData) : Event
     data class Triage(val data: TriageData) : Event
     data class Schedule(val data: ScheduleData) : Event
+    data class GitHub(val data: GitHubData) : Event
+    data class TaskGit(val data: TaskGitData) : Event
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
     data class Settings(val data: SettingsData) : Event
@@ -1083,6 +1097,8 @@ sealed interface Event {
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Triage" -> Triage(read(TriageData.serializer()))
                 "Schedule" -> Schedule(read(ScheduleData.serializer()))
+                "GitHub" -> GitHub(read(GitHubData.serializer()))
+                "TaskGit" -> TaskGit(read(TaskGitData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))

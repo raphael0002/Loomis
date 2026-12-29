@@ -16,6 +16,7 @@ mod channel;
 mod documents;
 mod extras;
 mod files;
+mod github;
 mod listing;
 mod project;
 mod schedule;
@@ -29,6 +30,7 @@ pub use channel::*;
 pub use documents::*;
 pub use extras::*;
 pub use files::*;
+pub use github::*;
 pub use listing::*;
 pub use project::*;
 pub use schedule::*;
@@ -790,6 +792,8 @@ pub enum Call {
     Triage(Triage),
     #[serde(untagged)]
     Schedule(Schedule),
+    #[serde(untagged)]
+    GitHub(GitHubCall),
 }
 
 /// How one task belongs to another.
@@ -902,6 +906,14 @@ pub enum Screen {
         #[serde(default)]
         order: WaitingOrder,
     },
+    /// The repositories of a project, and what happened in them.
+    GitHub {
+        id: ProjectId,
+    },
+    /// What GitHub has of a task.
+    TaskGit {
+        id: IssueId,
+    },
     /// What waits for what in a project's plan, and when.
     Schedule {
         id: ProjectId,
@@ -975,6 +987,8 @@ pub enum Event {
     Sprints(SprintsData),
     Triage(TriageData),
     Schedule(ScheduleData),
+    GitHub(GitHubData),
+    TaskGit(TaskGitData),
     Settings(Box<SettingsData>),
     People(PeopleData),
     Member(Box<MemberData>),

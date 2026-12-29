@@ -157,6 +157,7 @@ private fun ProjectPages(project: String) {
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
         PageTile(Icons.Tick, "Triage") { go.triage(project) }
         PageTile(Icons.Copy, "Templates") { go.templates(project) }
+        PageTile(Icons.GitHub, "GitHub") { go.github(project) }
     }
 }
 
