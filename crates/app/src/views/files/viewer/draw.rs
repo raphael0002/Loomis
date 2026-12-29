@@ -690,6 +690,13 @@ fn pages(
     let from = card_on(viewer, stage);
     let sheet = shown(own, zoom, window);
     let step = sheet.height + px(PAGE_GAP);
+    if stage.size.height > px(0.)
+        && let Some(viewer) = &mut this.files.viewer
+        && let Some(first) = viewer.first.take()
+    {
+        let top = step * row(first.min(count - 1));
+        scroll.set_offset(point(scroll.offset().x, -top));
+    }
     let in_view = in_view(-scroll.offset().y, stage.size.height, step, count);
     let wide = own.width.max(own.height) * zoom;
     let size_of = if wide <= 1700. {

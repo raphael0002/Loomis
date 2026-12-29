@@ -12,7 +12,7 @@ use gpui_kit::{
     MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PlatformInput, Point, SharedString,
     Task, Window, prelude::*, size,
 };
-use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, MessageFile, Op};
+use protocol::{AttachTo, AttachmentRow, FileCopy, FileDetails, FileEntry, MessageFile, Op};
 use uuid::Uuid;
 
 use super::{
@@ -23,6 +23,7 @@ use super::{
 use crate::{icons::Icon, links, paths, scale::px, spots};
 
 mod card;
+mod found;
 mod popup;
 mod text;
 mod viewer;
@@ -30,6 +31,7 @@ mod viewer;
 pub(super) use card::{
     art_or_tile, cover, file_keys, more, row, section, sending, takes_files, tile, trash_button,
 };
+pub(super) use found::{line, place};
 pub(super) use popup::layers;
 pub(super) use viewer::{CONTEXT, From, Viewer, layer};
 
@@ -93,6 +95,26 @@ impl Item {
             by: Some(by),
             at_ms,
         }
+    }
+
+    /// From one of the server's lists; `None` for a file nobody sent yet.
+    pub(super) fn listed(file: &FileEntry) -> Option<Self> {
+        let home = match (file.issue, file.project, file.message) {
+            (Some(issue), ..) => Home::Task(issue),
+            (None, Some(project), _) => Home::Project(project),
+            (None, None, Some(message)) => Home::Chat(message),
+            (None, None, None) => return None,
+        };
+        Some(Self {
+            id: file.id,
+            name: file.name.clone().into(),
+            size: file.size,
+            kind: file.kind,
+            mime: file.mime.clone(),
+            home,
+            by: Some(file.uploader),
+            at_ms: Some(file.created_ms),
+        })
     }
 
     /// Whether a picture of it can be shown.

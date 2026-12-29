@@ -1,20 +1,23 @@
 //! Ctrl+K: one field that finds commands, issues, projects and saved views, lists the
-//! project's pins while empty, and reads "move WEB-5 to done" as a move. The workspace fills
-//! the rows; this view shows and picks them.
+//! project's pins while empty, and reads "move WEB-5 to done" as a move. What stands inside
+//! files follows once the server answers. The workspace fills the rows; this view shows and
+//! picks them.
 use crate::scale::px;
 use client::{Hit, PinTarget};
-use domain::{IssueId, ProjectId, ViewId, WorkflowStateId};
+use domain::{AttachmentId, IssueId, ProjectId, ViewId, WorkflowStateId, file_words};
 use gpui_kit::{
     ElementId, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, SharedString, Subscription,
-    Window,
+    Task, Window,
     component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
 };
+use protocol::{FileHit, FileSearch, HitPiece};
 
 use super::{
     FocusNext, FocusPrevious, OpenPalette, Workspace,
     commands::{COMMANDS, Command},
+    files,
     picker::{CONTEXT, Down, Up, Value, matches},
 };
 use crate::{
@@ -30,6 +33,8 @@ pub(super) enum Item {
     Issue(IssueId),
     Project(ProjectId),
     View(ViewId),
+    /// A file with the words in it, at this page.
+    InFile(AttachmentId, u32),
 }
 
 pub(super) struct Row {
@@ -37,6 +42,8 @@ pub(super) struct Row {
     pub(super) label: SharedString,
     /// A command's shortcut, or what kind of thing the row is.
     pub(super) detail: SharedString,
+    /// The line of a file the words stand in.
+    line: Vec<HitPiece>,
 }
 
 pub(super) enum PaletteEvent {
@@ -47,6 +54,18 @@ pub(super) enum PaletteEvent {
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
+
+impl Row {
+    /// What a screen reader says.
+    fn words(&self) -> String {
+        let line: String = self.line.iter().map(|piece| piece.text.as_str()).collect();
+        if line.is_empty() {
+            format!("{}, {}", self.label, self.detail)
+        } else {
+            format!("{}, {}, {line}", self.label, self.detail)
+        }
+    }
+}
 
 pub(super) struct Palette {
     rows: Vec<Row>,
@@ -132,12 +151,13 @@ impl Render for Palette {
                 div()
                     .id(("result", at))
                     .role(Role::ListBoxOption)
-                    .aria_label(format!("{}, {}", row.label, row.detail))
+                    .aria_label(row.words())
                     .aria_selected(selected)
                     // The row the input points at: GPUI honors it once the focused input is
                     // an ancestor of it (it is a sibling today), so it is set here anyway.
                     .when(selected, gpui_kit::StatefulInteractiveElement::aria_active_descendant)
-                    .h(px(32.))
+                    .when(row.line.is_empty(), |option| option.h(px(32.)))
+                    .when(!row.line.is_empty(), |option| option.py(px(6.)))
                     .mx_1()
                     .px_2()
                     .flex()
@@ -155,7 +175,21 @@ impl Render for Palette {
                         ))
                     })
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Chosen(item))))
-                    .child(div().flex_1().truncate().child(row.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(row.label.clone()))
+                            .when(!row.line.is_empty(), |words| {
+                                words.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(p.text_muted)
+                                        .child(files::line(&row.line, p.text)),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -213,6 +247,9 @@ impl Render for Palette {
 pub(super) struct Shown {
     view: Entity<Palette>,
     back: Option<FocusHandle>,
+    /// The files with the words typed last, and the request for them.
+    found: Vec<FileHit>,
+    looking: Option<Task<()>>,
     _events: Subscription,
 }
 
@@ -227,6 +264,9 @@ const NOTHING: &str = "Nothing matches. Try an issue key like WEB-12, or Esc to 
 
 /// Search results shown at most; a key or a few words narrow them.
 const RESULTS: usize = 50;
+
+/// Files shown at most; the Documents page has them all.
+const FOUND: usize = 8;
 
 impl Workspace {
     pub(super) fn open_palette(
@@ -256,6 +296,8 @@ impl Workspace {
         self.palette = Some(Shown {
             view,
             back,
+            found: Vec::new(),
+            looking: None,
             _events: events,
         });
         cx.notify();
@@ -280,16 +322,44 @@ impl Workspace {
     ) {
         match event {
             PaletteEvent::Query(query) => {
+                self.look_for_files(query, cx);
                 let rows = self.palette_rows(query);
                 view.update(cx, |palette, cx| palette.set_rows(rows, cx));
             }
             PaletteEvent::Chosen(item) => {
+                let shown = self.palette.as_mut();
+                let found = shown.map(|shown| std::mem::take(&mut shown.found));
                 self.close_palette(window, cx);
-                self.run(*item, window, cx);
+                self.run(*item, &found.unwrap_or_default(), window, cx);
             }
             PaletteEvent::ClickedAway => {
                 self.close_palette(window, cx);
             }
+        }
+    }
+
+    /// Asks for files with the words of `query` in them; their rows come last, so nothing moves
+    /// under the hand.
+    fn look_for_files(&mut self, query: &str, cx: &mut Context<Self>) {
+        let look = file_words(query).is_some() && self.online();
+        let asked = FileSearch {
+            text: query.to_owned(),
+            project: None,
+            file: None,
+        };
+        let looking = look.then(|| {
+            let done = |this: &mut Self, hits: Option<protocol::FileHits>, cx: &mut Context<_>| {
+                if let Some(shown) = &mut this.palette {
+                    shown.looking = None;
+                    shown.found = hits.map(|hits| hits.hits).unwrap_or_default();
+                    this.refresh_palette(cx);
+                }
+            };
+            self.look_in_files(asked, done, cx)
+        });
+        if let Some(shown) = &mut self.palette {
+            shown.found.clear();
+            shown.looking = looking;
         }
     }
 
@@ -323,6 +393,7 @@ impl Workspace {
                 },
                 label,
                 detail: "Pinned".into(),
+                line: Vec::new(),
             })
             .collect();
         let model = self.engine.model();
@@ -341,6 +412,7 @@ impl Workspace {
                     )
                     .into(),
                     detail: "Enter".into(),
+                    line: Vec::new(),
                 });
             }
         }
@@ -361,6 +433,7 @@ impl Workspace {
                     .first()
                     .map_or_else(String::new, |k| crate::keys::label(k))
                     .into(),
+                line: Vec::new(),
             }
         }));
         rows.extend(model.search(query, RESULTS).into_iter().filter_map(|hit| {
@@ -369,11 +442,13 @@ impl Workspace {
                     item: Item::Project(id),
                     label: model.project(id)?.name.clone().into(),
                     detail: "Project".into(),
+                    line: Vec::new(),
                 },
                 Hit::View(id) => Row {
                     item: Item::View(id),
                     label: model.view(id)?.name.clone().into(),
                     detail: "Saved view".into(),
+                    line: Vec::new(),
                 },
                 Hit::Issue(id) => {
                     let issue = model.issue(id)?;
@@ -382,14 +457,29 @@ impl Workspace {
                         label: format!("{}-{} {}", key(issue.project), issue.number, issue.title)
                             .into(),
                         detail: "Issue".into(),
+                        line: Vec::new(),
                     }
                 }
             })
         }));
+        let found = self.palette.as_ref().map(|shown| &shown.found);
+        rows.extend(found.into_iter().flatten().take(FOUND).map(|hit| {
+            let place = files::place(&model, &hit.file);
+            Row {
+                item: Item::InFile(hit.file.id, hit.page),
+                label: hit.file.name.clone().into(),
+                detail: if hit.page > 1 {
+                    format!("Page {} · {place}", hit.page).into()
+                } else {
+                    place.into()
+                },
+                line: hit.line.clone(),
+            }
+        }));
         rows
     }
 
-    fn run(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, item: Item, found: &[FileHit], window: &mut Window, cx: &mut Context<Self>) {
         spots::forget_press();
         match item {
             // Focus is back where it was, so the action reaches the same handlers a key would.
@@ -407,6 +497,15 @@ impl Workspace {
                 self.focus.focus(window, cx);
             }
             Item::View(id) => self.open_saved_view(id, window, cx),
+            Item::InFile(id, page) => {
+                let hit = found.iter().find(|hit| hit.file.id == id);
+                if let Some(hit) = hit {
+                    let all = found
+                        .iter()
+                        .filter_map(|hit| files::Item::listed(&hit.file));
+                    self.preview_found(&hit.file, page, all.collect(), window, cx);
+                }
+            }
         }
     }
 

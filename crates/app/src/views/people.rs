@@ -19,6 +19,7 @@ mod roles;
 mod sections;
 mod security;
 mod sound;
+mod storage;
 pub(super) mod work;
 
 use std::collections::HashMap;
@@ -67,6 +68,7 @@ use members::Listed;
 use profile::Profile;
 pub(super) use profile::clock;
 pub(super) use roles::Roles;
+use storage::Storage;
 
 /// Which menu of Settings is open.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,8 @@ enum Open {
     Sound(Line),
     /// Whose calls ring.
     Rings,
+    /// A filter or a setting of the files.
+    Files(storage::Pick),
 }
 
 pub(super) struct People {
@@ -114,6 +118,7 @@ pub(super) struct People {
     invite: Option<Invite>,
     profile: Profile,
     log: Log,
+    storage: Storage,
     devices: Asked<Vec<SessionRow>>,
     email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
@@ -151,12 +156,13 @@ pub(super) enum Section {
     Roles,
     Security,
     AuditLog,
+    Files,
     Rates,
     Integrations,
 }
 
 impl Section {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Profile,
         Self::Preferences,
         Self::Voice,
@@ -167,6 +173,7 @@ impl Section {
         Self::Roles,
         Self::Security,
         Self::AuditLog,
+        Self::Files,
         Self::Rates,
         Self::Integrations,
     ];
@@ -191,6 +198,7 @@ impl Section {
                 Self::Roles,
                 Self::Security,
                 Self::AuditLog,
+                Self::Files,
             ],
         ),
         ("Money and tools", &[Self::Rates, Self::Integrations]),
@@ -214,6 +222,7 @@ impl Section {
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
             Self::Security => ("settings-security", "Security", Icon::DatesLocked),
             Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
+            Self::Files => ("settings-files", "Files", Icon::Doc),
             Self::Rates => ("settings-rates", "Rates and budgets", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
@@ -304,6 +313,7 @@ impl Workspace {
                 invite: None,
                 profile: Profile::new(window, cx),
                 log: Log::new(window, cx),
+                storage: Storage::new(window, cx),
                 devices: Asked::default(),
                 email: Asked::default(),
                 levels: sound::Levels::new(self.prefs.calls(), cx),
@@ -345,7 +355,7 @@ impl Workspace {
             Section::General => runs || roles || self.may_rates(),
             Section::Members => can_invite(&actor) || roles,
             Section::Roles => roles,
-            Section::Security => runs,
+            Section::Security | Section::Files => runs,
             Section::AuditLog => allowed(&actor, Permission::ReadAudit),
             Section::Rates => {
                 let model = self.engine.model();
@@ -448,6 +458,7 @@ impl Workspace {
                 Section::Members => people.link = Asked::default(),
                 Section::Security => people.devices = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),
+                Section::Files => people.storage.forget(),
                 _ => {}
             }
             // Members and Rates look for people with the same field.
@@ -653,6 +664,7 @@ pub(super) fn render(
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Security => security::render(this, &p, window, cx),
         Section::AuditLog => audit::render(this, &p, window, cx)?,
+        Section::Files => storage::render(this, &p, window, cx)?,
         Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
     };

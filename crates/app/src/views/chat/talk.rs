@@ -732,10 +732,10 @@ fn header(
             row.child(
                 tool(
                     "chat-search",
-                    "Search messages, /",
+                    "Search this channel",
                     (Icon::Search, 15.),
                     p,
-                    Workspace::show_tab_for_search,
+                    Workspace::search_this_channel,
                     cx,
                 )
                 .size(px(34.)),

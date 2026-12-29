@@ -515,7 +515,7 @@ fn actions(
         p,
         cx,
     )
-    .on_click(cx.listener(|this, _, window, cx| this.show_tab_for_search(window, cx)));
+    .on_click(cx.listener(|this, _, window, cx| this.search_this_channel(window, cx)));
     let invite = details.may.add.then(|| {
         action(
             this,

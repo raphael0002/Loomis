@@ -59,6 +59,12 @@ pub(in crate::views) enum Pick {
     AddTo(ChannelId),
     /// Who is rung into its call.
     Ring(ChannelId),
+    /// Whose messages a search looks for.
+    Writer,
+    /// Where it looks.
+    Place,
+    /// Before which day.
+    Before,
 }
 
 /// Somebody new in a channel is rung once the server has them there, which may take this long.
@@ -347,6 +353,9 @@ impl Workspace {
             }
             (Pick::Card(place), Value::Parent(Some(issue))) => {
                 self.attach_card(place, Some(issue), window, cx);
+            }
+            (Pick::Writer | Pick::Place | Pick::Before, value) => {
+                self.hunt_picked(value, window, cx)
             }
             _ => {}
         }

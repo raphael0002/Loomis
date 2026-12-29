@@ -7,9 +7,10 @@ use gpui_kit::{
     AnyElement, Div, FontWeight, MouseButton, MouseDownEvent, Role, SharedString, Stateful, Window,
     component::tooltip::Tooltip, div, prelude::*, transparent_black,
 };
+use protocol::MessageRow;
 
 use super::{
-    Room, Tab, Who, Workspace, channel_title, decisions, head,
+    Room, Tab, Who, Workspace, channel_title, decisions, head, hunt,
     menus::{Act, Kind},
     place_name,
     talk::{client_pill, kind_icon, ringed},
@@ -261,10 +262,11 @@ pub(super) fn pane(
 ) -> Option<AnyElement> {
     let chat = this.chat.as_ref()?;
     let (search, tab, query) = (chat.search.clone(), chat.tab, chat.query.clone());
+    let narrow = chat.hunt.narrow;
     let head = head(this, &search, p, cx)?;
     let body = match tab {
         Tab::Saved => saved(this, &query, p, cx),
-        _ if query.is_empty() => channels(this, p, window, cx),
+        _ if query.is_empty() && !narrow.any() => channels(this, p, window, cx),
         _ => found(this, &query, p, window, cx),
     };
     let label = match tab {
@@ -703,13 +705,12 @@ pub(super) struct Brief {
     text: String,
 }
 
-fn brief(this: &Workspace, model: &client::Model, id: MessageId) -> Option<Brief> {
-    let message = model.message(id)?;
+fn brief(this: &Workspace, model: &client::Model, message: &MessageRow) -> Option<Brief> {
     let slots = &this.chat.as_ref()?.slots;
     let who = who(model, slots, message.author);
     let (day, today) = (day_at(message.created_ms), today());
     Some(Brief {
-        id,
+        id: message.id,
         title: format!("{} {}", who.first(), place_name(model, message.channel)),
         who,
         when: if day == today {
@@ -722,7 +723,12 @@ fn brief(this: &Workspace, model: &client::Model, id: MessageId) -> Option<Brief
 }
 
 /// A message in Saved or among what a search found; pressing it goes there.
-fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
+fn brief_row(
+    brief: &Brief,
+    (query, saved): (&str, bool),
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let id = brief.id;
     let key = SharedString::from(format!("chat-brief-{id}"));
     let page = tokens::page(p.mode);
@@ -785,7 +791,7 @@ fn brief_row(brief: &Brief, saved: bool, p: &Palette, cx: &mut Context<Workspace
                                 .text_color(page.mu)
                                 .line_clamp(2)
                                 .text_ellipsis()
-                                .child(brief.text.clone()),
+                                .child(hunt::line(&brief.text, query, page.tx)),
                         ),
                 )
                 .when(saved, |row| {
@@ -821,7 +827,7 @@ fn saved(
             .any(|saved| model.message(saved.message).is_none());
         let briefs: Vec<Brief> = all
             .into_iter()
-            .filter_map(|saved| brief(this, &model, saved.message))
+            .filter_map(|saved| brief(this, &model, model.message(saved.message)?))
             .filter(|brief| holds(brief, query))
             .collect();
         (briefs, waiting)
@@ -842,7 +848,7 @@ fn saved(
     }
     briefs
         .iter()
-        .map(|brief| brief_row(brief, true, p, cx))
+        .map(|brief| brief_row(brief, (query, true), p, cx))
         .collect()
 }
 
@@ -853,19 +859,46 @@ fn holds(brief: &Brief, query: &str) -> bool {
             .any(|field| field.to_lowercase().contains(query))
 }
 
-/// The messages here that hold `query`, the newest first.
+/// What a list of found messages is made from: the model, the words, the filters, and how far
+/// the server's answer goes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Sought {
+    version: u64,
+    query: String,
+    narrow: hunt::Narrow,
+    look: hunt::Look,
+    count: usize,
+}
+
+/// What the server found, or, until it answers, the messages here that hold `query`; the newest
+/// first.
 fn messages_with(this: &Workspace, listed: &Listed, query: &str) -> Vec<Brief> {
     let model = this.engine.model();
+    let Some(hunt) = this.chat.as_ref().map(|chat| &chat.hunt) else {
+        return Vec::new();
+    };
+    if hunt.look == hunt::Look::Here || !hunt.found.is_empty() {
+        let found = hunt.found.iter();
+        // One that is here too may have changed since.
+        let found = found.map(|row| model.message(row.id).unwrap_or(row));
+        let there = found.filter(|row| !row.deleted);
+        return there.filter_map(|row| brief(this, &model, row)).collect();
+    }
     let all = Section::ALL.into_iter().flat_map(|s| listed.of(s));
     let mut hits: Vec<_> = all
         .flat_map(|entry| model.messages(entry.id))
-        .filter(|message| !message.deleted && message.text.to_lowercase().contains(query))
+        .filter(|message| {
+            !message.deleted
+                && hunt.narrow.lets(message)
+                && message.text.to_lowercase().contains(query)
+        })
         .map(|message| (std::cmp::Reverse(message.created_ms), message.id))
         .collect();
     hits.sort_unstable();
     hits.truncate(FOUND);
     let hits = hits.into_iter();
-    hits.filter_map(|(_, id)| brief(this, &model, id)).collect()
+    hits.filter_map(|(_, id)| brief(this, &model, model.message(id)?))
+        .collect()
 }
 
 /// Channels, people and messages that hold `query`, the newest message first.
@@ -881,22 +914,33 @@ fn found(
     let Some((version, listed)) = listed.map(|(at, listed)| (*at, Rc::clone(listed))) else {
         return Vec::new();
     };
+    let Some(chat) = &this.chat else {
+        return Vec::new();
+    };
+    let sought = Sought {
+        version,
+        query: query.to_owned(),
+        narrow: chat.hunt.narrow,
+        look: chat.hunt.look,
+        count: chat.hunt.found.len(),
+    };
+    let (more, line) = (chat.hunt.more, chat.hunt.note());
+    // A filter is about messages: channels are not looked for then.
     let places: Vec<&Entry> = Section::ALL
         .into_iter()
+        .filter(|_| !sought.narrow.any())
         .flat_map(|section| listed.of(section))
         .filter(|entry| entry.name.to_lowercase().contains(query))
         .collect();
-    let known = this.chat.as_ref().and_then(|chat| chat.found.as_ref());
-    let known = known.filter(|(at, words, _)| *at == version && words == query);
-    let briefs = if let Some((_, _, briefs)) = known {
-        Rc::clone(briefs)
-    } else {
+    let known = chat.found.as_ref().filter(|(of, _)| *of == sought);
+    let known = known.map(|(_, briefs)| Rc::clone(briefs));
+    let briefs = known.unwrap_or_else(|| {
         let briefs = Rc::new(messages_with(this, &listed, query));
         if let Some(chat) = &mut this.chat {
-            chat.found = Some((version, query.to_owned(), Rc::clone(&briefs)));
+            chat.found = Some((sought.clone(), Rc::clone(&briefs)));
         }
         briefs
-    };
+    });
     let (open, stop) = {
         let Some(chat) = &mut this.chat else {
             return Vec::new();
@@ -936,30 +980,45 @@ fn found(
     }
     if !briefs.is_empty() {
         parts.push(title("Messages"));
-        parts.extend(briefs.iter().map(|brief| brief_row(brief, false, p, cx)));
+        parts.extend(
+            briefs
+                .iter()
+                .map(|brief| brief_row(brief, (query, false), p, cx)),
+        );
     }
-    if none {
-        parts.push(kit::nothing("Nothing found", SEARCHES, &page).into_any_element());
-    } else {
-        parts.push(note(&page).into_any_element());
+    if more && sought.look != hunt::Look::Out {
+        parts.push(further(&page, cx));
+    }
+    if none && sought.look != hunt::Look::Out {
+        let line = line.unwrap_or("Try other words, or take a filter out.");
+        parts.push(kit::nothing("Nothing found", line, &page).into_any_element());
+    } else if let Some(line) = line {
+        parts.push(note(line, &page).into_any_element());
     }
     parts
 }
 
-/// What the search looks through.
-const SEARCHES: &str = "Search looks through the messages already loaded on this computer.";
+/// Older messages with the same words.
+fn further(page: &PageColors, cx: &mut Context<Workspace>) -> AnyElement {
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        this.look_further(cx);
+    };
+    let button = kit::button("chat-search-more", "Show older messages", page, press, cx);
+    let button = button.mx(px(9.)).my(px(6.)).child("Show older");
+    button.into_any_element()
+}
 
-fn note(page: &PageColors) -> Stateful<Div> {
+fn note(line: &'static str, page: &PageColors) -> Stateful<Div> {
     div()
         .id("chat-search-note")
         .role(Role::Label)
-        .aria_label(SEARCHES)
+        .aria_label(line)
         .px(px(10.))
         .pt(px(12.))
         .text_size(px(12.))
         .line_height(gpui_kit::relative(1.45))
         .text_color(page.mu)
-        .child(SEARCHES)
+        .child(line)
 }
 
 impl Workspace {

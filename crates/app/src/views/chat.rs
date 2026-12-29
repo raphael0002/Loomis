@@ -48,6 +48,7 @@ mod decisions;
 mod details;
 mod forward;
 mod habits;
+mod hunt;
 mod list;
 mod marks;
 mod menus;
@@ -191,14 +192,15 @@ pub(super) struct Chat {
     details: Option<bool>,
     search: Entity<InputState>,
     query: String,
+    hunt: hunt::Hunt,
     _search: Subscription,
     closed: HashSet<list::Section>,
     /// The keyboard's places outside the messages, by name.
     places: HashMap<SharedString, FocusHandle>,
     rows: HashMap<Spot, FocusHandle>,
     listed: Option<(u64, Rc<list::Listed>)>,
-    /// The messages a search found, and the model and the words it looked for.
-    found: Option<(u64, String, Rc<Vec<list::Brief>>)>,
+    /// The messages a search found, and what they were made from.
+    found: Option<(list::Sought, Rc<Vec<list::Brief>>)>,
     /// The channels on the screen, in order, for the arrows.
     shown: Vec<ChannelId>,
     slots: HashMap<UserId, ui::Face>,
@@ -424,12 +426,10 @@ impl Chat {
 
     fn new(habits: habits::Habits, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
-        let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
-            if let InputEvent::Change = event
-                && let Some(chat) = &mut this.chat
-            {
-                chat.query = search.read(cx).value().trim().to_lowercase();
-                cx.notify();
+        let events = cx.subscribe_in(&search, window, |this, search, event, window, cx| {
+            if let InputEvent::Change = event {
+                let text = search.read(cx).value();
+                this.hunt_typed(&text, window, cx);
             }
         });
         Self {
@@ -441,6 +441,7 @@ impl Chat {
             details: None,
             search,
             query: String::new(),
+            hunt: hunt::Hunt::default(),
             _search: events,
             closed: HashSet::from([list::Section::More]),
             places: HashMap::new(),
@@ -644,9 +645,10 @@ impl Workspace {
         chat.tab = tab;
         chat.wanted = None;
         chat.reading = false;
-        chat.query.clear();
         chat.search
+            .clone()
             .update(cx, |search, cx| search.set_value("", window, cx));
+        self.end_hunt();
         cx.notify();
     }
 
@@ -1153,10 +1155,11 @@ impl Workspace {
             return false;
         };
         let searching = chat.search.focus_handle(cx).is_focused(window);
-        if searching || !chat.query.is_empty() {
-            chat.query.clear();
+        if searching || !chat.query.is_empty() || chat.hunt.narrow.any() {
             chat.search
+                .clone()
                 .update(cx, |search, cx| search.set_value("", window, cx));
+            self.end_hunt();
             self.focus_chat(window, cx);
             return true;
         }
@@ -1408,6 +1411,7 @@ pub(super) fn head(
                 },
                 &page,
             ))
+            .children(hunt::chips(this, p, cx))
             .child(tab_row(&tabs, tab, counts, p, cx))
     })
 }

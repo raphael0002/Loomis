@@ -843,6 +843,7 @@ impl Workspace {
         }
         drop(model);
         self.timer_changed(cx);
+        self.follow_stored_files(cx);
         self.follow_calls(window, cx);
         if self.drawn != Some(status) {
             cx.notify();
