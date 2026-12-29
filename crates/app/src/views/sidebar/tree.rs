@@ -28,7 +28,7 @@ use crate::{
 
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(super) enum Page {
     /// The board or list, whichever the tabs last chose.
     Board,
     Timeline,
@@ -139,6 +139,25 @@ pub(super) fn render(
     if stop.is_some_and(|stop| !this.sidebar.tree.contains(&stop)) {
         let workspace = cx.entity_id();
         cx.defer(move |cx| cx.notify(workspace));
+    }
+    // The pages of a project are reached from here only, so the open one is always in view.
+    if let Some(here) = this.selected.zip(current_page(this))
+        && this.sidebar.brought != Some(here)
+    {
+        let came = this
+            .sidebar
+            .brought
+            .is_none_or(|(project, _)| project != here.0);
+        this.sidebar.brought = Some(here);
+        let page = page_key(here.0, here.1);
+        let workspace = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            // Gone with its window.
+            let _ = workspace.update(cx, |this, cx| {
+                this.sidebar.bring(came, &page, window);
+                cx.notify();
+            });
+        });
     }
     let projects = match total {
         1 => "1 project".to_owned(),
@@ -255,6 +274,11 @@ fn tab_stop(
         })
 }
 
+/// The element id of the row of `page`, one of the pages every project has.
+fn page_key(project: ProjectId, page: Page) -> SharedString {
+    SharedString::from(format!("page-{project}-{}", page.parts().0))
+}
+
 fn project_key(id: ProjectId) -> SharedString {
     format!("project-{id}").into()
 }
@@ -285,7 +309,11 @@ fn item(
     let selected = this.selected == Some(id);
     let open = this.sidebar.is_open(id, this.selected);
     let key = project_key(id);
+    let first = this.sidebar.tree.len();
     let focus = tree_row(this, &key, stop, cx);
+    if selected {
+        this.sidebar.own_rows = first..first + 1;
+    }
     let toggle = {
         let selector = format!("toggle-{name}");
         div()
@@ -367,9 +395,13 @@ fn item(
         return item.into_any_element();
     }
     let current = if selected { current_page(this) } else { None };
-    item.child(pages(this, (id, &name), current, stop, p, cx))
-        .into_any_element()
+    let item = item.child(pages(this, (id, &name), current, stop, p, cx));
+    if selected {
+        this.sidebar.own_rows.end = this.sidebar.tree.len();
+    }
+    item.into_any_element()
 }
+
 /// The pages of an open project, then its milestones, each with its target date in the
 /// design's `date` colour (Geist Mono 11/600).
 fn pages(
@@ -416,10 +448,7 @@ fn pages(
                 SharedString::from(format!("milestone-{}", milestone.as_uuid())),
                 format!("tree-{name}-milestone-{label}"),
             ),
-            _ => (
-                SharedString::from(format!("page-{project}-{key}")),
-                format!("tree-{name}-{key}"),
-            ),
+            _ => (page_key(project, page), format!("tree-{name}-{key}")),
         };
         let focus = tree_row(this, &element, stop, cx);
         let on = current == Some(page);

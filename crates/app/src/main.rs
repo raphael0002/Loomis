@@ -255,6 +255,8 @@ fn open<V: Render>(
         }),
         // On a Mac the bar is ours to drag (chrome.rs), and its buttons answer at once.
         app_owns_titlebar_drag: true,
+        // Below this the sidebar has no room left for the projects.
+        window_min_size: Some(size(px(720.), px(520.))),
         ..WindowOptions::default()
     };
     open_window(options, cx, |window, cx| {

@@ -44,6 +44,8 @@ pub(super) const RAIL: f32 = 68.;
 pub(super) const WHOLE: f32 = 1100.;
 /// Where People stands among the pages.
 const PEOPLE_PAGE: usize = 7;
+/// Home, Inbox, Chat and My tasks are always in view, however low the window.
+const FIXED_PAGES: usize = 4;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -94,6 +96,10 @@ pub(super) struct Focus {
     opened: HashSet<ProjectId>,
     /// Selected projects their person closed in the tree.
     closed: HashSet<ProjectId>,
+    /// The selected project's row in the tree and those of its pages, as last drawn.
+    own_rows: std::ops::Range<usize>,
+    /// The project and page last scrolled into view.
+    brought: Option<(ProjectId, tree::Page)>,
     /// The open tasks counted for the engine state being drawn.
     counts: Option<(client::Status, Rc<OpenCounts>)>,
 }
@@ -123,6 +129,8 @@ impl Focus {
             tree: Vec::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
+            own_rows: 0..0,
+            brought: None,
             counts: None,
         }
     }
@@ -158,17 +166,36 @@ impl Focus {
         }
     }
 
-    /// The pages start the scrolled part of the sidebar.
+    /// The first pages stand still; the others start the scrolled part of the sidebar.
     fn show_page(&self, at: usize, window: &Window) {
-        let pitch = pitch(window.scale_factor());
-        self.show(pitch * at, pitch);
+        if let Some(at) = at.checked_sub(FIXED_PAGES) {
+            let pitch = pitch(window.scale_factor());
+            self.show(pitch * at, pitch);
+        }
     }
 
     /// The tree ends it.
     fn show_row(&self, at: usize, window: &Window) {
+        self.show_rows(&(at..at + 1), window);
+    }
+
+    fn show_rows(&self, rows: &std::ops::Range<usize>, window: &Window) {
         let pitch = pitch(window.scale_factor());
         let all = self.scroll.bounds().size.height + self.scroll.max_offset().y;
-        self.show(all - px(BODY_END) - pitch * (self.tree.len() - at), pitch);
+        let top = all - px(BODY_END) - pitch * self.tree.len().saturating_sub(rows.start);
+        self.show(top, pitch * rows.len());
+    }
+
+    /// Scrolls to where the person went: all pages of a project they came to, and in any case
+    /// the page they opened.
+    fn bring(&self, project: bool, page: &SharedString, window: &Window) {
+        if project {
+            self.show_rows(&self.own_rows, window);
+        }
+        let row = self.keyed.get(page);
+        if let Some(at) = row.and_then(|row| self.tree.iter().position(|at| at == row)) {
+            self.show_row(at, window);
+        }
     }
 
     /// Scrolls just enough for the row from `top`, `height` tall, to be in view.
@@ -603,6 +630,13 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let all = projects(this, &p);
     let open = open_counts(this);
     let (counts, mine) = &*open;
+    let stops = page_stops(this, &this.sidebar.pages, window);
+    let more = div()
+        .id("sidebar-more-pages")
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .children(plain_pages(this, &stops, &p));
     let body = div()
         .id("sidebar-body")
         .debug_selector(|| "sidebar-body".to_owned())
@@ -615,7 +649,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(BODY_END))
-        .child(nav(this, *mine, &p, window, cx))
+        .child(page_rows(more, cx))
         .child(tree::render(this, &all, counts, &p, window, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
@@ -657,6 +691,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
         .child(top(this, &p))
+        .child(nav(this, *mine, &stops, &p, cx))
         .child(body)
         .child(bottom)
         .child(account(this, &p, cx))
@@ -763,13 +798,13 @@ fn nav_page(
         .child(div().flex_1().child(name))
 }
 
-/// The main pages, in the design's order: Home, Inbox, Chat, My tasks, Timesheet, Reports, Insights,
-/// People and Settings.
+/// The pages with a count, in the design's order: Home, Inbox, Chat and My tasks. They stand
+/// still; Timesheet, Reports, Insights, People and Settings follow in the part that scrolls.
 fn nav(
     this: &Workspace,
     mine: usize,
+    stops: &[FocusHandle; 9],
     p: &theme::Palette,
-    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
@@ -794,9 +829,11 @@ fn nav(
         0 => "My tasks, G then M".to_owned(),
         n => format!("My tasks, {n} open, G then M"),
     };
-    let stops = page_stops(this, &this.sidebar.pages, window);
     let group = div()
         .id("sidebar-pages")
+        .flex_none()
+        .px(px(10.))
+        .pb(px(1.))
         .flex()
         .flex_col()
         .gap(px(1.))
@@ -848,10 +885,14 @@ fn nav(
             .when(mine > 0, |row| {
                 row.child(ui::badge(count(mine), t.ctl_bd, t.tx2))
             }),
-        )
-        .children(plain_pages(this, &stops, p));
+        );
+    page_rows(group, cx)
+}
+
+/// `rows`, some of the pages: Up and Down walk all of them as one.
+fn page_rows(rows: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     walked(
-        group,
+        rows,
         |this| this.shown_pages(&this.sidebar.pages),
         Focus::show_page,
         cx,
