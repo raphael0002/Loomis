@@ -166,7 +166,7 @@ impl Workspace {
         if self.sprints.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search this sprint"));
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
             let events = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
                 if let InputEvent::Change = event
                     && let Some(screen) = &mut this.sprints
