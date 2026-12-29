@@ -229,11 +229,12 @@ internal val Billing.about: String
 @Composable
 private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
     val billing = data.billing
+    val changes = data.canSpend && billing != null
     Column(Modifier.padding(bottom = 22.dp)) {
         Heading("Billing", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp))
         val title = billing?.title ?: "A newer kind of billing"
         Row(
-            Modifier.fillMaxWidth().then(if (data.canSpend) Modifier.tap(onChange) else Modifier).semantics(mergeDescendants = true) { }
+            Modifier.fillMaxWidth().then(if (changes) Modifier.tap(onChange) else Modifier).semantics(mergeDescendants = true) { }
                 .heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 9.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
@@ -242,7 +243,7 @@ private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
                 Text(data.fee?.let { "$title, ${it.shown}" } ?: title, style = type(16f, Medium))
                 Quiet(billing?.about ?: "Update Loomis to see and change it.", size = 13.5f)
             }
-            if (data.canSpend) Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
+            if (changes) Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
         }
         data.unbilled?.let { Quiet("$it of billable time has no billed rate, so it earns nothing.", Modifier.padding(horizontal = 20.dp), color = LoomisTheme.colors.warn.text) }
     }
