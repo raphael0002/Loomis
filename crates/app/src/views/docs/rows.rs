@@ -1,4 +1,6 @@
 //! The folders and documents of the page, as a list whose headings sort it or as cards.
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, Div, FontWeight, Role, SharedString, Stateful, Toggled, div, prelude::*, relative,
     transparent_black,
@@ -48,7 +50,7 @@ struct Shown {
 /// The list, the cards, or why there is nothing.
 pub(super) fn body(
     this: &mut Workspace,
-    entries: Vec<Entry>,
+    entries: Vec<Rc<Entry>>,
     (filled, may, width): (bool, bool, f32),
     p: &Palette,
     cx: &mut Context<Workspace>,
@@ -108,27 +110,29 @@ fn across(width: f32) -> u16 {
 }
 
 /// Everything as cards, the rows in view drawn.
-fn grid(entries: &[Entry], shown: Shown, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn grid(entries: &[Rc<Entry>], shown: Shown, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let across = across(shown.width);
     let rows = Rows {
         items: entries
             .chunks(across.into())
-            .map(<[Entry]>::to_vec)
+            .map(<[Rc<Entry>]>::to_vec)
             .collect(),
         height: CARD_HEIGHT + GAP,
-        id: |row: &Vec<Entry>| row[0].thing,
+        id: |row: &Vec<Rc<Entry>>| row[0].thing,
         walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
     };
-    let draw =
-        move |this: &mut Workspace, row: &Vec<Entry>, line: &Line, cx: &mut Context<Workspace>| {
-            div()
-                .w_full()
-                .grid()
-                .grid_cols(across)
-                .gap(px(GAP))
-                .children(row.iter().map(|entry| card(this, entry, shown, line.p, cx)))
-                .into_any_element()
-        };
+    let draw = move |this: &mut Workspace,
+                     row: &Vec<Rc<Entry>>,
+                     line: &Line,
+                     cx: &mut Context<Workspace>| {
+        div()
+            .w_full()
+            .grid()
+            .grid_cols(across)
+            .gap(px(GAP))
+            .children(row.iter().map(|entry| card(this, entry, shown, line.p, cx)))
+            .into_any_element()
+    };
     div()
         .id("doc-grid")
         .role(Role::List)
@@ -388,7 +392,7 @@ fn cells(line: Stateful<Div>, width: f32, cells: [Div; 5]) -> Stateful<Div> {
 
 /// The folders and documents as a table whose headings sort it.
 fn list(
-    entries: Vec<Entry>,
+    entries: Vec<Rc<Entry>>,
     sort: (Column, bool),
     shown: Shown,
     p: &Palette,
@@ -408,7 +412,7 @@ fn list(
         Rows {
             items: entries,
             height: 46.,
-            id: |entry: &Entry| entry.thing,
+            id: |entry: &Rc<Entry>| entry.thing,
             walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
         },
         move |this, entry, line, cx| row(this, entry, line, shown, cx),
