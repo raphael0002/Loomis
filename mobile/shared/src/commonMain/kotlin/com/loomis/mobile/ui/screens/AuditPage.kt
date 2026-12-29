@@ -61,7 +61,8 @@ private const val TYPED_MS = 250L
 /** What was changed about roles, members and sign-in, by whom and when, the newest first. */
 @Composable
 internal fun AuditPage() {
-    val loomis = LocalActions.current.loomis
+    val actions = LocalActions.current
+    val loomis = actions.loomis
     val scope = rememberCoroutineScope()
     val online = LocalSession.current.link == Link.Online
     val query = rememberTextFieldState()
@@ -87,7 +88,7 @@ internal fun AuditPage() {
             // Another search answered meanwhile.
             if (log !== now) return@launch
             loading = false
-            problem = reply.error
+            reply.error?.let(actions::refuse)
             reply.read(AuditLog.serializer())?.let { log = AuditLog(now.entries + it.entries, it.more) }
         }
     }
