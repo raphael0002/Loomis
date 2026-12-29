@@ -408,9 +408,15 @@ impl Workspace {
     ) {
         let (side, id) = spot;
         if !self.acts(side, id).contains(&act) {
+            let own = {
+                let model = self.engine.model();
+                (model.message(id)).is_some_and(|message| message.author == model.me())
+            };
             let text = match act {
                 Act::Task => "You cannot make a task from this message.",
+                Act::Edit if own => "This message can\u{2019}t be changed.",
                 Act::Edit => "You can only change your own messages.",
+                Act::Delete if own => "This line can\u{2019}t be deleted.",
                 Act::Delete => "You can only delete your own messages.",
                 _ => return,
             };
