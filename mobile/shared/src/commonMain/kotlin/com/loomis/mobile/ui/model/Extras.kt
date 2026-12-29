@@ -21,6 +21,10 @@ data class FoundMessage(val place: Place, val author: Person? = null, val text: 
 @Serializable
 data class Piece(val text: String, val hit: Boolean = false)
 
+/** Chats that this person keeps together, by their ids: in a group, or without an [id] as favourites. */
+@Serializable
+data class Kin(val id: String? = null, val name: String, val chats: List<String>)
+
 /** How long a spoken message is, and how loud each part of it, from 0 to 100. */
 @Immutable
 @Serializable

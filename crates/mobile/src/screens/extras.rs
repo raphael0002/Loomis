@@ -5,7 +5,9 @@ use domain::{Actor, ChannelId, MessageId, Room, UserId, can_close_poll, can_vote
 use protocol::{MessageRow, MessageSearch, MessagesFound};
 
 use super::View;
-use crate::message::{FoundMessage, FoundMessages, Kept, Piece, Place, Poll, PollChoice, Waiting};
+use crate::message::{
+    FoundMessage, FoundMessages, Kept, Kin, Piece, Place, Poll, PollChoice, Waiting,
+};
 
 /// How many letters stand before the first word that was looked for.
 const LEAD: usize = 24;
@@ -83,6 +85,31 @@ impl View<'_> {
             can_vote: open && me.is_some_and(|(me, room)| can_vote(me, room)),
             can_end: open && me.is_some_and(|(me, room)| can_close_poll(me, room, row.author)),
         })
+    }
+
+    /// How this person sorts their chats. Of those in a group only the ones that show are told.
+    pub(super) fn kin(&self) -> Vec<Kin> {
+        let layout = self.model.channel_layout();
+        let shown = |all: &[ChannelId]| -> Vec<ChannelId> {
+            let all = all.iter().copied();
+            all.filter(|id| {
+                let open = self.model.channel(*id).is_some_and(|row| !row.archived);
+                open && self.model.room(*id).is_some_and(|room| room.member)
+            })
+            .collect()
+        };
+        let favourites = Kin {
+            id: None,
+            name: "Favourites".into(),
+            chats: shown(&layout.favourites),
+        };
+        let groups = layout.groups.iter().map(|group| Kin {
+            id: Some(group.id),
+            name: group.name.clone(),
+            chats: shown(&group.channels),
+        });
+        let favourites = Some(favourites).filter(|all| !all.chats.is_empty());
+        favourites.into_iter().chain(groups).collect()
     }
 
     /// How many messages this person sends later in a chat, or among the answers to `thread`.

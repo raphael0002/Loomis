@@ -80,4 +80,33 @@ sealed interface Extra : Call {
     @Serializable
     @SerialName("HearVoice")
     data class HearVoice(val id: String) : Extra
+
+    /** Keeps a chat among this person's favourites, or no longer. */
+    @Serializable
+    @SerialName("Favour")
+    data class Favour(val channel: String, val on: Boolean) : Extra
+
+    /** Keeps a chat in a [group], or in none. */
+    @Serializable
+    @SerialName("MoveToGroup")
+    data class MoveToGroup(val channel: String, val group: String?) : Extra
+
+    /** Moves a chat past its neighbour in its group or among the favourites. */
+    @Serializable
+    @SerialName("MoveInGroup")
+    data class MoveInGroup(val channel: String, val up: Boolean) : Extra
+
+    /** Makes a group with a chat in it. */
+    @Serializable
+    @SerialName("MakeGroup")
+    data class MakeGroup(val name: String, val channel: String?) : Extra
+
+    @Serializable
+    @SerialName("NameGroup")
+    data class NameGroup(val id: String, val name: String) : Extra
+
+    /** Its chats go back among the others. */
+    @Serializable
+    @SerialName("RemoveGroup")
+    data class RemoveGroup(val id: String) : Extra
 }

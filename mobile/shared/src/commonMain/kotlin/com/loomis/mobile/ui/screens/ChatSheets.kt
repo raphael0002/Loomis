@@ -382,6 +382,8 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
     val haptics = LocalHaptics.current
     val here = LocalHere.current
     val go = LocalGo.current
+    var grouping by rememberSaveable { mutableStateOf(false) }
+    if (grouping) return GroupPicker(chat, onClosed)
     Sheet(chat.name, onClosed) { close ->
         SheetRows {
             SheetRow("Search in this chat", mark = { Sign(Icons.Search) }) {
@@ -389,6 +391,7 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
                 go.hunt(chat.id)
             }
             if (chat.joined) {
+                PlaceRows(chat, close) { grouping = true }
                 Part("Notify me about")
                 listOf(Notify.All to "Every message", Notify.Mentions to "Mentions and replies", Notify.Nothing to "Nothing").forEach { (notify, text) ->
                     SheetRow(text, chosen = chat.notify == notify) {

@@ -21,6 +21,7 @@ mod files;
 mod listing;
 mod people;
 mod plans;
+mod shelves;
 mod tasks;
 mod time;
 

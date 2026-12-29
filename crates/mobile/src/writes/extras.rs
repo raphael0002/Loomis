@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::{
     GONE, UNEXPECTED,
     chat::{message, open_room, readable, root_of, written},
+    shelves::sort_op,
 };
 use crate::{
     message::{Draft, Extra, NewPoll},
@@ -57,10 +58,7 @@ pub(crate) fn extra_op(engine: &Engine, call: Extra) -> Result<Option<Op>, Strin
         | Extra::SendWaiting { .. }
         | Extra::DropLater { .. }
         | Extra::Remind { .. }) => later_op(&model, call, now)?,
-        Extra::SearchMessages { .. }
-        | Extra::FinishVoice { .. }
-        | Extra::SendVoice { .. }
-        | Extra::HearVoice { .. } => return Err(UNEXPECTED.into()),
+        other => return sort_op(&model, other),
     }))
 }
 

@@ -56,12 +56,16 @@ impl Desk {
             Extra::DropLater { id } => Some(waiting_words(engine, id)?),
             _ => None,
         };
-        let undone = matches!(
+        let stands = matches!(
             call,
-            Extra::MoveLater { .. } | Extra::DropLater { .. } | Extra::Remind { .. }
+            Extra::PostPoll(_)
+                | Extra::Vote { .. }
+                | Extra::ClosePoll { .. }
+                | Extra::SendLater { .. }
+                | Extra::SendWaiting { .. }
         );
         let ops = extra_op(engine, call)?.into_iter().collect();
-        if !undone {
+        if stands {
             self.mutate(ops)?;
             return Ok(DONE);
         }

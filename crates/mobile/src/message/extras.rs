@@ -1,6 +1,7 @@
 //! What came to the chats later: searching them, and more.
 use domain::{AttachmentId, ChannelId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::{Person, Place};
 
@@ -28,9 +29,14 @@ pub enum Extra {
     /// Asks everyone in a chat to choose.
     PostPoll(NewPoll),
     /// Chooses an option by its place, or takes the choice back.
-    Vote { id: MessageId, option: u8 },
+    Vote {
+        id: MessageId,
+        option: u8,
+    },
     /// Nobody can vote any more.
-    ClosePoll { id: MessageId },
+    ClosePoll {
+        id: MessageId,
+    },
     /// Sends words when their time comes.
     SendLater {
         channel: ChannelId,
@@ -42,11 +48,18 @@ pub enum Extra {
         at_ms: i64,
     },
     /// Gives a message that waits another time.
-    MoveLater { id: MessageId, at_ms: i64 },
+    MoveLater {
+        id: MessageId,
+        at_ms: i64,
+    },
     /// Sends a message that waits at once.
-    SendWaiting { id: MessageId },
+    SendWaiting {
+        id: MessageId,
+    },
     /// Does not send it. Replies with its words as a `Draft`, to change them.
-    DropLater { id: MessageId },
+    DropLater {
+        id: MessageId,
+    },
     /// Tells this person of a message again then, or no longer.
     Remind {
         id: MessageId,
@@ -55,7 +68,9 @@ pub enum Extra {
     },
     /// Makes a file of what the microphone gave: 16-bit samples of one channel, 16 000 in a
     /// second. They go. Replies with `VoiceMade`.
-    FinishVoice { path: String },
+    FinishVoice {
+        path: String,
+    },
     /// Sends a file that `FinishVoice` made.
     SendVoice {
         channel: ChannelId,
@@ -64,7 +79,47 @@ pub enum Extra {
         path: String,
     },
     /// Replies with the path of a spoken message on this phone.
-    HearVoice { id: AttachmentId },
+    HearVoice {
+        id: AttachmentId,
+    },
+    /// Keeps a chat among this person's favourites, or no longer.
+    Favour {
+        channel: ChannelId,
+        on: bool,
+    },
+    /// Keeps a chat in a group, or without one in none.
+    MoveToGroup {
+        channel: ChannelId,
+        #[serde(default)]
+        group: Option<Uuid>,
+    },
+    /// Moves a chat past its neighbour in its group or among the favourites.
+    MoveInGroup {
+        channel: ChannelId,
+        up: bool,
+    },
+    /// Makes a group, with a chat in it if one is given.
+    MakeGroup {
+        name: String,
+        #[serde(default)]
+        channel: Option<ChannelId>,
+    },
+    NameGroup {
+        id: Uuid,
+        name: String,
+    },
+    /// Its chats go back among the others.
+    RemoveGroup {
+        id: Uuid,
+    },
+}
+
+/// Chats that this person keeps together: in a group, or without an `id` as favourites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kin {
+    pub id: Option<Uuid>,
+    pub name: String,
+    pub chats: Vec<ChannelId>,
 }
 
 /// How long a spoken message is, and how loud each part of it, from 0 to 100.

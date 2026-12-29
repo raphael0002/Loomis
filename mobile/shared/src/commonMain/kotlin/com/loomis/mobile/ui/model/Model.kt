@@ -472,6 +472,8 @@ data class ChatsData(
     val saved: Int = 0,
     /** Messages that wait to be sent or are brought back. */
     val waiting: Int = 0,
+    /** The favourites, if there are any, and this person's groups. No chat is in two of them. */
+    val groups: List<Kin> = emptyList(),
     val voice: Boolean = false,
 )
 

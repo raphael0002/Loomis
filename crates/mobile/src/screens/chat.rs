@@ -45,6 +45,7 @@ impl View<'_> {
             voice: self.model.voice_offered(),
             saved: self.model.saved_messages().len(),
             waiting: self.model.scheduled_messages().len() + self.model.reminders().len(),
+            groups: self.kin(),
         }
     }
 

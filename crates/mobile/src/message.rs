@@ -1416,6 +1416,9 @@ pub struct ChatsData {
     /// How many messages wait to be sent or are brought back.
     #[serde(default)]
     pub waiting: usize,
+    /// The favourites, if there are any, and this person's groups. No chat is in two of them.
+    #[serde(default)]
+    pub groups: Vec<Kin>,
 }
 
 /// A channel or a direct chat as lists and headers show it.
