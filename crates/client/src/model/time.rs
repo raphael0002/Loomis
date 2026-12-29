@@ -251,6 +251,7 @@ fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
                     status: Approval::Submitted,
                     note: note.trim().to_owned(),
                     decided_by: None,
+                    minutes: None,
                 },
             );
         }
@@ -259,6 +260,7 @@ fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
                 && week.status.waits()
             {
                 week.status = Approval::Withdrawn;
+                week.minutes = None;
             }
         }
         Op::DecideWeek {
@@ -277,6 +279,7 @@ fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
                     Approval::Rejected
                 };
                 week.decided_by = Some(me);
+                week.minutes = None;
                 note.trim().clone_into(&mut week.note);
             }
         }

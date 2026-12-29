@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, week_start - DATE '1970-01-01' AS \"week_start!\", status, note,\n                   decided_by\n               FROM week_approvals w\n               WHERE status = 'submitted' AND EXISTS (\n                   SELECT 1 FROM UNNEST($1::uuid[], $2::integer[]) AS moved (user_id, day)\n                   WHERE moved.user_id = w.user_id\n                     AND DATE '1970-01-01' + moved.day >= w.week_start\n                     AND DATE '1970-01-01' + moved.day < w.week_start + 7)\n               ORDER BY week_start, user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "week_approvals",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "week_start!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "week_approvals",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "week_approvals",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "decided_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "week_approvals",
+            "name": "decided_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "9bae0dfe89360b53f563af3b4bba10156d34e5e1105c46daf789d99b1c5c4018"
+}

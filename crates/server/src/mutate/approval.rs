@@ -1,7 +1,10 @@
 //! Weekly timesheet approval: a person submits a week, or takes it back, and an admin decides it.
 //! The rules come from `domain::time`; this checks them against stored rows and writes.
+use std::collections::HashMap;
+
 use domain::{APPROVAL_NOTE_MAX, Approval, Day, UserId, can_approve_week, week_start};
 use protocol::{Op, RejectCode, Row, WeekApprovalRow};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{MutationError, Write, reject};
@@ -37,8 +40,36 @@ impl TryFrom<ApprovalRecord> for WeekApprovalRow {
             status: approval(&record.status)?,
             note: record.note,
             decided_by: record.decided_by.map(UserId::from_uuid),
+            minutes: None,
         })
     }
+}
+
+/// All the time in each week that waits to be decided, or only in `user`'s.
+pub(crate) async fn waiting_minutes(
+    tx: &mut PgConnection,
+    user: Option<UserId>,
+) -> Result<HashMap<(UserId, Day), u32>, DbError> {
+    let weeks = sqlx::query!(
+        r#"SELECT w.user_id, w.week_start - DATE '1970-01-01' AS "week_start!",
+               COALESCE(sum(t.minutes), 0) AS "minutes!"
+           FROM week_approvals w
+           LEFT JOIN time_entries t ON t.user_id = w.user_id AND t.archived_at IS NULL
+               AND t.work_date >= w.week_start AND t.work_date < w.week_start + 7
+           WHERE w.status = 'submitted' AND ($1::uuid IS NULL OR w.user_id = $1)
+           GROUP BY w.user_id, w.week_start"#,
+        user.map(UserId::as_uuid)
+    )
+    .fetch_all(tx)
+    .await?;
+    let weeks = weeks.into_iter().map(|week| {
+        let key = (
+            UserId::from_uuid(week.user_id),
+            Day::from_days(week.week_start),
+        );
+        (key, u32::try_from(week.minutes).unwrap_or(u32::MAX))
+    });
+    Ok(weeks.collect())
 }
 
 impl Write {
@@ -151,8 +182,41 @@ impl Write {
         self.notify_week(&[user], kind, (user, monday)).await
     }
 
+    /// Sends the waiting weeks of these people and days again: their time changed after they were
+    /// sent, by a timer that still ran or a task deleted for good.
+    pub(super) async fn waiting_weeks_changed(
+        &mut self,
+        users: &[Uuid],
+        days: &[i32],
+    ) -> Result<(), MutationError> {
+        let weeks = sqlx::query_as!(
+            ApprovalRecord,
+            r#"SELECT user_id, week_start - DATE '1970-01-01' AS "week_start!", status, note,
+                   decided_by
+               FROM week_approvals w
+               WHERE status = 'submitted' AND EXISTS (
+                   SELECT 1 FROM UNNEST($1::uuid[], $2::integer[]) AS moved (user_id, day)
+                   WHERE moved.user_id = w.user_id
+                     AND DATE '1970-01-01' + moved.day >= w.week_start
+                     AND DATE '1970-01-01' + moved.day < w.week_start + 7)
+               ORDER BY week_start, user_id"#,
+            users,
+            days
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for week in weeks {
+            self.approval_changed(week).await?;
+        }
+        Ok(())
+    }
+
     async fn approval_changed(&mut self, record: ApprovalRecord) -> Result<(), MutationError> {
-        let row = WeekApprovalRow::try_from(record)?;
+        let mut row = WeekApprovalRow::try_from(record)?;
+        if row.status.waits() {
+            let weeks = waiting_minutes(&mut self.tx, Some(row.user)).await?;
+            row.minutes = weeks.get(&(row.user, row.week_start)).copied();
+        }
         let entity = approval_key(row.user, row.week_start);
         // No project: an approval belongs to a person, like a membership.
         self.log_in(None, Row::WeekApproval(row), entity).await

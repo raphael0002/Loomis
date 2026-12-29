@@ -41,7 +41,7 @@ mod time;
 mod webhook;
 mod workspace;
 
-pub(crate) use approval::ApprovalRecord;
+pub(crate) use approval::{ApprovalRecord, waiting_minutes};
 pub use import::Imported;
 pub(crate) use planning::NewAttachment;
 

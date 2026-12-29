@@ -98,12 +98,14 @@ import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.entrance
 import com.loomis.mobile.ui.parts.first
+import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.points
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.soft
+import com.loomis.mobile.ui.parts.spokenDuration
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.target
 import com.loomis.mobile.ui.parts.weekSpan
@@ -178,6 +180,7 @@ private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
                 Text(week.user.name, style = type(15.5f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Quiet(weekSpan(week.monday, today), size = 13f)
             }
+            week.minutes?.let { Text(hm(it), Modifier.semantics { contentDescription = spokenDuration(it) }, style = type(17f, Strong, figures = true)) }
         }
         if (week.note.isNotEmpty()) Text(week.note, color = colors.text2, style = type(14f), maxLines = 3, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -792,9 +792,15 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
-        sqlx::query!("DELETE FROM time_entries WHERE issue_id = $1", issue)
-            .execute(&mut *self.tx)
-            .await?;
+        let gone = sqlx::query!(
+            r#"DELETE FROM time_entries WHERE issue_id = $1
+               RETURNING user_id, work_date - DATE '1970-01-01' AS "day!""#,
+            issue
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let (users, days): (Vec<_>, Vec<_>) = gone.iter().map(|e| (e.user_id, e.day)).unzip();
+        self.waiting_weeks_changed(&users, &days).await?;
         sqlx::query!("DELETE FROM notifications WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;

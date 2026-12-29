@@ -1,7 +1,7 @@
 //! Team approvals: everyone's shown week, and any other still waiting (`Timesheet.dc.html:138`).
-//! Other people's hours never reach this app, so the page shows how each week stands, not its time.
+//! A waiting week says how many hours it holds; other people's entries never reach this app.
 use crate::ui::Clickable as _;
-use domain::{Approval, Day, UserId};
+use domain::{Approval, Day, UserId, duration_text};
 use gpui_kit::{
     Div, FocusHandle, FontWeight, Role, SharedString, Stateful, div, prelude::*, relative,
 };
@@ -107,10 +107,19 @@ fn row(
     let page = tokens::page(p.mode);
     let (word, look) = standing(person.status, "Not submitted", &page);
     let other = (person.monday != sheet.monday).then(|| week_text(person.monday));
-    let label = match &other {
-        Some(week) => format!("{}, {week}, {word}", person.name),
-        None => format!("{}, {word}", person.name),
-    };
+    let hours = person.minutes.map(duration_text);
+    let label = [
+        Some(person.name.as_str()),
+        other.as_deref(),
+        hours.as_deref(),
+        Some(word),
+    ];
+    let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let below = [other, hours]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
     let decide = focus
         .filter(|_| person.status.is_some_and(Approval::waits))
         .map(|focus| decision(at, person, focus, p, cx));
@@ -145,11 +154,9 @@ fn row(
                                 .text_color(page.tx)
                                 .child(person.name.clone()),
                         )
-                        .children(
-                            other.map(|week| {
-                                div().text_size(px(12.)).text_color(page.mu).child(week)
-                            }),
-                        ),
+                        .when(!below.is_empty(), |name| {
+                            name.child(div().text_size(px(12.)).text_color(page.mu).child(below))
+                        }),
                 ),
         )
         .child(
