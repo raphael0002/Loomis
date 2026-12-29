@@ -40,4 +40,29 @@ sealed interface Extra : Call {
     @Serializable
     @SerialName("ClosePoll")
     data class ClosePoll(val id: String) : Extra
+
+    /** Sends words when their time comes. */
+    @Serializable
+    @SerialName("SendLater")
+    data class SendLater(val channel: String, val thread: String?, val text: String, val mentions: List<String>, val atMs: Long) : Extra
+
+    /** Gives a message that waits another time. */
+    @Serializable
+    @SerialName("MoveLater")
+    data class MoveLater(val id: String, val atMs: Long) : Extra
+
+    /** Sends a message that waits at once. */
+    @Serializable
+    @SerialName("SendWaiting")
+    data class SendWaiting(val id: String) : Extra
+
+    /** Does not send it. Replies with its words as [Unsent][com.loomis.mobile.ui.model.Unsent]. */
+    @Serializable
+    @SerialName("DropLater")
+    data class DropLater(val id: String) : Extra
+
+    /** Tells this person of a message again then, or no longer. */
+    @Serializable
+    @SerialName("Remind")
+    data class Remind(val id: String, val atMs: Long? = null) : Extra
 }

@@ -5,7 +5,7 @@ use super::{Answer, DONE, Desk, Mail, SIGN_IN, done};
 use crate::{
     message::{Extra, FoundMessages},
     screens::{View, enough},
-    writes::extra_op,
+    writes::{extra_op, waiting_words},
 };
 
 /// What is left of a call once the server has answered, on the thread that has the workspace.
@@ -39,10 +39,27 @@ impl Desk {
         .map(Err)
     }
 
-    fn extra_write(&self, call: Extra) -> Answer {
-        let op = extra_op(&self.live.as_ref().ok_or(SIGN_IN)?.engine, call)?;
-        self.mutate(op.into_iter().collect())?;
-        Ok(DONE)
+    fn extra_write(&mut self, call: Extra) -> Answer {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        // Read before it is gone.
+        let words = match call {
+            Extra::DropLater { id } => Some(waiting_words(engine, id)?),
+            _ => None,
+        };
+        let undone = matches!(
+            call,
+            Extra::MoveLater { .. } | Extra::DropLater { .. } | Extra::Remind { .. }
+        );
+        let ops = extra_op(engine, call)?.into_iter().collect();
+        if !undone {
+            self.mutate(ops)?;
+            return Ok(DONE);
+        }
+        let mut answer = self.edit(ops)?;
+        if let Some(words) = words {
+            answer.value = done(words)?.value;
+        }
+        Ok(answer)
     }
 
     fn search_messages(&self, id: i64, asked: MessageSearch) -> Result<(), String> {

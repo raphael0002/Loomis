@@ -27,7 +27,7 @@ mod time;
 pub(crate) use chat::{
     belong, create_channel, draft, open_direct, read_chat, save_draft, task_from_message,
 };
-pub(crate) use extras::extra_op;
+pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
 pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};

@@ -1413,6 +1413,9 @@ pub struct ChatsData {
     pub voice: bool,
     /// How many messages are kept for later.
     pub saved: usize,
+    /// How many messages wait to be sent or are brought back.
+    #[serde(default)]
+    pub waiting: usize,
 }
 
 /// A channel or a direct chat as lists and headers show it.
@@ -1508,6 +1511,9 @@ pub struct ChatData {
     pub writers: Option<WhoWrites>,
     /// This person's files that are not sent yet.
     pub going: Vec<Going>,
+    /// How many of this person's messages here wait for their time.
+    #[serde(default)]
+    pub waiting: usize,
 }
 
 /// All times are by this device's clock.
@@ -1627,6 +1633,12 @@ pub struct KeptData {
     pub channel: Option<ChannelId>,
     /// The last pinned or kept first.
     pub items: Vec<Kept>,
+    /// Beside what is saved: what this person sends later, and what they are told of again, the
+    /// next one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<Kept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1669,6 +1681,9 @@ pub struct Message {
     pub pinned: bool,
     /// Kept for later.
     pub saved: bool,
+    /// When this person is told of it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_ms: Option<i64>,
     /// The server has not answered yet.
     pub sending: bool,
     pub task: Option<Task>,

@@ -31,6 +31,42 @@ pub enum Extra {
     Vote { id: MessageId, option: u8 },
     /// Nobody can vote any more.
     ClosePoll { id: MessageId },
+    /// Sends words when their time comes.
+    SendLater {
+        channel: ChannelId,
+        #[serde(default)]
+        thread: Option<MessageId>,
+        text: String,
+        #[serde(default)]
+        mentions: Vec<UserId>,
+        at_ms: i64,
+    },
+    /// Gives a message that waits another time.
+    MoveLater { id: MessageId, at_ms: i64 },
+    /// Sends a message that waits at once.
+    SendWaiting { id: MessageId },
+    /// Does not send it. Replies with its words as a `Draft`, to change them.
+    DropLater { id: MessageId },
+    /// Tells this person of a message again then, or no longer.
+    Remind {
+        id: MessageId,
+        #[serde(default)]
+        at_ms: Option<i64>,
+    },
+}
+
+/// A message that waits for its time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub id: MessageId,
+    /// Where it goes; without a message.
+    pub place: Place,
+    /// In one line.
+    pub said: String,
+    pub at_ms: i64,
+    /// Its time came and it could not be sent.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

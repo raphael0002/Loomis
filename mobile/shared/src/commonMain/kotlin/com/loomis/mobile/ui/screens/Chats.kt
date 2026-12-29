@@ -220,10 +220,11 @@ internal fun ChatsScreen(place: Place) {
             }
             if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves()) }
         }
-        if (data.saved > 0) {
+        if (data.saved + data.waiting > 0) {
             item("saved") {
                 Box(moves().padding(top = 14.dp)) {
-                    LinkRow("Saved for later", count(data.saved, "message"), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
+                    val kept = listOfNotNull(count(data.saved, "message").takeIf { data.saved > 0 }, "${data.waiting} with a time".takeIf { data.waiting > 0 })
+                    LinkRow("Saved for later", kept.joinToString(), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
                 }
             }
         }

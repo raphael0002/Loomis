@@ -261,7 +261,7 @@ fn forward(
 }
 
 /// The message `id`, which this person can read, also in an archived channel.
-fn readable(model: &Model, id: MessageId) -> Result<&MessageRow, &'static str> {
+pub(super) fn readable(model: &Model, id: MessageId) -> Result<&MessageRow, &'static str> {
     model.message(id).filter(|row| !row.deleted).ok_or(GONE)
 }
 
@@ -314,7 +314,7 @@ pub(super) fn root_of(
 
 /// `text` as a message keeps it, and whom it mentions. `mentions` says whom each first name means;
 /// one it does not cover means whom it meant in `before`, the message that is edited.
-fn written(
+pub(super) fn written(
     model: &Model,
     view: &View,
     channel: ChannelId,

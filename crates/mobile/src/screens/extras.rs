@@ -1,11 +1,11 @@
 //! What was found in the chats.
 use std::ops::Range;
 
-use domain::{Actor, Room, UserId, can_close_poll, can_vote, poll_open};
+use domain::{Actor, ChannelId, MessageId, Room, UserId, can_close_poll, can_vote, poll_open};
 use protocol::{MessageRow, MessageSearch, MessagesFound};
 
 use super::View;
-use crate::message::{FoundMessage, FoundMessages, Piece, Poll, PollChoice};
+use crate::message::{FoundMessage, FoundMessages, Kept, Piece, Place, Poll, PollChoice, Waiting};
 
 /// How many letters stand before the first word that was looked for.
 const LEAD: usize = 24;
@@ -83,6 +83,40 @@ impl View<'_> {
             can_vote: open && me.is_some_and(|(me, room)| can_vote(me, room)),
             can_end: open && me.is_some_and(|(me, room)| can_close_poll(me, room, row.author)),
         })
+    }
+
+    /// How many messages this person sends later in a chat, or among the answers to `thread`.
+    pub(super) fn waiting_here(&self, channel: ChannelId, thread: Option<MessageId>) -> usize {
+        let waiting = self.model.scheduled_messages().into_iter();
+        waiting
+            .filter(|row| row.channel == channel && row.thread == thread)
+            .count()
+    }
+
+    /// What this person sends later.
+    pub(super) fn waiting(&self) -> Vec<Waiting> {
+        let waiting = self.model.scheduled_messages().into_iter();
+        let waiting = waiting.filter_map(|row| {
+            let channel = self.model.channel(row.channel)?;
+            Some(Waiting {
+                id: row.id,
+                place: Place {
+                    message: None,
+                    ..self.place(channel, row.thread, row.id)
+                },
+                said: self.read(&row.text, &row.mentions, false).line.clone(),
+                at_ms: row.send_ms,
+                failed: row.failed,
+            })
+        });
+        waiting.collect()
+    }
+
+    /// The messages this person is told of again.
+    pub(super) fn reminders(&self) -> Vec<Kept> {
+        let reminders = self.model.reminders().into_iter();
+        let rows = reminders.filter_map(|reminder| self.model.message(reminder.message));
+        rows.filter_map(|row| self.kept(row)).collect()
     }
 
     fn kept_here(&self, asked: &MessageSearch) -> Vec<&MessageRow> {

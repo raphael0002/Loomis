@@ -83,13 +83,14 @@ internal fun WriteBar(
     modifier: Modifier = Modifier,
     focus: FocusRequester = remember { FocusRequester() },
     gap: Dp = 8.dp,
+    onLater: (() -> Unit)? = null,
     start: @Composable () -> Unit = {},
 ) {
     val under = WindowInsets.navigationBars.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
     Row(modifier.padding(bottom = max(14.dp, under)), Arrangement.spacedBy(gap), Alignment.Bottom) {
         start()
         SoftField(words, hint, Modifier.weight(1f).focusRequester(focus))
-        SendButton(ready && words.text.isNotBlank(), "Send", onSend)
+        SendButton(ready && words.text.isNotBlank(), "Send", onLater, onSend)
     }
 }
 

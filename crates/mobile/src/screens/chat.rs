@@ -44,6 +44,7 @@ impl View<'_> {
                 .is_some_and(|me| can_create_channel(&me, ChannelKind::Private)),
             voice: self.model.voice_offered(),
             saved: self.model.saved_messages().len(),
+            waiting: self.model.scheduled_messages().len() + self.model.reminders().len(),
         }
     }
 
@@ -205,6 +206,7 @@ impl View<'_> {
             typing: typing.into_iter().map(|user| self.first(user)).collect(),
             people: self.people(self.model.channel_readers(channel)),
             can_post: me.is_some_and(|me| can_post(&me, place)),
+            waiting: self.waiting_here(channel, thread),
             // They wait beside the model.
             going: Vec::new(),
         })
@@ -246,6 +248,8 @@ impl View<'_> {
         Some(KeptData {
             channel: Some(channel),
             items: pins.filter_map(|row| self.kept(row)).collect(),
+            waiting: Vec::new(),
+            reminders: Vec::new(),
         })
     }
 
@@ -256,10 +260,12 @@ impl View<'_> {
         KeptData {
             channel: None,
             items: rows.filter_map(|row| self.kept(row)).collect(),
+            waiting: self.waiting(),
+            reminders: self.reminders(),
         }
     }
 
-    fn kept(&self, row: &MessageRow) -> Option<Kept> {
+    pub(super) fn kept(&self, row: &MessageRow) -> Option<Kept> {
         let channel = self.model.channel(row.channel)?;
         let room = self.model.room(row.channel)?;
         Some(Kept {
@@ -323,6 +329,7 @@ impl View<'_> {
             decided: row.decided.is_some(),
             pinned: row.pinned.is_some(),
             saved: self.model.is_saved(row.id),
+            remind_ms: self.model.reminder(row.id),
             sending: self.model.delivery(row) == Delivery::Sending,
             task: row.card.and_then(|card| self.known(card)),
             poll: self.poll(row, me.as_ref().map(|me| (me, room))),
@@ -420,7 +427,7 @@ impl View<'_> {
         reactions
     }
 
-    fn read(&self, text: &str, mentions: &[UserId], shout: bool) -> Arc<Text> {
+    pub(super) fn read(&self, text: &str, mentions: &[UserId], shout: bool) -> Arc<Text> {
         self.texts.read(
             text,
             shout,

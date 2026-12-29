@@ -68,6 +68,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.CallWent
 import com.loomis.mobile.ui.model.ChannelKind
@@ -210,6 +211,11 @@ private sealed interface ChatOver {
     data object Writers : ChatOver
     data object Pins : ChatOver
     data object Poll : ChatOver
+    data class Remind(val message: Message) : ChatOver
+
+    /** When the words are sent. */
+    data object Later : ChatOver
+    data object Waiting : ChatOver
 }
 
 /** Goes to a message wherever it is, and remembers the way back. */
@@ -281,6 +287,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     val loomis = actions.loomis
     val haptics = LocalHaptics.current
     val phone = LocalPhone.current
+    val here = LocalHere.current
     val prefs = LocalPrefs.current
     val browser = LocalUriHandler.current
     val still = LocalReducedMotion.current
@@ -452,6 +459,35 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
     }
 
+    /** Asks when to send what is written: only words can wait. */
+    fun askLater() {
+        if (about != null || linked?.let { it.second in words.text } == true) return actions.refuse("Only words can wait. Take off the task or the reply first.")
+        haptics.dragStart()
+        sheets.show(ChatOver.Later)
+    }
+
+    fun later(ms: Long) {
+        val text = words.text.trim().toString()
+        val names = mentioned(text, people, picked)
+        if (text.isEmpty() || sending.busy) return
+        words.clearText()
+        picked = emptyList()
+        val back = {
+            if (words.text.isEmpty()) {
+                words.setTextAndPlaceCursorAtEnd(text)
+                picked = names
+            }
+        }
+        sending.send(Extra.SendLater(channel, thread, text, names, ms), "It is sent ${atText(ms, here)}", back) { haptics.confirm() }
+    }
+
+    /** Puts words back into the field, under what stands there. */
+    fun rewrite(old: Unsent) {
+        words.setTextAndPlaceCursorAtEnd(listOf(words.text.toString(), old.text).filter { it.isNotBlank() }.joinToString("\n"))
+        picked = picked + old.mentions
+        write.value = true
+    }
+
     /** Brings back what a file replied to, unless another reply has begun. Behind a message being changed it waits. */
     fun answer(message: String?, silent: Boolean) {
         if (message == null) return
@@ -521,6 +557,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         override fun who(message: Message) = sheets.show(ChatOver.Who(message))
         override fun forward(message: Message) = sheets.show(ChatOver.Forward(message))
         override fun task(message: Message) = sheets.show(ChatOver.ToTask(message))
+        override fun remind(message: Message) = sheets.show(ChatOver.Remind(message))
         override fun unread(message: Message) {
             held = true
             actions.send(Call.UnreadFrom(message.id), "Unread from here")
@@ -591,6 +628,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 },
             ) { if (edits) stopEdit() else about = null }
         }
+        if (data != null && data.waiting > 0) WaitingLine(data.waiting) { sheets.show(ChatOver.Waiting) }
         val name = data?.chat?.let { it.person?.first ?: it.name }.orEmpty()
         WriteBar(
             words,
@@ -600,6 +638,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             Modifier.padding(start = 6.dp, top = 8.dp, end = 10.dp),
             focus,
             gap = 2.dp,
+            onLater = if (edits) null else ::askLater,
         ) {
             IconAction(Icons.Attach, "Attach", { sheets.show(ChatOver.Attach) }, size = 25.dp)
             IconAction(Icons.Smile, "Emoji", { sheets.show(ChatOver.Smile) }, size = 24.dp)
@@ -656,6 +695,9 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             ChatOver.Bell -> if (data != null) BellSheet(data, { sheets.show(ChatOver.Writers) }, sheets::closed)
             ChatOver.Writers -> data?.writers?.let { WritersSheet(channel, it, sheets::closed) }
             ChatOver.Poll -> PollSheet(channel, thread, sheets::closed)
+            is ChatOver.Remind -> RemindSheet(sheet.message, sheets::closed)
+            ChatOver.Later -> WhenSheet("Send later", "Send it then", null, ::later, sheets::closed)
+            ChatOver.Waiting -> WaitingSheet(channel, thread, { old -> stopEdit { rewrite(old) } }, sheets::closed)
             ChatOver.Pins -> KeptSheet(channel, deeds::jump, sheets::closed)
         }
     }

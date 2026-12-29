@@ -21,6 +21,10 @@ data class FoundMessage(val place: Place, val author: Person? = null, val text: 
 @Serializable
 data class Piece(val text: String, val hit: Boolean = false)
 
+/** A message that waits for its time to be sent; [failed] when that came and it could not be. */
+@Serializable
+data class Waiting(val id: String, val place: Place, val said: String, val atMs: Long, val failed: Boolean = false)
+
 /** A poll under its question, as it stands for this person. */
 @Immutable
 @Serializable

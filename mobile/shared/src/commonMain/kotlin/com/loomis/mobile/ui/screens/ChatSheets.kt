@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.ChannelKind
@@ -79,6 +80,7 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import com.loomis.mobile.ui.model.Unsent
 
 /** How many places a message goes to at once; the core checks it too. */
 private const val FORWARD_MAX = 5
@@ -101,6 +103,7 @@ internal interface Deeds {
     fun more(message: Message)
     fun forward(message: Message)
     fun task(message: Message)
+    fun remind(message: Message)
     fun unread(message: Message)
     fun follow(link: Follow)
 }
@@ -160,6 +163,10 @@ internal fun MessageSheet(message: Message, data: ChatData, deeds: Deeds, onClos
                 SheetRow(if (message.saved) "Remove from saved" else "Save for later", mark = { Sign(Icons.Keep) }, onClick = after {
                     actions.send(Call.SaveMessage(message.id, !message.saved), if (message.saved) "Removed from saved" else "Saved. Find it at the top of Chat")
                 })
+            }
+            if (real) {
+                SheetRow(if (message.remindMs == null) "Remind me" else "Change the reminder", message.remindMs?.let { atText(it, LocalHere.current).replaceFirstChar(Char::uppercase) }, mark = { Sign(Icons.Clock) }, onClick = after { deeds.remind(message) })
+                if (message.remindMs != null) SheetRow("Remove the reminder", mark = { Sign(Icons.Clock) }, onClick = after { actions.send(Extra.Remind(message.id), "Reminder removed") })
             }
             if (message.canMark) {
                 if (message.task == null) SheetRow("Make a task", mark = { Sign(Icons.Tasks) }, onClick = after { deeds.task(message) })
@@ -297,10 +304,11 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
     val go = LocalGo.current
     val actions = LocalActions.current
     val all by actions.loomis.kept.collectAsStateWithLifecycle()
-    val items = all[channel]?.items
+    val data = all[channel]
+    val items = data?.items
     Sheet(if (channel == null) "Saved for later" else "Pinned messages", onClosed) { close ->
         if (items == null) return@Sheet Loading()
-        if (items.isEmpty()) {
+        if (items.isEmpty() && data.waiting.isEmpty() && data.reminders.isEmpty()) {
             return@Sheet if (channel == null) {
                 Empty(Icons.Keep, "Nothing saved", "Hold a message and choose Save for later.")
             } else {
@@ -308,6 +316,26 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
             }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+            if (data.waiting.isNotEmpty()) item("waiting") { Quiet("To be sent", Modifier.padding(top = 6.dp).semantics { heading() }, 13.5f) }
+            items(data.waiting, key = { "waiting ${it.id}" }) { one ->
+                WaitingRow(one, where = true) { old ->
+                    close()
+                    // It goes on where it was written, under what stands there.
+                    actions.send(Call.Draft(one.place.channel, one.place.thread)) { reply ->
+                        val draft = reply.read(Unsent.serializer()) ?: Unsent()
+                        val text = listOf(draft.text, old.text).filter { it.isNotBlank() }.joinToString("\n")
+                        actions.send(Call.SaveDraft(one.place.channel, one.place.thread, draft.copy(text = text, mentions = draft.mentions + old.mentions))) { go.chat(one.place.channel, one.place.thread) }
+                    }
+                }
+            }
+            if (data.reminders.isNotEmpty()) item("reminders") { Quiet("Reminders", Modifier.padding(top = 14.dp).semantics { heading() }, 13.5f) }
+            items(data.reminders, key = { "reminder ${it.message.id}" }) { kept ->
+                KeptRow(kept, true, {
+                    close()
+                    go.chat(kept.place.channel, kept.place.thread, kept.message.id)
+                }, kept.message.remindMs) { actions.send(Extra.Remind(kept.message.id), "Reminder removed") }
+            }
+            if (items.isNotEmpty() && (data.waiting.isNotEmpty() || data.reminders.isNotEmpty())) item("saved") { Quiet("Saved", Modifier.padding(top = 14.dp).semantics { heading() }, 13.5f) }
             items(items, key = { it.message.id }) { kept ->
                 KeptRow(kept, channel == null, {
                     close()
@@ -326,7 +354,7 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
 }
 
 @Composable
-private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -> Unit) {
+private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, told: Long? = null, onDrop: () -> Unit) {
     val colors = LoomisTheme.colors
     val message = kept.message
     Row(Modifier.fillMaxWidth().underline().padding(vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
@@ -335,7 +363,7 @@ private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -
             val where = if (saved) ", ${kept.place.name}" else ""
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message.author?.first ?: "Former member", style = type(14f, Strong), maxLines = 1)
-                Quiet(moment(message.createdMs, LocalHere.current) + where, size = 12.5f)
+                Quiet((told?.let { atText(it, LocalHere.current).replaceFirstChar(Char::uppercase) } ?: moment(message.createdMs, LocalHere.current)) + where, size = 12.5f)
             }
             Text(message.said, color = colors.text2, style = type(14.5f), maxLines = 4, overflow = TextOverflow.Ellipsis)
             Row(Modifier.offset(x = (-12).dp)) {
