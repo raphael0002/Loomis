@@ -171,6 +171,8 @@ internal fun Modifier.press(
     enabled: Boolean = true,
     label: String? = null,
     role: Role = Role.Button,
+    holdLabel: String? = null,
+    onHold: (() -> Unit)? = null,
 ): Modifier {
     val touch = remember { MutableInteractionSource() }
     val down by touch.collectIsPressedAsState()
@@ -181,7 +183,7 @@ internal fun Modifier.press(
         scaleY = size.value
     }
         .then(if (focused) Modifier.border(2.5.dp, LoomisTheme.colors.accent, shape) else Modifier)
-        .combinedClickable(touch, null, enabled, label, role, onClick = onClick)
+        .combinedClickable(touch, null, enabled, label, role, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = onClick)
 }
 
 /** A row that lights up under the finger instead. */

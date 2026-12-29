@@ -5,3 +5,4 @@
 !.sqlx
 !crates
 !migrations
+!vendor

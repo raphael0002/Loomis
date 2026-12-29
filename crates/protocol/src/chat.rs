@@ -1,8 +1,12 @@
 //! Chat on the wire: channels, their people, messages, and what is only live.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, UserId,
+    AttachmentId, ChannelId, ChannelKind, IssueId, MessageId, NotificationId, Notify, Shout,
+    UserId, WorkspaceId, Writers,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{CallRecord, Secret};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelRow {
@@ -17,6 +21,28 @@ pub struct ChannelRow {
     pub created_ms: i64,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub writers: Writers,
+    /// People talk in it. It holds messages as any other, which is all an older app shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice: bool,
+    /// Most people in its call, where that is fewer than `domain::VOICE_MAX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_places: Option<u8>,
+}
+
+/// `POST /voice/join`: a pass into a voice channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinVoice {
+    pub workspace: WorkspaceId,
+    pub channel: ChannelId,
+}
+
+/// Where the call is and what lets this person in, for one minute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicePass {
+    pub url: String,
+    pub pass: Secret,
 }
 
 /// Someone in a channel; everyone who reads the channel gets it.
@@ -26,6 +52,12 @@ pub struct ChannelMemberRow {
     pub user: UserId,
     #[serde(default)]
     pub removed: bool,
+    /// Chosen to write where [`Writers::Chosen`] do.
+    #[serde(default)]
+    pub writes: bool,
+    /// Named to moderate the channel and its calls, as whoever made it does without this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
 }
 
 /// How far someone has read; only they get it, and in a direct channel the other person too.
@@ -35,6 +67,9 @@ pub struct ChannelReadRow {
     pub user: UserId,
     /// The number of the last message they read; 0 for none.
     pub up_to: i64,
+    /// They marked it unread from there: it counts although it is lower than before.
+    #[serde(default)]
+    pub back: bool,
 }
 
 /// What someone hears about a channel; only they get it.
@@ -43,6 +78,12 @@ pub struct ChannelNotifyRow {
     pub channel: ChannelId,
     pub user: UserId,
     pub notify: Notify,
+    /// Until then they hear nothing about it. Server time, milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_until_ms: Option<i64>,
+    /// Calls into it do not ring.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rings_off: bool,
 }
 
 /// A message with everything on it, so one row always shows it as it is now. A deleted one keeps
@@ -59,6 +100,20 @@ pub struct MessageRow {
     /// The message this one answers, itself not an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<MessageId>,
+    /// The message it replies to: in the same channel, and in the same thread if it is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shout: Option<Shout>,
+    /// What happened, for a line that nobody wrote; `text` says it for apps that do not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<MessageEvent>,
+    /// The call that a [`MessageEvent::Call`] is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Box<CallRecord>>,
+    /// What it asks everyone; `text` is the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<Poll>>,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +163,10 @@ impl MessageRow {
             text: String::new(),
             edited_ms: None,
             deleted: true,
+            reply_to: None,
+            shout: None,
+            call: None,
+            poll: None,
             mentions: Vec::new(),
             files: Vec::new(),
             card: None,
@@ -120,6 +179,18 @@ impl MessageRow {
     }
 }
 
+/// Something that happened in a channel. It tells nobody and counts as nothing unread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageEvent {
+    /// The author pinned the message in `reply_to`.
+    Pin,
+    /// The author began the call in [`MessageRow::call`].
+    Call,
+    /// An event from a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A file on a message (metadata only; bytes come through a signed link).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageFile {
@@ -127,6 +198,17 @@ pub struct MessageFile {
     pub name: String,
     pub size: u64,
     pub mime: String,
+    /// It is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceNote>,
+}
+
+/// What is shown of a spoken message before it is heard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceNote {
+    pub ms: u32,
+    /// How loud each part of it is, from 0 to 100.
+    pub bars: Vec<u8>,
 }
 
 /// Who pinned a message or marked it as a decision, and when.
@@ -139,7 +221,7 @@ pub struct Mark {
 /// Everyone who answered a message with one emoji.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReaction {
-    /// One of `domain::MESSAGE_EMOJI`.
+    /// One `domain::message_emoji` knows.
     pub emoji: String,
     pub users: Vec<UserId>,
 }
@@ -153,6 +235,101 @@ pub struct SharedMessage {
     pub author: UserId,
     /// What it said when it was passed on.
     pub text: String,
+    /// When it was written. Server time, milliseconds since 1970; `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<i64>,
+    /// Its files; whoever reads the message that passes it on may open them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MessageFile>,
+}
+
+/// A question to everyone in a channel, with how it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<PollOption>,
+    /// Whether one person may choose several.
+    #[serde(default)]
+    pub many: bool,
+    /// Whether nobody sees who chose what.
+    #[serde(default)]
+    pub secret: bool,
+    /// Server time, milliseconds since 1970.
+    #[serde(default)]
+    pub ends_ms: Option<i64>,
+    /// Someone ended it before its time.
+    #[serde(default)]
+    pub closed: bool,
+    /// How many people voted.
+    #[serde(default)]
+    pub voters: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub text: String,
+    #[serde(default)]
+    pub votes: u32,
+    /// Who chose it, in the order they did. In a secret poll the reader alone, if they did.
+    #[serde(default)]
+    pub users: Vec<UserId>,
+}
+
+/// A message that is sent later, for its author alone; the message will have the same id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMessageRow {
+    pub id: MessageId,
+    pub user: UserId,
+    pub channel: ChannelId,
+    #[serde(default)]
+    pub thread: Option<MessageId>,
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<UserId>,
+    /// Server time, milliseconds since 1970.
+    pub send_ms: i64,
+    /// Its time came and it could not be sent.
+    #[serde(default)]
+    pub failed: bool,
+    /// Sent, or taken back.
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// When someone wants to be told of a message again; only they get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderRow {
+    pub message: MessageId,
+    pub channel: ChannelId,
+    pub user: UserId,
+    /// Server time, milliseconds since 1970.
+    pub at_ms: i64,
+    /// It came, or was taken back.
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// How someone sorts their channels. One in neither stands where it would without.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLayout {
+    #[serde(default)]
+    pub favourites: Vec<ChannelId>,
+    #[serde(default)]
+    pub groups: Vec<ChannelGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub channels: Vec<ChannelId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLayoutRow {
+    /// Whose it is; only they get it.
+    pub user: UserId,
+    pub layout: ChannelLayout,
 }
 
 /// A message someone keeps for later; only they get it.
@@ -173,6 +350,12 @@ pub enum ChatNoticeKind {
     Mention,
     /// It answers their message.
     Reply,
+    /// It tells everyone in the channel, or those who are online.
+    Shout,
+    /// Their call was not taken; the message is the line about the call.
+    MissedCall,
+    /// They asked to be told of it again.
+    Reminder,
     /// A kind from a newer server.
     #[serde(other)]
     Unknown,
@@ -214,6 +397,33 @@ pub enum MessageScope {
     Exactly { ids: Vec<MessageId> },
     #[serde(other)]
     Unknown,
+}
+
+/// `POST /workspaces/{id}/message-search`: messages with these words, or by someone or with files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSearch {
+    pub text: String,
+    #[serde(default)]
+    pub channel: Option<ChannelId>,
+    #[serde(default)]
+    pub from: Option<UserId>,
+    /// Only messages that have files.
+    #[serde(default)]
+    pub files: bool,
+    /// Written before this time, milliseconds since 1970.
+    #[serde(default)]
+    pub before_ms: Option<i64>,
+    /// As many of the newest are left out.
+    #[serde(default)]
+    pub skip: u32,
+}
+
+/// The newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesFound {
+    pub messages: Vec<MessageRow>,
+    /// There are older ones.
+    pub more: bool,
 }
 
 #[cfg(test)]

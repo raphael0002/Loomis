@@ -1,6 +1,7 @@
 //! The company calendar in General (`Settings.dc.html:122`): the days the company works, how long
 //! one is, and its days off. The timeline skips the other days.
-use std::rc::Rc;
+use crate::ui::Clickable as _;
+use std::{collections::HashSet, rc::Rc};
 
 use domain::{Day, can_run_workspace, check_work_week, day_off_name};
 use gpui_kit::{
@@ -11,9 +12,10 @@ use protocol::{CalendarRow, Op};
 use super::{
     super::{
         Workspace,
+        confirm::{self, Question},
         panel::Aim,
         picker::{Picker, Typed, Value},
-        planning::{LONG_MONTHS, WEEKDAYS, plain, today, weekday},
+        planning::{WEEKDAYS, full_date, plain, today},
     },
     kit,
 };
@@ -31,20 +33,7 @@ fn hours(minutes: u16) -> String {
     format!("{} hours", f32::from(minutes) / 60.)
 }
 
-/// "Thursday, December 24", with the year when it is not this one.
-fn full_date(day: Day) -> String {
-    let (year, month, date) = day.ymd();
-    let at = |index: i64| usize::try_from(index).unwrap_or(0);
-    let weekday = WEEKDAYS[at(weekday(day).into()).min(6)];
-    let month = LONG_MONTHS[at(i64::from(month) - 1).min(11)];
-    if year == today().ymd().0 {
-        format!("{weekday}, {month} {date}")
-    } else {
-        format!("{weekday}, {month} {date}, {year}")
-    }
-}
-
-/// A day off typed as "2026-12-24 Office closed".
+/// A day off as its date and name, such as "2026-12-24 Office closed".
 fn parse_day_off(text: &str) -> Option<(Day, &str)> {
     let (day, name) = text.trim().split_once(' ')?;
     Some((day.parse().ok()?, day_off_name(name).ok()?))
@@ -63,6 +52,23 @@ impl Workspace {
         if let Some(step) = self.edit(vec![op], cx) {
             self.show_undo(done, step, cx);
         }
+    }
+
+    fn ask_to_remove_day_off(day: Day, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Remove the day off \u{201c}{name}\u{201d}?"),
+            text: format!(
+                "{} counts as a normal day again for everyone. You can add it back.",
+                full_date(day)
+            ),
+            verb: "Remove day off",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let op = Op::SetDayOff { day, name: None };
+            this.change_calendar(op, format!("{name} removed"), cx);
+        };
+        confirm::ask(question, yes, window, cx);
     }
 
     fn toggle_work_day(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -118,10 +124,32 @@ impl Workspace {
                 let (day, name) = parse_day_off(query)?;
                 Some(format!("{name}, {}", full_date(day)))
             }),
-            hint: "Type its date and name, such as 2026-12-24 Office closed.",
+            hint: "Pick the day and type its name, such as Office closed.",
+        };
+        let taken: HashSet<Day> = {
+            let model = self.engine.model();
+            model
+                .calendar()
+                .days_off
+                .iter()
+                .map(|off| off.day)
+                .collect()
+        };
+        let free = Rc::new(move |day| !taken.contains(&day));
+        // The next day that can still be one.
+        let first = (0..366).map(|by| today().plus(by)).find(|day| free(*day));
+        // A name may come with its own date in front.
+        let join = |text: &str, day: Day| {
+            if parse_day_off(text).is_some() {
+                text.to_owned()
+            } else {
+                format!("{day} {text}")
+            }
         };
         self.show_picker(Aim::DayOff, window, cx, |window, cx| {
-            Picker::new("Add a day off", Vec::new(), None, window, cx).typed(typed)
+            Picker::new("Name of the day off", Vec::new(), None, window, cx)
+                .typed(typed)
+                .on_day(first.unwrap_or_else(today), free, join, cx)
         });
     }
 
@@ -163,7 +191,7 @@ fn week(
             .font_weight(FontWeight::MEDIUM)
             .when(may, |day| {
                 day.tab_index(0)
-                    .cursor_pointer()
+                    .clickable()
                     .focus_visible(|day| day.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_work_day(at, cx)))
             })
@@ -199,12 +227,8 @@ pub(super) fn section(
         line.when(may, |line| {
             let label = format!("Remove {}", off.name);
             let id = format!("remove-day-off-{at}");
-            let remove = move |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-                let op = Op::SetDayOff {
-                    day: off.day,
-                    name: None,
-                };
-                this.change_calendar(op, format!("{} removed", off.name), cx);
+            let remove = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                Workspace::ask_to_remove_day_off(off.day, off.name.clone(), window, cx);
             };
             line.child(kit::button(id, label, page, remove, cx).child("Remove"))
         })

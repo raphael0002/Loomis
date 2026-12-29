@@ -1,5 +1,6 @@
 //! The log bar: a task, a note, a day and how long (`Timesheet.dc.html:123`), and the menus that
 //! pick a task.
+use crate::ui::Clickable as _;
 use std::collections::HashSet;
 
 use domain::{Action, IssueId, NOTE_MAX, StatusCategory, parse_day_time, total_text};
@@ -22,6 +23,7 @@ use super::{
     weekday,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::{design, px},
     theme,
@@ -224,10 +226,11 @@ pub(super) fn task_menu(
             }))
         })
         .collect();
-    drop_menu(title, 310., page, cx)
-        .max_h(px(380.))
-        .overflow_y_scroll()
-        .children(rows)
+    drop_menu(title, 310., page, cx).child(
+        Scroller::new("sheet-tasks", Role::Group, title, page.menu)
+            .most(px(380.))
+            .children(rows),
+    )
 }
 
 fn day_menu(
@@ -300,7 +303,7 @@ fn task_button(
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(page.tx)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |button| button.bg(hov))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(|this, event, window, cx| {

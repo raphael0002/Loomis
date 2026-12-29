@@ -1,8 +1,9 @@
-//! The people offered after `@` in a comment, a message or a reply, and in the chat the tasks after
-//! `#`, at the text cursor. The field keeps the focus: Up and Down choose, Enter and Tab write the choice, Esc closes the list.
+//! The people offered after `@` in a comment, a message or a reply, in the chat the tasks after
+//! `#`, emoji by name after `:`, and in an empty message what can be made after `/`, at the text
+//! cursor. The field keeps the focus: Up and Down choose, Enter and Tab write the choice, Esc closes the list.
 use std::ops::Range;
 
-use domain::{ChannelId, IssueId, UserId, mention_at, mention_handle};
+use domain::{ChannelId, IssueId, PictureId, Shout, UserId, mention_at, mention_handle};
 use gpui_kit::{
     AnyElement, Bounds, Entity, EntityId, Focusable, KeyContext, MouseButton, Pixels, SharedString,
     Stateful, StatefulInteractiveElement as _, Window, actions, anchored,
@@ -12,9 +13,18 @@ use gpui_kit::{
 };
 
 use super::{
-    CONTEXT, Workspace, conversation, menu, planning::issue_key, project_header::avatar_slots,
+    CONTEXT, Workspace,
+    chat::{self, Slash},
+    emoji, menu,
+    planning::issue_key,
+    project_header::avatar_slots,
 };
-use crate::{scale::px, theme, ui::tokens};
+use crate::{
+    icons::Icon,
+    scale::px,
+    theme,
+    ui::{self, tokens},
+};
 
 actions!(mention, [Up, Down, Choose, Close]);
 
@@ -25,11 +35,14 @@ const LISTED: usize = 6;
 const WIDTH: f32 = 280.;
 /// In the chat, where a face or a task's key and a job stand beside the name.
 const CHAT_WIDTH: f32 = 320.;
-/// A full list: six 34 px rows in a 5 px margin and a border. A shorter one opens on the same side, so
+/// A full list: six rows, two of them 44 px and the others 34, in a 5 px margin and a border. A shorter one opens on the same side, so
 /// it stays put while typing narrows it.
-const TALLEST: f32 = 216.;
+const TALLEST: f32 = 236.;
 
-/// The `@` or `#` being completed.
+/// Letters after `:` before emoji are offered: "10:3" and ":)" are not the start of one.
+const EMOJI_LETTERS: usize = 2;
+
+/// The `@`, `#`, `:` or `/` being completed.
 pub(super) struct Mention {
     field: EntityId,
     /// Where the sign stands in the field's text.
@@ -50,6 +63,38 @@ enum Place {
 enum Sign {
     Person,
     Task,
+    Emoji,
+    /// The dialogs of the chat, opened from its field.
+    Slash,
+}
+
+/// What `/` opens, and what that does.
+const SLASHES: [(&str, &str, Slash); 4] = [
+    ("/task", "Make a new task", Slash::Task),
+    ("/remind", "Be reminded of the last message", Slash::Remind),
+    ("/call", "Start a call here", Slash::Call),
+    ("/poll", "Ask everyone to choose", Slash::Poll),
+];
+
+/// `/` and letters that are all of `text`: a path or a date is no command.
+fn slash_at(text: &str, cursor: usize) -> Option<(Range<usize>, String)> {
+    let written = text.strip_prefix('/').filter(|_| cursor == text.len())?;
+    let letters = written.chars().all(|c| c.is_ascii_alphabetic());
+    letters.then(|| (0..cursor, written.to_lowercase()))
+}
+
+/// The emoji being named at `cursor`: where its `:` and what follows stand, and that text.
+fn emoji_at(text: &str, cursor: usize) -> Option<(Range<usize>, String)> {
+    let before = text.get(..cursor)?;
+    let at = before.rfind(':')?;
+    let written = &before[at + 1..];
+    let starts = before[..at]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-');
+    let whole = written.len() >= EMOJI_LETTERS && written.chars().all(named);
+    (starts && whole).then(|| (at..cursor, written.to_lowercase()))
 }
 
 /// The task being named at `cursor`: where its `#` and what follows stand, and that text.
@@ -103,10 +148,16 @@ impl Field {
             return None;
         }
         let person = mention_at(&text, cursor).map(|(at, text)| (at, text, Sign::Person));
-        person.or_else(|| {
-            let task = task_at(&text, cursor).filter(|_| tasks);
-            task.map(|(at, text)| (at, text, Sign::Task))
-        })
+        person
+            .or_else(|| {
+                let slash = slash_at(&text, cursor).filter(|_| tasks);
+                slash.map(|(at, text)| (at, text, Sign::Slash))
+            })
+            .or_else(|| {
+                let task = task_at(&text, cursor).filter(|_| tasks);
+                task.map(|(at, text)| (at, text, Sign::Task))
+            })
+            .or_else(|| emoji_at(&text, cursor).map(|(at, text)| (at, text, Sign::Emoji)))
     }
 
     /// Where the text at `at` was last drawn.
@@ -149,11 +200,25 @@ impl Field {
 /// Everyone a handle mentions, as two people can share one and it then notifies both; or a task.
 struct Offer {
     names: String,
-    /// What is written: "@asha", or "WEB-102".
+    /// What is written: "@asha", "WEB-102", or the emoji itself.
     text: String,
     /// What stands before the name in the chat.
-    face: Option<(UserId, Option<usize>)>,
+    face: Option<(UserId, Option<ui::Face>)>,
+    /// Of an emoji of the workspace's own.
+    picture: Option<PictureId>,
     hint: String,
+    /// What is written comes first, with what it does under it.
+    two_lines: bool,
+}
+
+impl Offer {
+    fn label(&self) -> String {
+        if self.two_lines {
+            format!("{}, {}, {}", self.text, self.names, self.hint)
+        } else {
+            self.names.clone()
+        }
+    }
 }
 
 /// The list as it is now.
@@ -255,6 +320,8 @@ impl Workspace {
         let offers = match sign {
             Sign::Person => self.offers(place, &written),
             Sign::Task => self.tasks_offered(&written),
+            Sign::Emoji => self.emoji_offered(place, &written, window),
+            Sign::Slash => self.slashes_offered(field.id(), &written),
         };
         // A handle written out in full leaves nothing to choose, and Enter sends.
         if offers.is_empty() || matches!(&offers[..], [only] if only.is(&written)) {
@@ -314,14 +381,52 @@ impl Workspace {
                         text.clone()
                     },
                     text,
+                    two_lines: false,
+                    picture: None,
                     face: chat.then(|| (member.user, slots.get(&member.user).copied())),
                 });
             }
         }
         // A handle written out in full comes first: Enter must not swap it for someone else.
         offers.sort_by_key(|offer| !offer.is(written));
-        offers.truncate(LISTED);
+        let everyone = match place {
+            Place::Chat(channel) if chat::may_shout(&model, channel) => {
+                shouts(&model, channel, written)
+            }
+            _ => Vec::new(),
+        };
+        offers.truncate(LISTED - everyone.len());
+        offers.extend(everyone);
         offers
+    }
+
+    /// The emoji `written` may name, in this person's skin tone.
+    /// The emoji `written` may name; in the chat the workspace's own come first.
+    fn emoji_offered(&self, place: Place, written: &str, window: &Window) -> Vec<Offer> {
+        let model = self.engine.model();
+        let own = model.workspace().into_iter().flat_map(|row| &row.emoji);
+        let own = own.filter(|own| matches!(place, Place::Chat(_)) && own.name.contains(written));
+        let own = own.map(|own| Offer {
+            names: own.name.replace('_', " "),
+            hint: String::new(),
+            text: format!(":{}:", own.name),
+            face: None,
+            picture: Some(own.picture),
+            two_lines: false,
+        });
+        let tone = self.engine.tone();
+        let undrawn = super::emoji::undrawn(window);
+        let found = client::emoji::search(written, LISTED + undrawn.len()).into_iter();
+        let found = found.filter(|emoji| !undrawn.contains(&emoji.glyph));
+        let found = found.map(|emoji| Offer {
+            names: emoji.name.to_owned(),
+            hint: format!(":{}:", emoji.code),
+            text: client::emoji::toned(emoji.glyph, tone).to_owned(),
+            face: None,
+            picture: None,
+            two_lines: false,
+        });
+        own.chain(found).take(LISTED).collect()
     }
 
     /// The tasks `written` may name, by key or title, the newest first.
@@ -345,8 +450,27 @@ impl Workspace {
             hint: String::new(),
             text: key,
             face: None,
+            picture: None,
+            two_lines: false,
         });
         offers.collect()
+    }
+
+    /// What can be made in the conversation that `field` writes in.
+    fn slashes_offered(&self, field: EntityId, written: &str) -> Vec<Offer> {
+        let slashes = SLASHES.into_iter();
+        slashes
+            .filter(|(text, ..)| text[1..].starts_with(written))
+            .filter(|(.., slash)| self.can_slash(field, *slash))
+            .map(|(text, names, _)| Offer {
+                names: names.to_owned(),
+                text: text.to_owned(),
+                face: None,
+                picture: None,
+                hint: String::new(),
+                two_lines: true,
+            })
+            .collect()
     }
 
     fn step_mention(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
@@ -370,6 +494,14 @@ impl Workspace {
             mention.closed = true;
         }
         if let Some(offer) = open.offers.get(at.unwrap_or(open.chosen)) {
+            let slash = SLASHES.iter().find(|(text, ..)| *text == offer.text);
+            if let Some((.., slash)) = slash.filter(|_| open.sign == Sign::Slash) {
+                self.mention = None;
+                return self.run_slash(open.field.id(), *slash, window, cx);
+            }
+            if open.sign == Sign::Emoji {
+                self.engine.used_emoji(&offer.text);
+            }
             open.field.write(open.range, &offer.text, window, cx);
         }
         cx.notify();
@@ -413,12 +545,14 @@ impl Workspace {
         };
         let (name, width) = match open.sign {
             Sign::Task => ("Link a task", CHAT_WIDTH),
+            Sign::Emoji => ("Emoji", WIDTH),
+            Sign::Slash => ("Make something here", WIDTH),
             Sign::Person if open.offers.iter().any(|offer| offer.face.is_some()) => {
                 ("Mention someone", CHAT_WIDTH)
             }
             Sign::Person => ("Mention someone", WIDTH),
         };
-        let task = open.sign == Sign::Task;
+        let (task, emoji) = (open.sign == Sign::Task, open.sign == Sign::Emoji);
         let list = menu::surface(
             "mention-menu",
             name,
@@ -434,13 +568,22 @@ impl Workspace {
         .children(open.offers.into_iter().enumerate().map(|(at, offer)| {
             let selector = format!("mention-{at}");
             let id = SharedString::from(selector.clone());
-            menu::row(id, move || selector, offer.names.clone(), None, &page)
+            menu::row(id, move || selector, offer.label(), None, &page)
                 .aria_selected(at == chosen)
                 .when(at == chosen, |row| {
                     row.bg(page.hov).border_color(tokens::FOCUS_RING)
                 })
                 .when_some(offer.face, |row, (_, slot)| {
-                    row.child(conversation::initials(&offer.names, slot, 24., 9., &p))
+                    row.child(ui::avatar(&offer.names, slot, 24., &p))
+                })
+                .when(offer.two_lines, |row| {
+                    let sign = ui::icon(Icon::AtSign, 14., page.mu);
+                    let place = div().size(px(24.)).flex_none().flex();
+                    row.child(place.items_center().justify_center().child(sign))
+                })
+                .when(emoji, |row| {
+                    let glyph = emoji::face(offer.text.clone().into(), offer.picture, 17.);
+                    row.child(div().w(px(24.)).flex_none().child(glyph))
                 })
                 .when(task, |row| {
                     row.child(
@@ -454,13 +597,7 @@ impl Workspace {
                             .child(offer.text.clone()),
                     )
                 })
-                .child(div().flex_1().min_w_0().truncate().child(offer.names))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .child(offer.hint),
-                )
+                .children(said(offer, &page))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.write_mention(Some(at), window, cx);
                 }))
@@ -472,6 +609,43 @@ impl Workspace {
             .child(list);
         Some(deferred(list).with_priority(1).into_any_element())
     }
+}
+
+/// @everyone and @here, as far as `written` may mean them, with how many people each tells.
+fn shouts(model: &client::Model, channel: ChannelId, written: &str) -> Vec<Offer> {
+    let all = [
+        (Shout::Everyone, "Everyone in this channel"),
+        (Shout::Here, "Those who are active now"),
+    ];
+    all.into_iter()
+        .filter(|(shout, _)| chat::shout_name(*shout).starts_with(written))
+        .map(|(shout, name)| Offer {
+            names: name.to_owned(),
+            text: format!("@{}", chat::shout_name(shout)),
+            face: None,
+            picture: None,
+            two_lines: true,
+            hint: match chat::told(model, channel, shout) {
+                1 => "Tells 1 person".to_owned(),
+                count => format!("Tells {count} people"),
+            },
+        })
+        .collect()
+}
+
+/// What a row says after its picture: whom or what it names, and the hint at the end.
+fn said(offer: Offer, page: &tokens::PageColors) -> [gpui_kit::Div; 2] {
+    let small = || div().text_size(px(12.)).text_color(page.mu);
+    let names = div().flex_1().min_w_0();
+    let names = if offer.two_lines {
+        names
+            .py(px(4.))
+            .child(div().truncate().child(offer.text))
+            .child(small().truncate().child(offer.names))
+    } else {
+        names.truncate().child(offer.names)
+    };
+    [names, small().child(offer.hint)]
 }
 
 /// The workspace's key context, which gives the list its keys while it is open.

@@ -6,18 +6,25 @@
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet, hash_map::Entry},
+    sync::PoisonError,
 };
 
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, MessageId, Notify, Online, RECENT_MESSAGES, Room,
-    TYPING_MS, UserId, can_read_channel, channel_name, direct_channel,
+    AttachmentId, ChannelId, ChannelKind, MessageId, NotificationId, Notify, READ_BATCH_MAX,
+    RECENT_MESSAGES, Room, Shout, TYPING_MS, UserId, Writers, can_read_channel, channel_name,
+    direct_channel, message_emoji,
 };
 use protocol::{
     ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, Mark, MessageFile, MessageReaction,
     MessageRow, MessageScope, Op, Row, SavedMessageRow, SharedMessage,
 };
 
-use super::{Entity, Model, Rows, keep, restore, restore_map, restore_set};
+use super::{
+    Entity, Model, Rows, keep,
+    moderation::{Calls, Stands},
+    restore, restore_map,
+    ring::Ringing,
+};
 
 /// Most messages asked for by id at once, as the server allows.
 const EXACTLY_MAX: usize = 50;
@@ -49,7 +56,12 @@ pub(super) struct Chat {
     absent: HashSet<MessageId>,
     /// When each person was last heard typing, and where.
     typing: HashMap<(ChannelId, UserId), (Option<MessageId>, i64)>,
-    online: HashMap<UserId, Online>,
+    /// The voice channel each person is in who is in one.
+    voices: HashMap<UserId, ChannelId>,
+    pub(super) calls: Calls,
+    pub(super) ringing: Ringing,
+    /// The server this device is connected to has voice channels.
+    voice_offered: bool,
 }
 
 impl Chat {
@@ -79,20 +91,65 @@ impl Chat {
         let live = std::mem::take(self);
         *self = Self {
             typing: live.typing,
-            online: live.online,
+            voices: live.voices,
+            calls: live.calls,
+            ringing: live.ringing,
+            voice_offered: live.voice_offered,
             ..Self::of(rows)
         };
     }
 
+    /// The call someone is in.
+    pub(super) fn voice_of(&self, user: UserId) -> Option<ChannelId> {
+        self.voices.get(&user).copied()
+    }
+
     pub(super) fn forget_live(&mut self) {
         self.typing.clear();
-        self.online.clear();
+        self.voices.clear();
+        self.calls = Calls::default();
+        self.ringing.forget_live();
+        self.voice_offered = false;
         // An answer that was on its way will not come.
         let reaches = self.channels.values_mut().chain(self.threads.values_mut());
         for reach in reaches {
             reach.asked = false;
         }
     }
+}
+
+/// What this person hears about a channel.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Hears {
+    notify: Notify,
+    muted_until: Option<i64>,
+    pub(super) rings_off: bool,
+}
+
+impl Hears {
+    /// The end of a mute that is not over at `now_ms`.
+    fn muted_at(self, now_ms: i64) -> Option<i64> {
+        self.muted_until.filter(|&until| until > now_ms)
+    }
+
+    fn at(self, now_ms: i64) -> Notify {
+        match self.muted_at(now_ms) {
+            Some(_) => Notify::Nothing,
+            None => self.notify,
+        }
+    }
+}
+
+/// What a message replies to, for the line above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replied<'a> {
+    /// It is no reply.
+    None,
+    Here(&'a MessageRow),
+    /// The message is gone, or not for this person.
+    Deleted,
+    /// It is not here: ask for it with `Engine::load_messages`.
+    Unknown,
 }
 
 /// What waits for this person in a channel.
@@ -176,7 +233,7 @@ impl Model {
     pub fn direct_with(&self, channel: ChannelId) -> Option<UserId> {
         self.channel(channel)
             .filter(|row| row.kind == ChannelKind::Direct)?;
-        let people = self.shown.channel_members.iter();
+        let people = self.shown.channel_members.keys();
         people
             .filter(|&&(of, user)| of == channel && user != self.me)
             .map(|&(_, user)| user)
@@ -185,39 +242,62 @@ impl Model {
 
     /// The people in a channel, in a stable order.
     pub fn channel_members(&self, channel: ChannelId) -> Vec<UserId> {
+        self.people_of(channel, |_| true)
+    }
+
+    /// The people chosen to write in a channel, in a stable order. They matter while its
+    /// `ChannelRow::writers` is `Writers::Chosen`; whoever made it or runs the workspace writes
+    /// without being one of them.
+    pub fn chosen_writers(&self, channel: ChannelId) -> Vec<UserId> {
+        self.people_of(channel, |stands| stands.writes)
+    }
+
+    pub(super) fn people_of(
+        &self,
+        channel: ChannelId,
+        pick: impl Fn(Stands) -> bool,
+    ) -> Vec<UserId> {
         let members = self.shown.channel_members.iter();
-        let mut members: Vec<UserId> = members
-            .filter(|&&(of, _)| of == channel)
-            .map(|&(_, user)| user)
+        let mut people: Vec<UserId> = members
+            .filter(|&(&(of, _), &stands)| of == channel && pick(stands))
+            .map(|(&(_, user), _)| user)
             .collect();
-        members.sort_unstable();
-        members
+        people.sort_unstable();
+        people
     }
 
     /// A channel as this person stands to it, for the rules in `domain`; `None` when it is not
     /// here. Whether they may do something is `can_post(&actor, room)` and its neighbours, with
     /// the actor from [`Model::actor`].
     pub fn room(&self, channel: ChannelId) -> Option<Room> {
-        Some(Room {
-            kind: self.channel(channel)?.kind,
-            member: self.shown.channel_members.contains(&(channel, self.me)),
-        })
+        Some(self.room_of(self.channel(channel)?, self.me))
+    }
+
+    pub(super) fn room_of(&self, channel: &ChannelRow, user: UserId) -> Room {
+        let inside = self.shown.channel_members.get(&(channel.id, user)).copied();
+        let stands = inside.unwrap_or_default();
+        let made = channel.creator == Some(user);
+        Room::new(channel.kind, inside.is_some())
+            .written_by(channel.writers, stands.writes || made)
+            .managed(stands.manager || made)
+            .banned(self.shown.is_banned(channel.id, user))
+    }
+
+    /// Whether this person is in a channel.
+    fn is_in(&self, channel: ChannelId) -> bool {
+        self.shown.channel_members.contains_key(&(channel, self.me))
     }
 
     /// The people who may be mentioned in a channel: everyone who reads it, but this person.
     pub fn channel_readers(&self, channel: ChannelId) -> Vec<UserId> {
-        let Some(kind) = self.channel(channel).map(|row| row.kind) else {
+        let Some(row) = self.channel(channel) else {
             return Vec::new();
         };
         let mut readers: Vec<UserId> = self
             .members()
             .filter(|member| member.user != self.me)
             .filter(|member| {
-                let room = Room {
-                    kind,
-                    member: self.shown.channel_members.contains(&(channel, member.user)),
-                };
-                can_read_channel(&self.acting(member, None), room)
+                can_read_channel(&self.acting(member, None), self.room_of(row, member.user))
             })
             .map(|member| member.user)
             .collect();
@@ -225,13 +305,31 @@ impl Model {
         readers
     }
 
-    /// What this person hears about a channel.
+    /// What this person chose to hear about a channel; a mute goes before it, see
+    /// [`Model::is_quiet`].
     pub fn channel_notify(&self, channel: ChannelId) -> Notify {
-        self.shown
-            .channel_notify
-            .get(&channel)
-            .copied()
-            .unwrap_or_default()
+        self.hears(channel).notify
+    }
+
+    /// Until when a channel is muted, in milliseconds since 1970; `None` once that is over.
+    pub fn muted_until(&self, channel: ChannelId) -> Option<i64> {
+        self.hears(channel).muted_at(crate::now_ms())
+    }
+
+    /// Whether this person hears nothing about a channel now, for a while or until they change it.
+    pub fn is_quiet(&self, channel: ChannelId) -> bool {
+        self.hears(channel).at(crate::now_ms()) == Notify::Nothing
+    }
+
+    pub(super) fn hears(&self, channel: ChannelId) -> Hears {
+        let hears = self.shown.channel_notify.get(&channel).copied();
+        hears.unwrap_or_default()
+    }
+
+    /// Whether this person began to write in a channel or in a thread of it, on this device.
+    pub fn has_draft(&self, channel: ChannelId) -> bool {
+        let device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
+        device.has_draft(channel)
     }
 
     pub fn message(&self, id: MessageId) -> Option<&MessageRow> {
@@ -261,6 +359,28 @@ impl Model {
         });
         marked.reverse();
         marked
+    }
+
+    /// A channel's pinned messages that are here, the last pinned first; complete like
+    /// [`Model::marked_messages`].
+    pub fn pins(&self, channel: ChannelId) -> Vec<&MessageRow> {
+        let mut pins =
+            self.listed_messages(|m| m.channel == channel && m.pinned.is_some() && !m.deleted);
+        pins.sort_by_key(|m| Reverse(m.pinned.map(|mark| (mark.at_ms, m.number))));
+        pins
+    }
+
+    /// What `message` replies to, as it is now.
+    pub fn replied(&self, message: &MessageRow) -> Replied<'_> {
+        let Some(id) = message.reply_to else {
+            return Replied::None;
+        };
+        match self.message(id) {
+            Some(original) if original.deleted => Replied::Deleted,
+            Some(original) => Replied::Here(original),
+            None if self.is_absent(id) => Replied::Deleted,
+            None => Replied::Unknown,
+        }
     }
 
     /// The messages marked as decisions in every channel, the last decided first. Those that are
@@ -342,7 +462,22 @@ impl Model {
         }
     }
 
-    /// The number of the last message this person read in a channel: "New" goes after it.
+    /// The first message here that this person has not read in a channel: "New" goes before it.
+    pub fn first_unread(&self, channel: ChannelId) -> Option<&MessageRow> {
+        let mut messages = self.messages(channel).into_iter();
+        messages.find(|message| self.is_unread(message))
+    }
+
+    /// Whether a message of a channel itself is news to this person.
+    fn is_unread(&self, message: &MessageRow) -> bool {
+        message.thread.is_none()
+            && !message.deleted
+            && message.event.is_none()
+            && message.author != self.me
+            && message.number > self.read_up_to(message.channel)
+    }
+
+    /// The number of the last message this person read in a channel.
     pub fn read_up_to(&self, channel: ChannelId) -> i64 {
         let key = (channel, self.me);
         self.shown.channel_reads.get(&key).copied().unwrap_or(0)
@@ -367,17 +502,12 @@ impl Model {
     pub fn unread_channels(&self) -> HashMap<ChannelId, Unread> {
         let mut unread: HashMap<ChannelId, Unread> = HashMap::new();
         let counts = |channel: ChannelId| {
-            self.shown.channel_members.contains(&(channel, self.me))
-                && self.channel_notify(channel) != Notify::Nothing
+            self.is_in(channel)
+                && !self.is_quiet(channel)
                 && self.channel(channel).is_some_and(|row| !row.archived)
         };
         for message in self.shown.messages.values() {
-            if message.thread.is_none()
-                && !message.deleted
-                && message.author != self.me
-                && message.number > self.read_up_to(message.channel)
-                && counts(message.channel)
-            {
+            if self.is_unread(message) && counts(message.channel) {
                 unread.entry(message.channel).or_default().messages += 1;
             }
         }
@@ -437,9 +567,35 @@ impl Model {
     }
 
     /// Whether a notice counts as read: marked so, or its message in the channel was read. One in
-    /// a thread waits for `Op::ReadNotifications`.
+    /// a thread waits for `Op::ReadNotifications`; so does a missed call, as its line is from when
+    /// the call began, before it was missed, and a reminder, of a message read long ago.
     pub fn notice_read(&self, notice: &ChatNoticeRow) -> bool {
-        notice.read || (notice.thread.is_none() && notice.number <= self.read_up_to(notice.channel))
+        let waits = notice.thread.is_some()
+            || matches!(
+                notice.kind,
+                ChatNoticeKind::MissedCall | ChatNoticeKind::Reminder
+            );
+        notice.read || (!waits && notice.number <= self.read_up_to(notice.channel))
+    }
+
+    /// What is unread about calls missed in a channel, to be marked with `Op::ReadNotifications`
+    /// once the channel is on screen.
+    pub fn missed_calls(&self, channel: ChannelId) -> Vec<NotificationId> {
+        let missed = self.listed_notices().filter(|notice| {
+            notice.kind == ChatNoticeKind::MissedCall
+                && notice.channel == channel
+                && !self.notice_read(notice)
+        });
+        missed.map(|n| n.id).take(READ_BATCH_MAX).collect()
+    }
+
+    /// What is unread about the answers in a thread, to be marked with `Op::ReadNotifications` once
+    /// they are on screen: reading their channel does not read them.
+    pub fn unread_answers(&self, thread: MessageId) -> Vec<NotificationId> {
+        let told = self
+            .listed_notices()
+            .filter(|notice| notice.thread == Some(thread) && !self.notice_read(notice));
+        told.map(|n| n.id).take(READ_BATCH_MAX).collect()
     }
 
     fn listed_notices(&self) -> impl Iterator<Item = &ChatNoticeRow> {
@@ -469,11 +625,6 @@ impl Model {
         typing
     }
 
-    /// Whether someone is at their computer; `Offline` for everyone while this device is.
-    pub fn online(&self, user: UserId) -> Online {
-        self.chat.online.get(&user).copied().unwrap_or_default()
-    }
-
     pub(crate) fn hear_typing(
         &mut self,
         channel: ChannelId,
@@ -484,8 +635,37 @@ impl Model {
         self.chat.typing.insert((channel, user), (thread, now_ms));
     }
 
-    pub(crate) fn see_online(&mut self, user: UserId, online: Online) {
-        self.chat.online.insert(user, online);
+    /// Who is in the call of a voice channel, in a stable order; nobody while this device is
+    /// offline.
+    pub fn in_voice(&self, channel: ChannelId) -> Vec<UserId> {
+        let people = self.chat.voices.iter();
+        let mut people: Vec<UserId> = people
+            .filter(|&(_, &of)| of == channel)
+            .map(|(&user, _)| user)
+            .collect();
+        people.sort_unstable();
+        people
+    }
+
+    /// Whether voice channels can be made and joined now.
+    pub const fn voice_offered(&self) -> bool {
+        self.chat.voice_offered
+    }
+
+    pub(crate) fn see_voice(&mut self, user: UserId, channel: Option<ChannelId>) {
+        let was = match channel {
+            Some(channel) => self.chat.voices.insert(user, channel),
+            None => self.chat.voices.remove(&user),
+        };
+        if let Some(left) = was.filter(|was| Some(*was) != channel) {
+            self.chat.ringing.left(left, user);
+        }
+        self.chat.calls.placed(self.me, user, channel);
+        self.see_alone(crate::now_ms());
+    }
+
+    pub(crate) const fn offer_voice(&mut self) {
+        self.chat.voice_offered = true;
     }
 
     /// A file this device sent since it started.
@@ -501,26 +681,30 @@ impl Model {
     }
 
     /// Whether `message`, new to this device, should ring: someone else's, in a channel this
-    /// person is in, as they set it. One this device already has does not ring again.
-    pub(crate) fn rings(&self, message: &MessageRow) -> bool {
+    /// person is in, as they set it. One this device already has does not ring again. `told` is
+    /// whether a notice about it came along: only the server knows whom a reply, which may be
+    /// quiet, or a shout to those online tells.
+    pub(crate) fn rings(&self, message: &MessageRow, told: bool) -> bool {
         let answers_me = message
             .thread
+            .filter(|_| message.reply_to.is_none())
             .and_then(|root| self.message(root))
             .is_some_and(|root| root.author == self.me);
-        let to_me = message.mentions.contains(&self.me) || answers_me;
+        let to_me = told
+            || message.mentions.contains(&self.me)
+            || message.shout == Some(Shout::Everyone)
+            || answers_me;
         let known = self.chat.channels.get(&message.channel);
         message.author != self.me
             && !message.deleted
+            && message.event.is_none()
             && message.edited_ms.is_none()
             && message.number > self.read_up_to(message.channel)
             && known.is_none_or(|reach| message.number >= reach.from)
             && !self.shown.messages.contains_key(&message.id)
-            && self
-                .shown
-                .channel_members
-                .contains(&(message.channel, self.me))
+            && self.is_in(message.channel)
             && (message.thread.is_none() || to_me)
-            && self.channel_notify(message.channel).rings(to_me)
+            && self.hears(message.channel).at(crate::now_ms()).rings(to_me)
     }
 
     /// Whether a streamed message belongs in memory: a channel's without leaving a gap, an answer
@@ -653,7 +837,7 @@ impl Model {
     pub(crate) fn missing_channels(&self, asked: &HashSet<ChannelId>) -> Vec<ChannelId> {
         let live = self.confirmed.channels.values().filter(|c| !c.archived);
         live.map(|channel| channel.id)
-            .filter(|&id| self.confirmed.channel_members.contains(&(id, self.me)))
+            .filter(|&id| self.confirmed.channel_members.contains_key(&(id, self.me)))
             .filter(|id| !self.chat.channels.contains_key(id) && !asked.contains(id))
             .collect()
     }
@@ -699,7 +883,20 @@ impl Model {
             Op::SetChannelMember { channel, user, .. } => Some(Op::SetChannelMember {
                 channel: *channel,
                 user: *user,
-                on: self.shown.channel_members.contains(&(*channel, *user)),
+                on: self.shown.channel_members.contains_key(&(*channel, *user)),
+            }),
+            Op::MuteChannel { channel, .. } => Some(Op::MuteChannel {
+                channel: *channel,
+                until_ms: self.muted_until(*channel),
+            }),
+            Op::SetChannelRings { channel, .. } => Some(Op::SetChannelRings {
+                channel: *channel,
+                on: self.channel_rings(*channel),
+            }),
+            Op::SetChannelWriters { channel, .. } => Some(Op::SetChannelWriters {
+                channel: *channel,
+                writers: self.channel(*channel)?.writers,
+                people: self.chosen_writers(*channel),
             }),
             Op::SetChannelNotify { channel, .. } => Some(Op::SetChannelNotify {
                 channel: *channel,
@@ -762,9 +959,9 @@ impl Model {
                 let reads = self.confirmed.channel_reads.iter();
                 let reads = reads.filter(|&(&(of, _), _)| of == id);
                 self.shown.channel_reads.extend(reads);
-                self.shown.channel_members.retain(|&(of, _)| of != id);
+                self.shown.channel_members.retain(|&(of, _), _| of != id);
                 let people = self.confirmed.channel_members.iter();
-                let people = people.filter(|&&(of, _)| of == id);
+                let people = people.filter(|&(&(of, _), _)| of == id);
                 self.shown.channel_members.extend(people);
             }
             Entity::Message(id) => {
@@ -808,7 +1005,11 @@ impl Rows {
             ))),
             Row::ChannelMember(member) => {
                 let key = (member.channel, member.user);
-                restore_set(&mut self.channel_members, key, !member.removed);
+                let stands = (!member.removed).then_some(Stands {
+                    writes: member.writes,
+                    manager: member.manager,
+                });
+                restore(&mut self.channel_members, key, stands);
                 Some(Entity::Channel(member.channel))
             }
             Row::ChannelRead(read) => {
@@ -816,7 +1017,12 @@ impl Rows {
                 Some(Entity::Channel(read.channel))
             }
             Row::ChannelNotify(row) => {
-                self.channel_notify.insert(row.channel, row.notify);
+                let hears = Hears {
+                    notify: row.notify,
+                    muted_until: row.muted_until_ms,
+                    rings_off: row.rings_off,
+                };
+                self.channel_notify.insert(row.channel, hears);
                 Some(Entity::Channel(row.channel))
             }
             Row::Message(message) => Some(Entity::Message(keep(
@@ -829,6 +1035,10 @@ impl Rows {
                 restore(&mut self.saved, id, (!saved.removed).then_some(saved));
                 Some(Entity::Saved(id))
             }
+            Row::RingsFrom(row) => {
+                self.rings_from = row.from;
+                Some(Entity::RingsFrom)
+            }
             Row::ChatNotice(notice) => {
                 self.chat_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)
@@ -837,15 +1047,19 @@ impl Rows {
         }
     }
 
-    /// Reading never goes back.
+    /// Reading goes back only when the person marked something unread.
     fn read(&mut self, read: ChannelReadRow) {
         let up_to = self.channel_reads.entry((read.channel, read.user));
         let up_to = up_to.or_insert(0);
-        *up_to = (*up_to).max(read.up_to);
+        *up_to = if read.back {
+            read.up_to
+        } else {
+            (*up_to).max(read.up_to)
+        };
     }
 
     fn join(&mut self, channel: ChannelId, user: UserId) {
-        self.channel_members.insert((channel, user));
+        self.channel_members.entry((channel, user)).or_default();
     }
 }
 
@@ -856,7 +1070,11 @@ pub(super) fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::OpenDirect { user } => Some(Entity::Channel(direct_channel(me, *user))),
         Op::SetChannelMember { channel, .. }
         | Op::ReadChannel { channel, .. }
-        | Op::SetChannelNotify { channel, .. } => Some(Entity::Channel(*channel)),
+        | Op::SetChannelNotify { channel, .. }
+        | Op::MuteChannel { channel, .. }
+        | Op::SetChannelRings { channel, .. }
+        | Op::SetChannelWriters { channel, .. } => Some(Entity::Channel(*channel)),
+        Op::UnreadFrom { .. } => Some(Entity::Reading),
         Op::PostMessage { id, .. }
         | Op::EditMessage { id, .. }
         | Op::DeleteMessage { id, .. }
@@ -878,6 +1096,7 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             name,
             topic,
             members,
+            voice,
         } => {
             rows.channels.entry(*id).or_insert_with(|| ChannelRow {
                 id: *id,
@@ -887,6 +1106,9 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 creator: Some(me),
                 created_ms: made_ms(id.as_uuid()),
                 archived: false,
+                writers: Writers::Everyone,
+                voice: *voice,
+                call_places: None,
             });
             for &user in members.iter().chain([&me]) {
                 rows.join(*id, user);
@@ -902,36 +1124,48 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
                 creator: Some(me),
                 created_ms: crate::now_ms(),
                 archived: false,
+                writers: Writers::Everyone,
+                voice: false,
+                call_places: None,
             });
             rows.join(id, me);
             rows.join(id, *user);
         }
-        Op::UpdateChannel {
-            id,
-            name,
-            topic,
-            archived,
-        } => {
-            if let Some(channel) = rows.channels.get_mut(id) {
-                if let Some(name) = name {
-                    channel.name = channel_name(name).unwrap_or_else(|_| name.clone());
-                }
-                if let Some(topic) = topic {
-                    topic.trim().clone_into(&mut channel.topic);
-                }
-                channel.archived = archived.unwrap_or(channel.archived);
+        Op::SetChannelMember { channel, user, on } => {
+            if *on {
+                rows.join(*channel, *user);
+            } else {
+                rows.channel_members.remove(&(*channel, *user));
             }
         }
-        Op::SetChannelMember { channel, user, on } => {
-            restore_set(&mut rows.channel_members, (*channel, *user), *on);
-        }
+        Op::UpdateChannel { .. } | Op::SetChannelWriters { .. } => change_channel(rows, op),
         Op::ReadChannel { channel, up_to } => rows.read(ChannelReadRow {
             channel: *channel,
             user: me,
             up_to: *up_to,
+            back: false,
         }),
+        Op::UnreadFrom { id } => {
+            let message = rows.messages.get(id).filter(|m| m.thread.is_none());
+            // One still on its way has no number, and is this person's own.
+            let message = message.filter(|m| m.number > 0);
+            if let Some((channel, number)) = message.map(|m| (m.channel, m.number)) {
+                rows.read(ChannelReadRow {
+                    channel,
+                    user: me,
+                    up_to: number - 1,
+                    back: true,
+                });
+            }
+        }
         Op::SetChannelNotify { channel, notify } => {
-            rows.channel_notify.insert(*channel, *notify);
+            rows.channel_notify.entry(*channel).or_default().notify = *notify;
+        }
+        Op::SetChannelRings { channel, on } => {
+            rows.channel_notify.entry(*channel).or_default().rings_off = !on;
+        }
+        Op::MuteChannel { channel, until_ms } => {
+            rows.channel_notify.entry(*channel).or_default().muted_until = *until_ms;
         }
         Op::PostMessage { .. } => post(me, rows, op),
         Op::SaveMessage { id, on } => {
@@ -952,6 +1186,44 @@ pub(super) fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
     }
 }
 
+/// `apply_op` for a channel's own settings.
+fn change_channel(rows: &mut Rows, op: &Op) {
+    match op {
+        Op::UpdateChannel {
+            id,
+            name,
+            topic,
+            archived,
+        } => {
+            let Some(channel) = rows.channels.get_mut(id) else {
+                return;
+            };
+            if let Some(name) = name {
+                channel.name = channel_name(name).unwrap_or_else(|_| name.clone());
+            }
+            if let Some(topic) = topic {
+                topic.trim().clone_into(&mut channel.topic);
+            }
+            channel.archived = archived.unwrap_or(channel.archived);
+        }
+        Op::SetChannelWriters {
+            channel,
+            writers,
+            people,
+        } => {
+            if let Some(row) = rows.channels.get_mut(channel) {
+                row.writers = *writers;
+            }
+            for ((of, user), stands) in &mut rows.channel_members {
+                if of == channel {
+                    stands.writes = people.contains(user);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// When a time-ordered id was made, in milliseconds since 1970.
 fn made_ms(id: uuid::Uuid) -> i64 {
     id.get_timestamp().map_or(0, |at| {
@@ -960,7 +1232,7 @@ fn made_ms(id: uuid::Uuid) -> i64 {
     })
 }
 
-fn post(me: UserId, rows: &mut Rows, op: &Op) {
+pub(super) fn post(me: UserId, rows: &mut Rows, op: &Op) {
     let Op::PostMessage {
         id,
         channel,
@@ -970,6 +1242,10 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
         files,
         card,
         share,
+        reply_to,
+        // Only the server tells anybody.
+        quiet: _,
+        shout,
     } = op
     else {
         return;
@@ -977,13 +1253,7 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
     if rows.messages.contains_key(id) {
         return;
     }
-    let shared = share.and_then(|id| rows.messages.get(&id));
-    let shared = shared.map(|from| SharedMessage {
-        id: from.id,
-        channel: from.channel,
-        author: from.author,
-        text: from.text.clone(),
-    });
+    let shared = share.and_then(|id| passed_on(rows, id));
     let files = files.iter().filter_map(|id| rows.uploads.get(id).cloned());
     let row = MessageRow {
         id: *id,
@@ -992,6 +1262,11 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
         number: 0,
         text: text.trim().to_owned(),
         thread: *thread,
+        reply_to: *reply_to,
+        shout: *shout,
+        event: None,
+        call: None,
+        poll: None,
         created_ms: made_ms(id.as_uuid()),
         edited_ms: None,
         deleted: false,
@@ -1007,6 +1282,23 @@ fn post(me: UserId, rows: &mut Rows, op: &Op) {
         last_reply_ms: None,
     };
     rows.messages.insert(*id, row);
+}
+
+/// Message `id` as one that passes it on carries it. One that is not here may still be known from
+/// another that passed it on.
+fn passed_on(rows: &Rows, id: MessageId) -> Option<SharedMessage> {
+    let Some(from) = rows.messages.get(&id) else {
+        let mut carried = rows.messages.values().filter_map(|m| m.shared.as_ref());
+        return carried.find(|shared| shared.id == id).cloned();
+    };
+    Some(SharedMessage {
+        id: from.id,
+        channel: from.channel,
+        author: from.author,
+        text: from.text.clone(),
+        created_ms: Some(from.created_ms),
+        files: from.files.clone(),
+    })
 }
 
 /// `apply_op` for a write to a message that is here.
@@ -1047,7 +1339,11 @@ fn change_message(me: UserId, rows: &mut Rows, op: &Op) {
         Op::PinMessage { on, .. } => message.pinned = mark(*on),
         Op::DecideMessage { on, .. } => message.decided = mark(*on),
         Op::SetMessageCard { card, .. } => message.card = *card,
-        Op::ReactToMessage { emoji, on, .. } => react(&mut message.reactions, emoji, me, *on),
+        Op::ReactToMessage { emoji, on, .. } => {
+            // A workspace's own stays as it is.
+            let emoji = message_emoji(emoji).unwrap_or(emoji);
+            react(&mut message.reactions, emoji, me, *on);
+        }
         _ => {}
     }
 }

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM git_links WHERE issue_id = $1 AND kind = 'pull'\n                   AND id <> $2 AND archived_at IS NULL AND (state IN ('open', 'draft') OR (state = 'merged'\n                       AND updated_at > (SELECT max(created_at) FROM activity\n                                         WHERE issue_id = $1 AND field = 'state')))) AS \"holds!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "holds!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c448626395de570f666f464abb82db223f943c82e4c72ddb59f8a4e07320ba83"
+}

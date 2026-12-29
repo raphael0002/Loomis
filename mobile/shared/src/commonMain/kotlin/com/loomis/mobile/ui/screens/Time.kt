@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -60,12 +61,16 @@ import com.loomis.mobile.ui.model.Entry
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimeWeek
 import com.loomis.mobile.ui.model.WeekApproval
+import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.DaySheet
+import com.loomis.mobile.ui.parts.DayTile
 import com.loomis.mobile.ui.parts.Figure
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.OneLine
@@ -78,12 +83,15 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.hm
+import com.loomis.mobile.ui.parts.inside
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.longDay
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.spokenDuration
@@ -140,10 +148,10 @@ internal fun TimeScreen(place: Place) {
         }
         val entries = shown?.entries.orEmpty()
         items(entries, key = { it.id }) { entry ->
-            EntryRow(entry, moves(), { go.task(entry.task) }, if (entry.locked) null else ({ sheets.show(TimeOver.Change(entry)) }))
+            EntryRow(entry, moves(), { go.task(entry.task) }, if (entry.locked) null else ({ sheets.show(TimeOver.Change(entry, shown?.day ?: day)) }))
         }
         if (entries.isEmpty()) item("empty") { Quiet("Nothing logged. Use the plus button to add time.", Modifier.padding(horizontal = 20.dp, vertical = 14.dp), 14.5f) }
-        if (entries.any { !it.locked }) item("hint") { Quiet("Hold an entry to change its time or remove it.", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 10.dp), 13f) }
+        if (entries.any { !it.locked }) item("hint") { Quiet("Hold an entry to change its time or day, or to remove it.", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 10.dp), 13f) }
         item("send") { Approval(week, Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 18.dp)) }
     }
     key(sheets.open) {
@@ -158,14 +166,14 @@ internal fun TimeScreen(place: Place) {
                     sheets::closed,
                 )
             }
-            is TimeOver.Change -> EntrySheet(sheet.entry, sheets::closed)
+            is TimeOver.Change -> EntrySheet(sheet.entry, sheet.day, sheets::closed)
         }
     }
 }
 
 private sealed interface TimeOver {
     data object Weeks : TimeOver
-    data class Change(val entry: Entry) : TimeOver
+    data class Change(val entry: Entry, val day: Int) : TimeOver
 }
 
 private val WeekApproval.said: String?
@@ -252,6 +260,7 @@ private fun Approval(week: TimeWeek, modifier: Modifier) {
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
+    var asking by rememberSaveable { mutableStateOf(false) }
     val submit = {
         haptics.confirm()
         actions.send(Call.SubmitWeek(week.monday), "Week sent for approval")
@@ -259,7 +268,7 @@ private fun Approval(week: TimeWeek, modifier: Modifier) {
     Column(modifier, Arrangement.spacedBy(12.dp)) {
         when (week.approval) {
             WeekApproval.Open -> if (week.canSubmit) WideButton("Submit this week", submit)
-            WeekApproval.Sent -> WideButton("Sent for approval. Take it back", { actions.send(Call.WithdrawWeek(week.monday), "Taken back. You can edit it again") }, outline = true)
+            WeekApproval.Sent -> WideButton("Sent for approval. Take it back", { asking = true }, outline = true)
             WeekApproval.Approved -> Row(
                 Modifier.fillMaxWidth().background(colors.ok.fill, Corners.Control).heightIn(min = 52.dp).padding(horizontal = 16.dp),
                 Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
@@ -277,31 +286,63 @@ private fun Approval(week: TimeWeek, modifier: Modifier) {
             }
         }
     }
+    if (!asking) return
+    Confirm(
+        "Take this week back?",
+        "It no longer waits for approval, and you can change its time again. Send it once more when it is ready.",
+        "Take it back",
+        { actions.send(Call.WithdrawWeek(week.monday), "Taken back. You can edit it again") },
+        { asking = false },
+    )
 }
 
 /** Changes or removes time that was written down. */
 @Composable
-private fun EntrySheet(entry: Entry, onClosed: () -> Unit) {
+private fun EntrySheet(entry: Entry, on: Int, onClosed: () -> Unit) {
     val go = LocalGo.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
+    val today = LocalHere.current.today
     var minutes by rememberSaveable { mutableIntStateOf(entry.minutes) }
+    var day by rememberSaveable { mutableIntStateOf(on) }
     val note = rememberTextFieldState(entry.note)
-    Sheet(entry.title, onClosed) { close ->
-        val words = note.text.trim().toString()
-        Form({
-            MainButton("Save", {
-                haptics.confirm()
-                actions.send(Call.EditEntry(entry.id, minutes, words), "Saved") { close() }
-            }, enabled = minutes != entry.minutes || words != entry.note)
-        }) {
-            Stepper(minutes) { minutes = it }
-            SoftField(note, "Add a note", Modifier.fillMaxWidth())
-            Column(Modifier.layoutOut(12.dp)) {
-                SheetRow("Open the task", entry.key) { close(); go.task(entry.task) }
-                SheetRow("Remove this time", color = LoomisTheme.colors.bad.text) { close(); actions.send(Call.DeleteEntry(entry.id), "Time removed") }
+    var dating by rememberSaveable { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    val changed = { minutes != entry.minutes || day != on || note.text.trim().toString() != entry.note }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (asking) {
+        return Confirm(
+            "Remove this time?",
+            "${hm(entry.minutes)} on “${entry.title}” will no longer count.",
+            "Remove",
+            { actions.send(Call.DeleteEntry(entry.id), "Time removed") },
+            onClosed,
+        )
+    }
+    var leaving by remember { mutableStateOf(false) }
+    Written({ !saved && changed() }, { onClosed(); if (leaving) go.task(entry.task) }) { closed ->
+        // Back from the question with a no: it is not left any more.
+        LaunchedEffect(Unit) { leaving = false }
+        Sheet(entry.title, closed) { close ->
+            Form({
+                MainButton("Save", {
+                    haptics.confirm()
+                    actions.send(Call.EditEntry(entry.id, minutes, note.text.trim().toString(), day), if (day == on) "Saved" else "Moved to ${pastDay(day, today).inside}") {
+                        saved = true
+                        close()
+                    }
+                }, enabled = changed())
+            }) {
+                Stepper(minutes) { minutes = it }
+                DayTile("Day", pastDay(day, today)) { dating = true }
+                SoftField(note, "Add a note", Modifier.fillMaxWidth())
+                Column(Modifier.layoutOut(12.dp)) {
+                    SheetRow("Open the task", entry.key) { leaving = true; close() }
+                    SheetRow("Remove this time", color = LoomisTheme.colors.bad.text) { asking = true }
+                }
             }
         }
+        if (dating) DaySheet("Which day?", day, today, { it?.let { picked -> day = picked } }, { dating = false }, past = true)
     }
 }
 

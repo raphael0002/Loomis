@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_members SET read_up_to = $3::bigint - 1, seen_up_to = GREATEST(seen_up_to, read_up_to), told_up_to = CASE WHEN $4 THEN coalesce(told_up_to, GREATEST(seen_up_to, read_up_to)) END WHERE channel_id = $1 AND user_id = $2 RETURNING read_up_to",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "read_up_to",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "read_up_to"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c063262103abb6896f804576968cffa0757f7addfcd3357580abf37720cee10b"
+}

@@ -146,6 +146,9 @@ pub(crate) async fn deliver(
         .fetch_all(&mut *tx)
         .await?;
         if due.is_empty() {
+            tx.commit().await?;
+            let mut tx = db::begin_files(pool, workspace).await?;
+            crate::jobs::hold(&mut tx, workspace, "webhooks").await?;
             sqlx::query!(
                 "UPDATE jobs SET run_at = COALESCE(
                      (SELECT min(next_at) FROM webhook_deliveries WHERE sent_at IS NULL),

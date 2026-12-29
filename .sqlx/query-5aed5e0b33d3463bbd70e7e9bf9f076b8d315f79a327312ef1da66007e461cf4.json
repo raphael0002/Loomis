@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM calls WHERE message_id IS NULL AND ended_at < now() - interval '1 day' AND NOT EXISTS (SELECT 1 FROM rings r WHERE r.call_id = calls.id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5aed5e0b33d3463bbd70e7e9bf9f076b8d315f79a327312ef1da66007e461cf4"
+}

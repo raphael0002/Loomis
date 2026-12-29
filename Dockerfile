@@ -10,6 +10,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && apt-get dist-clean
 COPY --from=build /src/target/release/loomis-server /usr/local/bin/loomis-server
+# For a volume with people's files, used when LOOMIS_FILES_DIR=/files: a new named volume takes over
+# its owner.
+RUN install -d -o nobody -g nogroup -m 750 /files
 USER nobody
 ENV LOOMIS_LISTEN=0.0.0.0:8080
 EXPOSE 8080

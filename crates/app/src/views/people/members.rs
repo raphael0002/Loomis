@@ -1,9 +1,9 @@
 //! Settings' Members: everyone, the invitations still waiting and who is suspended, with the menus
 //! that change a person's role, projects, team lead and access.
 use domain::{
-    FinanceDenied, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole,
-    RoleId, UserId, can_change_role, can_invite, can_lead, can_manage_member, can_set_lead,
-    can_set_project_role, finance_denied,
+    FinanceDenied, Held, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole,
+    RoleId, UserId, can_change_role, can_invite, can_invite_as, can_lead, can_manage_member,
+    can_set_lead, can_set_project_role, finance_denied,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful,
@@ -16,11 +16,13 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
-        conversation::initials,
         menu::{self, Mark, Side, Text},
+        planning::moment,
         project_header::avatar_slots,
     },
-    Open, Section, WALK, kit, link, menu_rows, people_count, project_role_label, with_menu,
+    Open, Section, WALK,
+    forms::Step,
+    kit, link, menu_rows, people_count, project_role_label, with_menu,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -111,7 +113,8 @@ enum Act {
     SeeWork(UserId),
     CopyEmail(UserId),
     SignOut(UserId),
-    Suspend(UserId),
+    Moderate(Step, UserId),
+    EndTimeOut(UserId),
     LetIn(UserId),
     Resend(InvitationId),
     CopyInvitation(InvitationId),
@@ -176,7 +179,15 @@ fn member_line(model: &client::Model, member: &MemberRow) -> Line {
         projects: project_text(&names, all),
         finance: Some(member.finance && !held.kind.guest()),
         last: if member.status == MembershipStatus::Archived {
-            "Suspended".to_owned()
+            let mut bans = model.workspace_bans().into_iter();
+            let ban = bans.find(|ban| ban.user == member.user);
+            match ban {
+                Some(ban) if ban.reason.is_empty() => "Banned".to_owned(),
+                Some(ban) => format!("Banned · {}", ban.reason),
+                None => "Suspended".to_owned(),
+            }
+        } else if let Some(until) = model.time_out(member.user).and_then(|row| row.until_ms) {
+            format!("Timed out until {}", moment(until))
         } else {
             lead.map_or_else(|| "No team lead".to_owned(), |lead| lead.name.clone())
         },
@@ -324,7 +335,17 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn person_name(&self, user: UserId) -> String {
+    /// The row of `user` in Settings.
+    pub(in crate::views) fn show_member(
+        &mut self,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_person(Listed::Active, user.as_uuid(), window, cx);
+    }
+
+    pub(in crate::views) fn person_name(&self, user: UserId) -> String {
         let model = self.engine.model();
         model
             .member(user)
@@ -580,47 +601,23 @@ impl Workspace {
         if self.is_suspended(user) {
             self.let_back_in(user, cx);
         } else {
-            self.ask_suspend(user, window, cx);
+            self.open_moderation(Step::Suspend, user, window, cx);
         }
     }
 
-    fn ask_suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        let question = Question {
-            title: format!("Suspend {}?", self.person_name(user)),
-            text: "They are signed out straight away and can’t sign in, and scripts that use \
-                   their API tokens stop for good. Their tasks and time stay. You can let them \
-                   back in later."
-                .to_owned(),
-            verb: "Suspend",
-            icon: Icon::Suspend,
-        };
-        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.suspend(user, window, cx);
-        };
-        confirm::ask(question, yes, window, cx);
-    }
-
-    fn suspend(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.person_name(user);
-        let op = Op::ArchiveMember {
-            user,
-            archived: true,
-        };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("{name} is suspended"), step, cx);
-            self.focus_first_person(window, cx);
-        }
-    }
-
+    /// Whoever was banned comes back by lifting the ban.
     fn let_back_in(&mut self, user: UserId, cx: &mut Context<Self>) {
-        let name = self.person_name(user);
-        let op = Op::ArchiveMember {
-            user,
-            archived: false,
+        let step = if self.is_banned(user) {
+            Step::BanFromWorkspace
+        } else {
+            Step::Suspend
         };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(format!("{name} can sign in again"), step, cx);
-        }
+        self.lift(step, user, cx);
+    }
+
+    fn is_banned(&self, user: UserId) -> bool {
+        let model = self.engine.model();
+        model.workspace_bans().iter().any(|ban| ban.user == user)
     }
 
     /// Shift+C: a message to send the person whose invitation has the keyboard.
@@ -680,7 +677,8 @@ impl Workspace {
                 };
                 confirm::ask(question, yes, window, cx);
             }
-            Act::Suspend(user) => self.ask_suspend(user, window, cx),
+            Act::Moderate(step, user) => self.open_moderation(step, user, window, cx),
+            Act::EndTimeOut(user) => self.lift(Step::TimeOut, user, cx),
             Act::LetIn(user) => self.let_back_in(user, cx),
             Act::Resend(id) => {
                 if self.send(vec![Op::ResendInvitation { id }], cx) {
@@ -711,14 +709,31 @@ impl Workspace {
         }
     }
 
+    /// Whoever may give the role of an invitation may send it again or cancel it.
+    fn may_change_invitation(&self, id: InvitationId) -> bool {
+        let model = self.engine.model();
+        let role = model.invitation(id).and_then(|row| model.role(row.role));
+        (model.actor(None).zip(role)).is_some_and(|(me, role)| {
+            let held = Held {
+                kind: role.kind,
+                rights: role.rights,
+            };
+            can_invite_as(&me, &held)
+        })
+    }
+
     /// What the menu at a row's end offers.
     fn more_of(&self, who: Who) -> Vec<(Act, &'static str, Icon)> {
         let user = match who {
             Who::Member(user) => user,
             Who::Invitation(id) => {
+                let copy = (Act::CopyInvitation(id), "Copy invitation", Icon::Copy);
+                if !self.may_change_invitation(id) {
+                    return vec![copy];
+                }
                 return vec![
                     (Act::Resend(id), "Send again", Icon::Export),
-                    (Act::CopyInvitation(id), "Copy invitation", Icon::Copy),
+                    copy,
                     (Act::Cancel(id), "Cancel invitation", Icon::Trash),
                 ];
             }
@@ -728,14 +743,37 @@ impl Workspace {
             more.push((Act::SeeWork(user), "See their work", Icon::NavMembers));
         }
         more.push((Act::CopyEmail(user), "Copy email address", Icon::Copy));
-        if !self.may_manage_person(user) {
+        let manages = self.may_manage_person(user);
+        if self.is_suspended(user) {
+            if manages {
+                let back = if self.is_banned(user) {
+                    "Lift the ban"
+                } else {
+                    "Let them back in"
+                };
+                more.push((Act::LetIn(user), back, Icon::Check));
+            }
             return more;
         }
-        if self.is_suspended(user) {
-            more.push((Act::LetIn(user), "Let them back in", Icon::Check));
-        } else {
+        let offer = |step: Step| {
+            let (name, icon) = step.offer();
+            (Act::Moderate(step, user), name, icon)
+        };
+        let (powers, quiet) = {
+            let model = self.engine.model();
+            (model.powers(None, user), model.time_out(user).is_some())
+        };
+        if powers.time_out && quiet {
+            more.push((Act::EndTimeOut(user), "End the time out", Icon::Check));
+        } else if powers.time_out {
+            more.push(offer(Step::TimeOut));
+        }
+        if manages {
             more.push((Act::SignOut(user), "Sign out everywhere", Icon::LogOut));
-            more.push((Act::Suspend(user), "Suspend", Icon::Suspend));
+            more.push(offer(Step::Suspend));
+        }
+        if powers.ban_workspace {
+            more.push(offer(Step::BanFromWorkspace));
         }
         more
     }
@@ -904,7 +942,7 @@ fn toolbar(
 fn row(
     this: &Workspace,
     line: &Line,
-    (slot, manages, wide): (Option<usize>, bool, bool),
+    (slot, manages, wide): (Option<ui::Face>, bool, bool),
     p: &theme::Palette,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -992,10 +1030,10 @@ fn row(
 }
 
 /// The avatar, or the dashed ring of someone who has not joined, with two lines of text.
-fn person(line: &Line, slot: Option<usize>, p: &theme::Palette) -> Div {
+fn person(line: &Line, slot: Option<ui::Face>, p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
     let face = match line.who {
-        Who::Member(_) => initials(&line.name, slot, 34., 12., p),
+        Who::Member(_) => ui::avatar(&line.name, slot, 34., p),
         Who::Invitation(_) => div()
             .size(px(34.))
             .flex_none()
@@ -1081,7 +1119,12 @@ fn role_cell(
                         }))
                 })
                 .collect();
-            menu::panel(title, 300., page, WALK, cx).child(menu_rows("role-rows", items))
+            menu::panel(title, 300., page, WALK, cx).child(menu_rows(
+                "role-rows",
+                "Roles",
+                items,
+                page,
+            ))
         },
     )
 }
@@ -1136,7 +1179,12 @@ fn projects_cell(
             })
             .collect();
         let title = "Projects they work in";
-        menu::panel(title, 240., page, WALK, cx).child(menu_rows("seat-rows", items))
+        menu::panel(title, 240., page, WALK, cx).child(menu_rows(
+            "seat-rows",
+            "Projects",
+            items,
+            page,
+        ))
     })
 }
 
@@ -1217,7 +1265,12 @@ fn last_cell(
                 })
                 .collect();
             let title = "Approves their timesheets";
-            menu::panel(title, 230., page, WALK, cx).child(menu_rows("lead-rows", items))
+            menu::panel(title, 230., page, WALK, cx).child(menu_rows(
+                "lead-rows",
+                "People",
+                items,
+                page,
+            ))
         },
     )
 }
@@ -1253,7 +1306,10 @@ fn more_cell(
                 let text = Text {
                     name: name.to_owned(),
                     mark: Mark::Icon(icon),
-                    danger: matches!(act, Act::Suspend(_) | Act::Cancel(_)),
+                    danger: matches!(
+                        act,
+                        Act::Moderate(Step::Suspend | Step::BanFromWorkspace, _) | Act::Cancel(_)
+                    ),
                     ..Text::default()
                 };
                 let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {

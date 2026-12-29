@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use crate::scale::px;
 use domain::{
-    DomainError, IssueId, IssueType, LabelId, Priority, ProjectId, SortKey, StatusCategory,
-    TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
+    DomainError, IssueId, IssueType, LabelId, MilestoneKind, Priority, ProjectId, SortKey,
+    StatusCategory, TITLE_MAX, TimeEntryId, UserId, WorkflowStateId, issue_title,
 };
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
@@ -23,13 +23,13 @@ use protocol::{ActivityField, Assignee, IssuePatch, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    ArchiveIssue, Layout, ToggleDone, Workspace, github, mine,
+    ArchiveIssue, Layout, ToggleDone, Workspace, files, github, mine,
     picker::{Choice, Picker, PickerEvent, Value},
     planning::{self, Options},
     project_header::avatar_slots,
     sidebar::control,
     thread::{self, Thread},
-    time,
+    time, unsaved,
 };
 use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
@@ -41,7 +41,7 @@ pub(super) struct Panel {
     shown: String,
     description: Option<Editing>,
     /// One per `Property`, in its order: the current status chip, then the grid's fields.
-    properties: [FocusHandle; 11],
+    properties: [FocusHandle; 12],
     /// Sub-issue, attachment, status chip and label remove buttons, by id.
     sections: HashMap<Uuid, FocusHandle>,
     description_focus: FocusHandle,
@@ -90,8 +90,16 @@ pub(super) enum Aim {
     /// Which of a project's milestones to date, then its target date.
     MilestoneFor,
     MilestoneTarget(domain::MilestoneId),
+    /// Which tasks are in a milestone or release.
+    Planned(domain::MilestoneId),
+    /// Where the unfinished tasks of a release go as it goes out.
+    Ship(domain::MilestoneId),
     /// A GitHub repo to connect to a project.
     Repo(ProjectId),
+    /// What on GitHub to link to a task.
+    LinkGit(IssueId),
+    /// Which repo a new branch for a task goes in.
+    NewBranch(IssueId),
     /// The workspace time zone.
     TimeZone,
     /// The hours in a company working day.
@@ -102,8 +110,10 @@ pub(super) enum Aim {
     WeekHours,
     /// When my day usually starts and ends.
     UsualDay,
+    /// Until when I am not to be disturbed.
+    Quiet,
     /// Which template a new issue starts from, in a project.
-    NewIssue(ProjectId),
+    NewIssue,
     /// The template a repeat is for, in a project.
     RepeatTemplate(ProjectId),
     /// The interval of a repeat, in days.
@@ -112,12 +122,14 @@ pub(super) enum Aim {
     Sprint(super::sprints::change::Detail, domain::CycleId),
     /// A project's name, colour, lead or health.
     Project(ProjectId),
+    /// The folder these documents and folders go to.
+    Move(Vec<super::docs::Thing>),
     /// Which archived project to bring back.
     Restore,
 }
 
 pub(super) struct OpenPicker {
-    view: Entity<Picker>,
+    pub(super) view: Entity<Picker>,
     aim: Aim,
     pub(super) back: Option<FocusHandle>,
     /// The control it opened from.
@@ -126,8 +138,9 @@ pub(super) struct OpenPicker {
 
 impl OpenPicker {
     /// The picker under the control it opened from.
-    pub(super) fn layer(&self, window: &Window) -> impl IntoElement {
-        spots::popup(self.at, super::picker::WIDTH, self.view.clone(), window)
+    pub(super) fn layer(&self, window: &Window, cx: &gpui_kit::App) -> impl IntoElement {
+        let width = self.view.read(cx).width();
+        spots::popup(self.at, width, self.view.clone(), window)
     }
 }
 
@@ -144,6 +157,7 @@ pub(super) enum Property {
     Due,
     Estimate,
     Start,
+    Release,
 }
 
 /// Picker order.
@@ -263,6 +277,7 @@ impl Workspace {
             }
         })
         .detach();
+        let comment = self.comments.get(&issue).cloned().unwrap_or_default();
         self.panel = Some(Panel {
             issue,
             scroll: ScrollHandle::new(),
@@ -275,7 +290,7 @@ impl Workspace {
             ticks: HashMap::new(),
             log,
             sections: HashMap::new(),
-            thread: Thread::new(window, cx),
+            thread: Thread::new(comment, window, cx),
         });
         self.watch_thread(issue);
         cx.notify();
@@ -413,7 +428,7 @@ impl Workspace {
                 Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                     ids.iter().any(|id| elsewhere(*id, &model))
                 }
-                Aim::Log(id, _) => elsewhere(*id, &model),
+                Aim::Log(id, _) | Aim::LinkGit(id) | Aim::NewBranch(id) => elsewhere(*id, &model),
                 // The filter offers the old project's statuses.
                 Aim::Filter
                 | Aim::Grouping
@@ -424,12 +439,15 @@ impl Workspace {
                 | Aim::Dates(_)
                 | Aim::MilestoneFor
                 | Aim::MilestoneTarget(_)
+                | Aim::Planned(_)
+                | Aim::Ship(_)
                 | Aim::Repo(_)
-                | Aim::NewIssue(_)
+                | Aim::NewIssue
                 | Aim::RepeatTemplate(_)
                 | Aim::RepeatDays(_)
                 | Aim::Sprint(..)
                 | Aim::Project(_)
+                | Aim::Move(_)
                 | Aim::Team(_) => true,
                 Aim::Chat(_)
                 | Aim::Currency
@@ -438,6 +456,7 @@ impl Workspace {
                 | Aim::DayOff
                 | Aim::WeekHours
                 | Aim::UsualDay
+                | Aim::Quiet
                 | Aim::Restore => false,
             };
             drop(model);
@@ -495,7 +514,7 @@ impl Workspace {
             }
             self.panel = None;
             self.release_thread();
-            self.show_toast("That issue was archived or deleted, so it was closed.", cx);
+            self.show_toast("That task was archived or deleted, so it was closed.", cx);
         }
     }
 
@@ -527,7 +546,7 @@ impl Workspace {
                 let reason = if error == DomainError::TitleTooLong {
                     format!("Titles can be at most {TITLE_MAX} characters. The old one is back.")
                 } else {
-                    "An issue needs a title. The old one is back.".to_owned()
+                    "A task needs a title. The old one is back.".to_owned()
                 };
                 self.show_toast(reason, cx);
                 current
@@ -621,6 +640,7 @@ impl Workspace {
         let aim = match property {
             Property::Labels
             | Property::Milestone
+            | Property::Release
             | Property::Cycle
             | Property::Start
             | Property::Due
@@ -632,6 +652,17 @@ impl Workspace {
             | Property::Parent => Aim::Issues(property, ids),
         };
         let slots = avatar_slots(&self.engine.model());
+        let kind = match property {
+            Property::Milestone => Some(MilestoneKind::Goal),
+            Property::Release => Some(MilestoneKind::Release),
+            _ => None,
+        };
+        let plan = kind.map(|kind| self.plan_dates(first, kind));
+        let dated = (self.engine.model().issue(first)).and_then(|issue| match property {
+            Property::Due => Some((issue.due, Some(issue.due_minute))),
+            Property::Start => Some((issue.start, None)),
+            _ => None,
+        });
         self.show_picker(aim, window, cx, |window, cx| {
             let Options {
                 title,
@@ -649,6 +680,18 @@ impl Workspace {
             }
             if property == Property::Assignee {
                 picker = picker.faces(slots);
+            }
+            if let Some(plan) = plan {
+                picker = picker.planned(current, plan);
+            }
+            match dated {
+                Some((chosen, Some(minute))) => {
+                    picker = picker
+                        .dated(chosen, Value::Due, cx)
+                        .timed(minute, window, cx);
+                }
+                Some((chosen, None)) => picker = picker.dated(chosen, Value::Start, cx),
+                None => {}
             }
             picker
         });
@@ -675,6 +718,12 @@ impl Workspace {
             }
             match event {
                 PickerEvent::Picked(value) => this.picked(*value, window, cx),
+                PickerEvent::Kept(value) => {
+                    if let Some(Aim::Field(_, ids)) = this.picker.as_ref().map(|open| &open.aim) {
+                        let ids = ids.clone();
+                        this.pick_all(&ids, *value, cx);
+                    }
+                }
                 PickerEvent::Typed(text) => this.typed(text, window, cx),
                 PickerEvent::ClickedAway => {
                     this.close_picker(window, cx);
@@ -706,8 +755,10 @@ impl Workspace {
             Aim::Field(property, _) | Aim::Issues(property, _) => {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
-            Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
+            Aim::Grouping => spots::named("group").or_else(|| spots::named("filter")),
+            Aim::Filter | Aim::Order => spots::named("filter"),
             Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
+            Aim::Quiet => spots::named("own-picture"),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
             _ => None,
         };
@@ -730,6 +781,13 @@ impl Workspace {
         match &open.aim {
             Aim::Issues(_, ids) | Aim::Field(_, ids) => {
                 let ids = ids.clone();
+                if let Value::OpenPlan(kind) = value {
+                    self.close_picker(window, cx);
+                    if let Some(&first) = ids.first() {
+                        self.show_plan(first, kind, window, cx);
+                    }
+                    return;
+                }
                 // Labels toggle, so their picker stays open for the next one.
                 if let Value::Label(label) = value {
                     return self.toggle_label(&ids, label, cx);
@@ -744,6 +802,7 @@ impl Workspace {
             Aim::DayHours => self.set_day_hours(value, cx),
             Aim::WeekHours => self.set_week_hours(value, cx),
             Aim::UsualDay => self.set_usual_day(value, cx),
+            Aim::Quiet => self.quiet_picked(value, cx),
             Aim::ProjectMember(project, user) => {
                 let (project, user) = (*project, *user);
                 self.set_person_project_role(project, user, value, window, cx);
@@ -766,25 +825,34 @@ impl Workspace {
                     self.bill_entries([id], billable, cx);
                 }
             }
+            Aim::Planned(id) => return self.planned_task_picked(*id, value, cx),
+            Aim::Ship(id) => self.ship_picked(*id, value, cx),
+            Aim::Move(things) => {
+                if let Value::Folder(into) = value {
+                    let things = things.clone();
+                    self.move_docs(&things, into, cx);
+                }
+            }
+            Aim::LinkGit(issue) => self.git_picked(*issue, value, cx),
+            Aim::NewBranch(issue) => {
+                if let Value::Repo(repo) = value {
+                    self.make_branch(*issue, repo, cx);
+                }
+            }
             Aim::MilestoneFor | Aim::MilestoneTarget(_) => {
                 if self.milestone_picked(value, window, cx) {
                     return;
                 }
             }
-            Aim::NewIssue(project) => {
-                let project = *project;
-                match value {
-                    Value::Template(template) => {
-                        self.make_issue_from_template(project, template, cx);
-                    }
-                    Value::NewIssue => {
-                        self.close_picker(window, cx);
-                        self.open_new_issue("", None, window, cx);
-                        return;
-                    }
-                    _ => {}
+            Aim::NewIssue => match value {
+                Value::Template(template) => self.make_issue_from_template(template, cx),
+                Value::NewIssue => {
+                    self.close_picker(window, cx);
+                    self.open_new_issue("", None, window, cx);
+                    return;
                 }
-            }
+                _ => {}
+            },
             Aim::RepeatTemplate(project) => {
                 if let Value::Template(template) = value {
                     let project = *project;
@@ -853,7 +921,7 @@ impl Workspace {
         if let Some(step) = self.edit(ops, cx)
             && count > 1
         {
-            self.show_undo(format!("Changed {count} issues."), step, cx);
+            self.show_undo(format!("Changed {count} tasks."), step, cx);
         }
     }
 
@@ -894,6 +962,7 @@ impl Workspace {
             Aim::DayOff => self.typed_day_off(text, cx),
             Aim::WeekHours => self.typed_week_hours(text, cx),
             Aim::UsualDay => self.typed_usual_day(text, cx),
+            Aim::Quiet => self.quiet_typed(text, cx),
             Aim::Currency => self.typed_currency(text, window, cx),
             Aim::MilestoneTarget(id) => {
                 if let Ok(day) = text.parse() {
@@ -902,13 +971,18 @@ impl Workspace {
             }
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
+            Aim::LinkGit(issue) => self.typed_git(issue, text, cx),
             Aim::RepeatDays(template) => self.typed_repeat_days(template, text, cx),
             Aim::Sprint(detail, id) => self.typed_sprint(detail, id, text, cx),
             Aim::Project(project) => self.typed_project_name(project, text, cx),
-            Aim::NewIssue(_) => {
+            Aim::NewIssue => {
                 self.close_picker(window, cx);
                 self.open_new_issue(text, None, window, cx);
                 return;
+            }
+            Aim::Chat(pick) => {
+                self.close_picker(window, cx);
+                return self.chat_typed(pick, text, window, cx);
             }
             _ => return,
         }
@@ -925,7 +999,8 @@ impl Workspace {
     ) {
         match property {
             Property::Labels => self.create_label(ids, text, cx),
-            Property::Milestone => self.create_milestone(ids, text, cx),
+            Property::Milestone => self.create_milestone(ids, MilestoneKind::Goal, text, cx),
+            Property::Release => self.create_milestone(ids, MilestoneKind::Release, text, cx),
             Property::Cycle => self.create_cycle(ids, text, cx),
             Property::Start => {
                 if let Ok(day) = text.parse() {
@@ -1011,6 +1086,7 @@ impl Workspace {
             Property::Labels
             | Property::Parent
             | Property::Milestone
+            | Property::Release
             | Property::Cycle
             | Property::Start
             | Property::Due
@@ -1029,6 +1105,7 @@ impl Workspace {
     }
 
     /// The op that gives `id` `value`; `None` when it has it already.
+    #[expect(clippy::too_many_lines, reason = "one line for each thing to pick")]
     pub(super) fn pick_op(&self, id: IssueId, value: Value) -> Option<Op> {
         let model = self.engine.model();
         let issue = model.issue(id)?;
@@ -1069,6 +1146,10 @@ impl Workspace {
                 milestone: Some(Set::from_option(milestone)),
                 ..IssuePatch::default()
             }),
+            Value::Release(release) if release != issue.release => patch(IssuePatch {
+                release: Some(Set::from_option(release)),
+                ..IssuePatch::default()
+            }),
             Value::Cycle(cycle) if cycle != issue.cycle => patch(IssuePatch {
                 cycle: Some(Set::from_option(cycle)),
                 ..IssuePatch::default()
@@ -1079,6 +1160,13 @@ impl Workspace {
             }),
             Value::Due(due) if due != issue.due => patch(IssuePatch {
                 due: Some(Set::from_option(due)),
+                ..IssuePatch::default()
+            }),
+            Value::DueTime(minute) if minute != issue.due_minute => patch(IssuePatch {
+                due: minute
+                    .filter(|_| issue.due.is_none())
+                    .map(|minute| Set::To(planning::next_day_at(minute))),
+                due_minute: Some(Set::from_option(minute)),
                 ..IssuePatch::default()
             }),
             Value::Estimate(points) if points != issue.estimate => patch(IssuePatch {
@@ -1096,12 +1184,15 @@ impl Workspace {
             | Value::Label(_)
             | Value::Parent(_)
             | Value::Milestone(_)
+            | Value::Release(_)
             | Value::Cycle(_)
             | Value::Start(_)
             | Value::Due(_)
+            | Value::DueTime(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -1111,6 +1202,11 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
+            | Value::OpenPlan(_)
+            | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => return None,
         };
         Some(op)
@@ -1146,7 +1242,10 @@ impl Workspace {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } if ours => this.save_description(true, window, cx),
-                InputEvent::Blur if ours => this.save_description(false, window, cx),
+                // The question whether to discard it takes the keyboard, too.
+                InputEvent::Blur if ours && this.confirming.is_none() => {
+                    this.save_description(false, window, cx);
+                }
                 _ => {}
             }
         })
@@ -1185,22 +1284,39 @@ impl Workspace {
         cx.notify();
     }
 
-    /// True if the description was being edited: Esc throws the edit away.
+    /// True if the description was being edited: Esc throws the edit away, and asks first when
+    /// something was changed.
     pub(super) fn cancel_description(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(editing) = self
-            .panel
-            .as_mut()
-            .and_then(|panel| panel.description.take())
+        let Some((issue, editing)) = (self.panel.as_ref())
+            .and_then(|panel| Some((panel.issue, panel.description.as_ref()?)))
         else {
             return false;
         };
-        self.refocus(editing.back, window, cx);
-        cx.notify();
+        let text = editing.editor.read(cx).value();
+        let changed =
+            (self.engine.model().issue(issue)).is_some_and(|issue| *issue.description_md != *text);
+        if changed {
+            let yes = Self::drop_description;
+            unsaved::ask("your changes to the description", yes, window, cx);
+        } else {
+            self.drop_description(window, cx);
+        }
         true
+    }
+
+    fn drop_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self
+            .panel
+            .as_mut()
+            .and_then(|panel| panel.description.take());
+        if let Some(editing) = editing {
+            self.refocus(editing.back, window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn refocus(
@@ -1225,6 +1341,8 @@ pub(super) fn render(
     let said = this.mention_said(window, cx);
     let open = this.panel.as_ref()?.issue;
     let linked = super::timeline::linked_tasks(this, open, &p, cx);
+    let files = files::section(this, open, &p, cx);
+    let git = github::Development::of(this, this.engine.model().issue(open)?);
     let panel = this.panel.as_mut()?;
     let model = this.engine.model();
     let issue = model.issue(panel.issue)?;
@@ -1247,9 +1365,7 @@ pub(super) fn render(
         .map(|s| s.category);
     let quick = quick_states(&model, issue);
     let grid = Grid::of(&model, issue);
-    let sections = planning::sections(&model, issue);
     let subtasks = Subtasks::of(&model, issue);
-    let git = github::section(&model, issue);
     let time = time::section(&model, issue);
     let description = issue.description_md.clone();
     let thread_view = thread::view(&model, issue, &panel.thread, said.as_ref());
@@ -1260,7 +1376,7 @@ pub(super) fn render(
     );
     let meta = created(&model, issue);
     let done = category == Some(StatusCategory::Done);
-    let viewers = viewer_names(&model, issue.id);
+    let viewers = viewer_faces(&model, issue.id);
     let issue_id = issue.id;
     drop(model);
     let title = title_field(&panel.title, window, &p, cx);
@@ -1287,15 +1403,14 @@ pub(super) fn render(
         &p,
         cx,
     );
-    let sections = planning::render_sections(sections, &mut panel.sections, &p, cx);
     let time = time::render_section(time, &panel.log, &mut panel.sections, &p, cx);
-    let git = github::render_section(git, &mut panel.sections, &p, cx);
+    let git = git.render(&mut panel.sections, &p, cx);
     if panel.thread.pushed(&thread_view, window, cx) {
         panel.scroll.scroll_to_bottom();
     }
     let thread = thread::render(&mut panel.thread, thread_view, window, &p, cx);
     Some(
-        sheet(region, &page)
+        files::takes_files(sheet(region, &page), open, &page, cx)
             .child(header(&number, project, steps, &viewers, &p, cx))
             .child(
                 body()
@@ -1312,7 +1427,7 @@ pub(super) fn render(
                     .child(description_section(description, &p))
                     .child(subtasks)
                     .children(linked)
-                    .child(sections)
+                    .child(files)
                     .child(git)
                     .child(time)
                     .child(thread),
@@ -1387,15 +1502,20 @@ fn made_ms(id: IssueId) -> Option<i64> {
     Some(i64::try_from(seconds).ok()? * 1000 + i64::from(nanos / 1_000_000))
 }
 
-/// Who else has the issue open, by name.
-fn viewer_names(model: &client::Model, issue: IssueId) -> Vec<String> {
-    model
-        .viewers(issue)
+/// Who else has the issue open.
+fn viewer_faces(model: &client::Model, issue: IssueId) -> Vec<(String, Option<ui::Face>)> {
+    let viewers = model.viewers(issue);
+    if viewers.is_empty() {
+        return Vec::new();
+    }
+    let slots = avatar_slots(model);
+    viewers
         .into_iter()
         .map(|user| {
-            model
+            let name = model
                 .member(user)
-                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone())
+                .map_or_else(|| "Someone".to_owned(), |m| m.name.clone());
+            (name, slots.get(&user).copied())
         })
         .collect()
 }
@@ -1406,7 +1526,7 @@ fn header(
     number: &str,
     project: (String, Rgba),
     steps: bool,
-    viewers: &[String],
+    viewers: &[(String, Option<ui::Face>)],
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -1519,11 +1639,11 @@ fn footer(meta: String, done: bool, p: &theme::Palette) -> Div {
 }
 
 /// Who else has this issue open: up to three initials, the rest as "+N".
-fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
+fn viewing(names: &[(String, Option<ui::Face>)], p: &theme::Palette) -> Option<impl IntoElement> {
     let label = match names {
         [] => return None,
-        [one] => format!("{one} is viewing"),
-        [first, rest @ ..] => format!("{first} and {} more are viewing", rest.len()),
+        [(one, _)] => format!("{one} is viewing"),
+        [(first, _), rest @ ..] => format!("{first} and {} more are viewing", rest.len()),
     };
     let more = names.len().saturating_sub(3);
     Some(
@@ -1538,7 +1658,7 @@ fn viewing(names: &[String], p: &theme::Palette) -> Option<impl IntoElement> {
                 names
                     .iter()
                     .take(3)
-                    .map(|name| ui::avatar(name, 22., true, p)),
+                    .map(|(name, face)| ui::avatar(name, *face, 22., p)),
             )
             .when(more > 0, |row| {
                 row.child(div().text_size(px(11.)).child(format!("+{more}")))
@@ -1733,16 +1853,18 @@ fn quick_chips(
 struct Grid {
     issue: IssueId,
     /// Name and avatar slot.
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     priority: Priority,
     /// The date, how far off it is, and whether that is late.
     start: Option<String>,
     due: Option<(String, String, bool)>,
     estimate: Option<u16>,
     sprint: String,
+    milestone: String,
+    release: String,
     labels: Vec<(LabelId, SharedString)>,
     percent: u8,
-    /// Type unless Task, and Parent and Milestone once set: the design has no rows for them.
+    /// Type unless Task, and Parent once set: the design has no rows for them.
     extra: Vec<(Property, &'static str, String)>,
 }
 
@@ -1759,12 +1881,17 @@ impl Grid {
                 .map_or_else(|| "Former member".to_owned(), |m| m.name.clone());
             (
                 SharedString::from(name),
-                slots.get(&user).copied().unwrap_or(0),
+                slots.get(&user).copied().unwrap_or_default(),
             )
         });
         let due = issue.due.map(|day| {
-            let (note, late) = planning::due_note(day, today, closed);
-            (planning::long_date(day), note, late)
+            let at = (day, issue.due_minute);
+            let (note, late) = planning::due_note(at, planning::day_and_minute(), closed);
+            let text = match issue.due_minute {
+                Some(_) => planning::due_text(at, today),
+                None => planning::long_date(day),
+            };
+            (text, note, late)
         });
         let sprint = issue
             .cycle
@@ -1782,6 +1909,11 @@ impl Grid {
             .get(&issue.id)
             .copied()
             .unwrap_or_default();
+        let planned = |id: Option<domain::MilestoneId>, none: &str| {
+            id.and_then(|id| model.milestone(id))
+                .filter(|planned| !planned.archived)
+                .map_or_else(|| none.to_owned(), |planned| planned.name.clone())
+        };
         let mut extra = Vec::new();
         if issue.issue_type != IssueType::Task {
             extra.push((
@@ -1794,9 +1926,6 @@ impl Grid {
             let text = format!("{} {}", planning::issue_key(model, parent), parent.title);
             extra.push((Property::Parent, "Parent", text));
         }
-        if let Some(milestone) = issue.milestone.and_then(|id| model.milestone(id)) {
-            extra.push((Property::Milestone, "Milestone", milestone.name.clone()));
-        }
         Self {
             issue: issue.id,
             assignee,
@@ -1805,6 +1934,8 @@ impl Grid {
             due,
             estimate: issue.estimate,
             sprint,
+            milestone: planned(issue.milestone, "No milestone"),
+            release: planned(issue.release, "No release"),
             labels,
             percent: domain::task_percent(subs, own),
             extra,
@@ -1813,7 +1944,7 @@ impl Grid {
 
     fn render(
         self,
-        focus: &[FocusHandle; 11],
+        focus: &[FocusHandle; 12],
         sections: &mut HashMap<Uuid, FocusHandle>,
         p: &theme::Palette,
         cx: &mut Context<Workspace>,
@@ -1826,7 +1957,7 @@ impl Grid {
         let face = self
             .assignee
             .as_ref()
-            .map(|(name, slot)| face(name, *slot, p).into_any_element());
+            .map(|(name, slot)| ui::avatar(name, Some(*slot), 22., p).into_any_element());
         let assignee =
             select(Property::Assignee, "Assignee", who, face, &focus[2], p, cx).pl(px(8.));
         let flag = crate::components::priority::flag("sheet-priority", self.priority, 14., p.mode)
@@ -1851,6 +1982,19 @@ impl Grid {
             p,
             cx,
         );
+        let mut planned = |property: Property, name, value: String, icon| {
+            let lead = ui::icon(icon, 14., page.mu).into_any_element();
+            // The focus slots follow `Property`'s order.
+            let focus = &focus[property as usize];
+            select(property, name, value.into(), Some(lead), focus, p, cx)
+        };
+        let milestone = planned(
+            Property::Milestone,
+            "Milestone",
+            self.milestone,
+            Icon::Milestone,
+        );
+        let release = planned(Property::Release, "Release", self.release, Icon::Release);
         let extra: Vec<_> = self
             .extra
             .into_iter()
@@ -1884,6 +2028,8 @@ impl Grid {
                 &page,
             ))
             .child(grid_row("Sprint", sprint, &page))
+            .child(grid_row("Milestone", milestone, &page))
+            .child(grid_row("Release", release, &page))
             .children(extra)
             .child(grid_row(
                 "Labels",
@@ -2098,17 +2244,6 @@ fn field(
         .bg(page.card)
         .text_color(page.tx)
         .hover(move |field| field.border_color(edge))
-}
-
-/// An avatar in a field: 22 px, in the person's colours (`Main.dc.html:224`).
-fn face(name: &str, slot: usize, p: &theme::Palette) -> Div {
-    let (fill, ink) = tokens::avatar(slot, p.mode);
-    ui::avatar(name, 22., false, p)
-        .flex_none()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(9.))
-        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// The labels as pills, each with its remove button, then "+ Add label", which opens the labels

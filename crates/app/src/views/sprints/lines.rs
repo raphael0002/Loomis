@@ -36,7 +36,7 @@ impl<I: Copy + Eq + Hash> Walk<I> {
         }
     }
 
-    fn focus(&mut self, id: I, cx: &mut Context<Workspace>) -> FocusHandle {
+    pub(in crate::views) fn focus(&mut self, id: I, cx: &mut Context<Workspace>) -> FocusHandle {
         self.rows
             .entry(id)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))

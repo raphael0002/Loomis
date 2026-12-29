@@ -1,5 +1,5 @@
 //! Who hears about what: the Inbox's rules.
-use crate::{Online, UserId};
+use crate::UserId;
 
 /// Most notifications a client keeps; older ones stay on the server.
 pub const INBOX_MAX: usize = 500;
@@ -9,7 +9,7 @@ pub const READ_BATCH_MAX: usize = 500;
 pub const TOAST_WINDOW_MS: i64 = 5 * 60 * 1000;
 
 /// How long a notice waits to be read before an email tells of it.
-pub const MAIL_AFTER_MINUTES: i32 = 10;
+pub const MAIL_AFTER_MINUTES: i32 = 3;
 /// Most notices one email shows; it counts the rest.
 pub const MAIL_SHOWS_MAX: usize = 10;
 /// Longest piece of a comment or message an email shows, in characters.
@@ -47,10 +47,23 @@ pub fn week_hearers(lead: Option<UserId>, deciders: Vec<UserId>) -> Vec<UserId> 
     }
 }
 
-/// The start of a comment or message as an email shows it: one line without its Markdown marks,
-/// cut at a word.
+/// `text` without what its author hid between two pairs of bars.
+fn without_hidden(text: &str) -> String {
+    let mut parts = text.split("||");
+    let mut shown = parts.next().unwrap_or_default().to_owned();
+    while let Some(part) = parts.next() {
+        match parts.next() {
+            Some(after) => shown.extend(["Hidden text", after]),
+            None => shown.extend(["||", part]),
+        }
+    }
+    shown
+}
+
+/// The start of a comment or message as an email shows it: one line without its Markdown marks
+/// and hidden parts, cut at a word.
 pub fn excerpt(text: &str) -> String {
-    let bare = (text.lines())
+    let bare = (without_hidden(text).lines())
         .map(|line| line.trim_start().trim_start_matches(['#', '>']))
         .collect::<Vec<_>>()
         .join(" ")
@@ -63,12 +76,6 @@ pub fn excerpt(text: &str) -> String {
     let cut: String = line.chars().take(MAIL_EXCERPT_MAX).collect();
     let end = cut.rfind(' ').unwrap_or(cut.len());
     format!("{}…", &cut[..end])
-}
-
-/// Whether a closed phone rings for its person, or an email goes to them: not while they are
-/// active on a device.
-pub const fn rings_phone(online: Online) -> bool {
-    !matches!(online, Online::Active)
 }
 
 /// Whom an assignment notifies: the new assignee, unless nothing changed or they assigned

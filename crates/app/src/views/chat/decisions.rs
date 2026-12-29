@@ -1,5 +1,6 @@
 //! The decision log: every message marked as a decision, in every channel this person sees, in one
 //! list with its own search. It stands in the conversation's place.
+use crate::ui::Clickable as _;
 use client::Connection;
 use domain::MessageId;
 use gpui_kit::{
@@ -11,7 +12,7 @@ use gpui_kit::{
     transparent_black,
 };
 
-use super::{Room, Tab, Who, Workspace, message, place_name, read, search_field, talk, who};
+use super::{Room, Who, Workspace, message, place_name, read, search_field, talk, who};
 use crate::{
     icons::Icon,
     scale::px,
@@ -77,10 +78,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inbox.is_none() {
-            self.open_inbox(window, cx);
-        }
-        self.show_chat_tab(Tab::Messages, window, cx);
+        self.open_chat(window, cx);
         let Some(chat) = &mut self.chat else {
             return;
         };
@@ -259,7 +257,7 @@ pub(super) fn entry(
             .flex()
             .items_center()
             .gap(px(9.))
-            .cursor_pointer()
+            .clickable()
             .when(on, |row| row.bg(page.on))
             .when(!on, |row| row.hover(move |row| row.bg(page.hov)))
             .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
@@ -463,7 +461,7 @@ fn row(this: &mut Workspace, at: usize, cx: &mut Context<Workspace>) -> Option<A
         "{} {}, {}: {}. {}",
         decision.who.name, decision.place, decision.written, decision.text, decision.decided
     );
-    let face = decision.who.face(32., 11., &p);
+    let face = decision.who.face(32., &p);
     let row = div()
         .id(row_name(id))
         .debug_selector(|| "decision".to_owned())
@@ -476,7 +474,7 @@ fn row(this: &mut Workspace, at: usize, cx: &mut Context<Workspace>) -> Option<A
         .border_color(transparent_black())
         .flex()
         .gap(px(12.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |row| row.bg(page.hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| this.go_to_message(id, window, cx)))

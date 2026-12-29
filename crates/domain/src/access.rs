@@ -38,13 +38,23 @@ pub enum Permission {
     ManageMembers,
     ManageRoles,
     ReadAudit,
+    /// Writing to everyone in a channel at once.
+    TellEveryone,
+    /// Ringing people about a call.
+    CallPeople,
+    /// Showing a screen or a camera in a call.
+    ShareScreen,
+    /// Muting, moving and disconnecting others in the calls of every channel they read.
+    ModerateCalls,
+    /// Timing people out, banning them from channels and deleting what others wrote.
+    ModeratePeople,
     /// A permission from a newer version; it grants nothing here.
     #[serde(other)]
     Unknown,
 }
 
 impl Permission {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 20;
     pub const ALL: [Self; Self::COUNT] = [
         Self::SeeProjects,
         Self::EditTasks,
@@ -61,7 +71,14 @@ impl Permission {
         Self::ManageMembers,
         Self::ManageRoles,
         Self::ReadAudit,
+        Self::TellEveryone,
+        Self::CallPeople,
+        Self::ShareScreen,
+        Self::ModerateCalls,
+        Self::ModeratePeople,
     ];
+    /// What an app knows that does not say: the permissions of version 0.2.
+    pub const FIRST: usize = 15;
 
     /// The levels it can have, least first.
     pub const fn levels(self) -> &'static [Level] {
@@ -78,13 +95,18 @@ impl Permission {
             | Self::CreateChannels
             | Self::ManageMembers
             | Self::ManageRoles
-            | Self::ReadAudit => &[No, All],
+            | Self::ReadAudit
+            | Self::TellEveryone
+            | Self::CallPeople
+            | Self::ShareScreen
+            | Self::ModerateCalls
+            | Self::ModeratePeople => &[No, All],
             Self::Unknown => &[No],
         }
     }
 
-    /// Planning, money, other people's data and running the workspace: never a guest's, whatever
-    /// the role.
+    /// Planning, money, other people's data, calling and moderating them, and running the
+    /// workspace: never a guest's, whatever the role.
     pub const fn never_for_guests(self) -> bool {
         matches!(
             self,
@@ -98,6 +120,10 @@ impl Permission {
                 | Self::ManageMembers
                 | Self::ManageRoles
                 | Self::ReadAudit
+                | Self::TellEveryone
+                | Self::CallPeople
+                | Self::ModerateCalls
+                | Self::ModeratePeople
         )
     }
 }
@@ -128,6 +154,18 @@ impl Rights {
             *slot = level;
         }
         self
+    }
+
+    /// These levels as an app means them that knows the first `known` permissions: the others stay
+    /// as they are in `old`.
+    #[must_use]
+    pub fn as_known(self, known: usize, old: &Self) -> Self {
+        Permission::ALL
+            .into_iter()
+            .skip(known)
+            .fold(self, |rights, permission| {
+                rights.with(permission, old.level(permission))
+            })
     }
 
     /// Every permission with its level, in `Permission::ALL` order.
@@ -262,13 +300,15 @@ impl RoleKind {
                 return Self::Owner.rights().with(Permission::ManageBilling, No);
             }
             Self::TeamLead => [
-                Team, Team, All, All, Team, Team, Team, No, No, No, All, All, No, No, No,
+                Team, Team, All, All, Team, Team, Team, No, No, No, All, All, No, No, No, All, All,
+                All, All, No,
             ],
             Self::Member => [
-                Team, Team, All, No, Own, No, Own, No, No, No, All, All, No, No, No,
+                Team, Team, All, No, Own, No, Own, No, No, No, All, All, No, No, No, No, All, All,
+                No, No,
             ],
             Self::Guest => [
-                Team, Own, No, No, No, No, No, No, No, No, No, No, No, No, No,
+                Team, Own, No, No, No, No, No, No, No, No, No, No, No, No, No, No, No, No, No, No,
             ],
             Self::Custom | Self::CustomGuest => [No; Permission::COUNT],
         })

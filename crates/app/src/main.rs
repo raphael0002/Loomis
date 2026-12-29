@@ -3,20 +3,29 @@
 
 #[cfg(any(test, target_os = "macos"))]
 mod app_menu;
+mod busy;
 mod chrome;
 mod components;
 mod export;
+mod front;
+mod glide;
 mod icons;
+mod idle;
 mod keys;
 mod links;
 mod motion;
 mod paths;
 mod scale;
+#[cfg(windows)]
+mod sender;
 mod shell;
+mod sound;
 mod spots;
 mod theme;
 mod tray;
 mod ui;
+mod unseen;
+mod updates;
 mod views;
 
 use std::{fs::File, sync::Arc};
@@ -24,9 +33,9 @@ use std::{fs::File, sync::Arc};
 use crate::scale::px;
 use client::Auth;
 use gpui_kit::{
-    AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role, SharedString,
-    Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, application,
-    div, open_window, prelude::*, size,
+    App, AppContext as _, Context, Global, IntoElement, ParentElement as _, Render, Role,
+    SharedString, Styled as _, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    application, div, open_window, prelude::*, size,
 };
 
 use crate::shell::{Profile, Shell};
@@ -131,6 +140,10 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     })?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("Loomis could not create {}: {error}", dir.display()))?;
+    #[cfg(windows)]
+    if let Some(data) = dir.parent() {
+        sender::introduce(data);
+    }
     // One window per profile: two would share a cache and rotate each other's refresh token.
     // Never truncate: the file may belong to the window that already holds the lock.
     let lock = std::fs::OpenOptions::new()
@@ -142,9 +155,9 @@ fn prepare(args: &Args) -> Result<Ready, String> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            if let Some(url) = &args.open
-                && links::leave(&dir, url).is_ok()
-            {
+            // It may be closed to the tray: whoever starts it again wants to see it.
+            let url = args.open.as_deref().unwrap_or(links::FRONT);
+            if links::leave(&dir, url).is_ok() {
                 std::process::exit(0);
             }
             return Err(format!(
@@ -202,7 +215,7 @@ impl Render for Failure {
             .text_color(p.text)
             .text_size(px(13.))
             .font_family(theme::FONT)
-            .child(theme::logo(px(32.), &theme::palette(cx)))
+            .child(theme::logo(px(32.)))
             .child(
                 div()
                     .id("failure")
@@ -242,13 +255,29 @@ fn open<V: Render>(
         }),
         // On a Mac the bar is ours to drag (chrome.rs), and its buttons answer at once.
         app_owns_titlebar_drag: true,
+        // Below this the sidebar has no room left for the projects.
+        window_min_size: Some(size(px(720.), px(520.))),
         ..WindowOptions::default()
     };
     open_window(options, cx, |window, cx| {
+        window.on_window_should_close(cx, |window, cx| !tray::takes(window, cx));
+        when_closed(window, cx, |cx| cx.quit());
         theme::follow(window, cx);
         build(window, cx)
     })
     .detach_and_log_err(cx);
+}
+
+/// Does `then` once `window` is closed. A call's card and its small window are windows too, and
+/// Loomis goes on without them.
+fn when_closed(window: &Window, cx: &App, then: impl Fn(&mut App) + 'static) {
+    let id = window.window_handle().window_id();
+    cx.on_window_closed(move |cx, closed| {
+        if closed == id {
+            then(cx);
+        }
+    })
+    .detach();
 }
 
 #[expect(
@@ -256,6 +285,13 @@ fn open<V: Render>(
     reason = "startup: a bundled asset that fails to load is a broken build"
 )]
 fn main() {
+    // The uninstaller asks for this when a person also removes their data; no window opens.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--forget-sign-ins") {
+        let forgotten = credential_store()
+            .and_then(|store| client::forget_sign_ins(&store).map_err(|error| error.to_string()));
+        std::process::exit(i32::from(forgotten.is_err()));
+    }
     let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
     // Held until the app quits: one window per profile.
     let (lock, ready) = match ready {
@@ -276,7 +312,10 @@ fn main() {
     app.run(move |cx| {
         theme::init(cx);
         views::bind_keys(cx);
+        idle::start();
         tray::install(cx);
+        #[cfg(windows)]
+        front::quit_when_asked(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);
         theme::load_fonts(cx).expect("bundled font");
@@ -291,6 +330,7 @@ fn main() {
                 } else {
                     format!("Loomis ({})", args.profile)
                 };
+                updates::install(&profile, cx);
                 open(cx, title, (1280., 800.), move |window, cx| {
                     cx.new(|cx| {
                         Shell::watch_links(profile.dir.clone(), window, cx);
@@ -302,7 +342,6 @@ fn main() {
                 cx.new(|_| Failure(message.into()))
             }),
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
     drop(lock);
 }

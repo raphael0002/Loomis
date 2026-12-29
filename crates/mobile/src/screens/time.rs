@@ -166,6 +166,7 @@ impl View<'_> {
                     user: self.person(week.user)?,
                     monday: week.week_start,
                     note: week.note.clone(),
+                    minutes: week.minutes,
                 })
             })
             .collect()

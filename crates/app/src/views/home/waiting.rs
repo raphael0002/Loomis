@@ -1,5 +1,6 @@
 //! Home's Waiting on you: unread mentions and assignments, answered or put away where they
 //! stand (`Dashboard.dc.html:128-135`).
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{CommentId, DomainError, IssueId, NotificationId, UserId, comment_body};
@@ -20,14 +21,18 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         inbox::Waiting,
         mention::{self, Said},
         thread::NOT_IN_PROJECT,
     },
     button, card, empty, glow, head, quiet, title,
 };
-use crate::{icons::Icon, scale::px, theme, ui::tokens};
+use crate::{
+    icons::Icon,
+    scale::px,
+    theme,
+    ui::{self, tokens},
+};
 
 /// How many are listed; the heading counts them all and the Inbox has the rest.
 pub(super) const LISTED: usize = 4;
@@ -45,7 +50,7 @@ pub(in crate::views) struct Reply {
 /// The card: a heading with the count, then the rows or what will show up here.
 pub(super) fn render(
     (waiting, total): (Vec<Waiting>, usize),
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
     reply: Option<(&Reply, Option<&Said>)>,
     p: &theme::Palette,
     window: &Window,
@@ -75,7 +80,7 @@ pub(super) fn render(
         .map(|(at, waiting)| {
             let slot = waiting.actor.and_then(|user| slots.get(&user).copied());
             let reply = reply.filter(|(reply, _)| reply.to == waiting.id);
-            let face = initials(&waiting.name, slot, 28., 10.5, p);
+            let face = ui::avatar(&waiting.name, slot, 28., p);
             row((at, at == last), waiting, face, reply, p, window, cx)
         })
         .collect();
@@ -286,7 +291,7 @@ fn done_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .opacity(0.)
         .group_hover(group.clone(), |button| button.opacity(1.))
         .hover(move |button| button.bg(hov))

@@ -1,8 +1,8 @@
 package com.loomis.mobile.ui.parts
 
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,17 +11,35 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.scrollBy
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.loomis.mobile.ui.theme.LocalReducedMotion
+import com.loomis.mobile.ui.theme.moving
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.round
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
-/** Cards side by side. Each fling lands one of them at the edge; [step] is a card and the gap after it. */
+/**
+ * Cards side by side. Each swipe lands one of them at the edge; [step] is a card and the gap after
+ * it. The first movement of a finger decides: only one that goes mostly sideways moves the shelf.
+ */
 @Composable
 internal fun Shelf(
     step: Dp,
@@ -31,23 +49,71 @@ internal fun Shelf(
     gap: Dp = 10.dp,
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
-) {
-    val far = with(LocalDensity.current) { step.toPx() }
-    val steps = remember(scroll, far) { Steps(scroll, far) }
-    Row(
-        modifier.horizontalScroll(scroll, enabled, rememberSnapFlingBehavior(steps)).padding(padding),
-        Arrangement.spacedBy(gap),
-        Alignment.Top,
-        content,
-    )
+) = Row(
+    modifier.slides(scroll, step, enabled).horizontalScroll(scroll, enabled = false).padding(padding),
+    Arrangement.spacedBy(gap),
+    Alignment.Top,
+    content,
+)
+
+/** Whether a finger that has moved [by] means to go sideways. One that cannot tell goes up or down. */
+internal fun sideways(by: Offset): Boolean = abs(by.x) > abs(by.y)
+
+/** Where a shelf at [at] of [most] comes to rest: at the next card the way it was flung, else at the nearest. */
+internal fun landing(at: Float, velocity: Float, step: Float, most: Float): Float {
+    val cards = at / step
+    val to = if (velocity > 0) ceil(cards) else if (velocity < 0) floor(cards) else round(cards)
+    return (to * step).coerceIn(0f, most)
 }
 
-private class Steps(private val scroll: ScrollState, private val step: Float) : SnapLayoutInfoProvider {
-    override fun calculateApproachOffset(velocity: Float, decayOffset: Float) = 0f
+/** Slower than this a finger puts the shelf down; it does not fling it. */
+private val FLING = 120.dp
 
-    override fun calculateSnapOffset(velocity: Float): Float {
-        val at = scroll.value / step
-        val to = if (velocity > 0) ceil(at) else if (velocity < 0) floor(at) else round(at)
-        return (to * step).coerceIn(0f, scroll.maxValue.toFloat()) - scroll.value
+@Composable
+private fun Modifier.slides(scroll: ScrollState, step: Dp, enabled: Boolean): Modifier {
+    if (!enabled) return this
+    val scope = rememberCoroutineScope()
+    val far = with(LocalDensity.current) { step.toPx() }
+    val glide = moving.defaultSpatialSpec<Float>()
+    val still = LocalReducedMotion.current
+    return semantics {
+        scrollBy { x, _ ->
+            scope.launch { scroll.animateScrollTo(landing(scroll.value + x, x, far, scroll.maxValue.toFloat()).toInt()) }
+            true
+        }
+    }.pointerInput(scroll, far, glide, still) {
+        var landing: Job? = null
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val speed = VelocityTracker()
+            speed.addPointerInputChange(down)
+            if (!awaitSideways(down, speed)) return@awaitEachGesture
+            landing?.cancel()
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.find { it.id == down.id } ?: break
+                speed.addPointerInputChange(change)
+                scroll.dispatchRawDelta(-change.positionChange().x)
+                change.consume()
+                if (!change.pressed) break
+            }
+            val velocity = -speed.calculateVelocity().x
+            val to = landing(scroll.value.toFloat(), if (abs(velocity) < FLING.toPx()) 0f else velocity, far, scroll.maxValue.toFloat()).toInt()
+            landing = scope.launch { if (still) scroll.scrollTo(to) else scroll.animateScrollTo(to, glide) }
+        }
+    }
+}
+
+/** Waits until the finger has moved far enough to tell, before anything under it does. False when the shelf stays out of it. */
+private suspend fun AwaitPointerEventScope.awaitSideways(down: PointerInputChange, speed: VelocityTracker): Boolean {
+    var gone = Offset.Zero
+    while (true) {
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.find { it.id == down.id } ?: return false
+        if (!change.pressed) return false
+        speed.addPointerInputChange(change)
+        gone += change.positionChange()
+        if (gone.getDistance() < viewConfiguration.touchSlop) continue
+        if (!sideways(gone)) return false
+        change.consume()
+        return true
     }
 }

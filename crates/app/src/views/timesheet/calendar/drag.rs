@@ -47,7 +47,7 @@ pub(in super::super) struct Slot {
 }
 
 impl Slot {
-    /// "09:00 AM – 10:30 AM".
+    /// "9:00 am – 10:30 am".
     pub(super) fn times(self) -> String {
         let end = self.start.saturating_add(self.minutes);
         format!("{} – {}", day_clock_text(self.start), day_clock_text(end))

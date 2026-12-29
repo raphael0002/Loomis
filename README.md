@@ -103,15 +103,18 @@ shasum -a 256 --check --ignore-missing SHA256SUMS.txt
 Board, list and backlog<br>
 Timeline with dependencies<br>
 Portfolio across projects<br>
-Sprints and milestones<br>
+Sprints, milestones and releases<br>
 Triage for new requests<br>
 Templates and repeating tasks<br>
 Saved views and filters</td>
 <td width="33%" valign="top"><b>Work together</b><br><br>
 Channels, threads, direct messages<br>
+Voice channels, calls, screen sharing<br>
+Polls, reminders, voice messages<br>
 Comments, mentions, reactions<br>
 A log of decisions<br>
-Documents and files per project<br>
+Documents in folders, files with preview<br>
+Search inside messages and files<br>
 Who is online, live updates<br>
 Roles for workspace and project<br>
 Audit log</td>
@@ -228,12 +231,15 @@ docker exec loomis loomis-server bootstrap you@example.com my-company "My Compan
 | `LOOMIS_PUBLIC_URL` | for email | The address in invitations and emails |
 | `LOOMIS_LISTEN` | no | Address and port; the container uses `0.0.0.0:8080` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | one of the three | Sign-in with Google (a client of type *Desktop app*) |
+| `GOOGLE_APP_CLIENT_ID`, `GOOGLE_ANDROID_CLIENT_ID` | no | Google's own account sheet in the Android app: a client of type *Web application* and one of type *Android*. Without them the phone signs in through the browser |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_TENANT` | one of the three | Sign-in with Microsoft; the secret and the tenant are optional |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | one of the three | Sign-in with GitHub; the redirect is `http://127.0.0.1:<port>/callback`, the same as in the OAuth app |
 | `RESEND_API_KEY`, `MAIL_FROM` | no | Emails, sent through [Resend](https://resend.com) |
 | `FIREBASE_SERVICE_ACCOUNT` | no | Phone notifications: the key file of your Firebase project, as it is or in base64 |
+| `LOOMIS_FILES_DIR` | no | A folder for the files people upload, on a disk that stays. Previews and the search inside files need it; without it the files are kept in the database |
+| `LIVEKIT_URL`, `LIVEKIT_API_URL`, `LIVEKIT_KEY`, `LIVEKIT_SECRET` | no | Voice channels, calls and screen sharing, through your own [LiveKit](https://docs.livekit.io/home/self-hosting/deployment/): where the apps connect (`wss://...`), where this server reaches it, and its key. Calls show once all four are set |
 
-`/healthz` answers when the server is well. Back up the PostgreSQL database; files people upload are in it too.
+`/healthz` answers when the server is well. Back up the PostgreSQL database, and `LOOMIS_FILES_DIR` if you set it; without it the files people upload are in the database too.
 
 </details>
 

@@ -4,6 +4,7 @@ pub(super) mod hours;
 mod trend;
 mod waiting;
 
+use crate::ui::Clickable as _;
 use std::{cmp::Ordering, collections::HashMap};
 
 use crate::scale::px;
@@ -31,7 +32,7 @@ use super::{
         Kind, Target,
         task::{Fit, lines, mine},
     },
-    planning::{self, date_text, today},
+    planning::{self, date_text, due_now, today},
     project_header::{self, avatar_slots},
     reports,
     sprints::kit::Person,
@@ -265,7 +266,7 @@ fn quiet(id: &'static str, text: &'static str, page: &tokens::PageColors) -> Sta
         .hover(move |button| button.bg(hov))
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .text_color(page.tx3)
         .child(text)
@@ -290,7 +291,7 @@ fn button(id: String, label: String, main: bool, page: &tokens::PageColors) -> S
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .whitespace_nowrap()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
@@ -460,7 +461,7 @@ fn header(name: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
@@ -484,7 +485,7 @@ fn header(name: &str, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
         .flex()
         .items_center()
         .gap(px(7.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.onpri)
@@ -665,7 +666,7 @@ fn up_next(
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
-                .cursor_pointer()
+                .clickable()
                 .text_size(px(13.))
                 .text_color(page.tx3)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -854,7 +855,6 @@ fn finished_cell(line: &ProjectLine, p: &theme::Palette) -> Option<Div> {
 fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) -> Div {
     let look = team::Look {
         size: 22.,
-        text: 8.4,
         ring: tokens::page(p.mode).card,
     };
     let project = line.id;
@@ -865,7 +865,7 @@ fn faces(line: &ProjectLine, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         &look,
         |person, face| {
             let user = person.user;
-            face.cursor_pointer()
+            face.clickable()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // The row under it opens the project as it was left.
                     cx.stop_propagation();
@@ -900,7 +900,7 @@ fn project_row(
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         .hover(move |row| row.bg(page.row_hov_card))
         .flex()
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.))
         .on_click(cx.listener(move |this, _, window, cx| this.open_line(target, window, cx)))
         .child(
@@ -1030,18 +1030,18 @@ impl Workspace {
         let all = mine(&model);
         let tabs = RANGES.map(|(range, ..)| {
             all.iter()
-                .filter(|o| o.is_open() && range.holds(o.issue.due, today))
+                .filter(|o| o.is_open() && range.holds(due_now(o.issue), today))
                 .count()
         });
         let mut picked: Vec<_> = all
             .iter()
             .filter(|o| o.is_open() || home.listed.contains_key(&o.issue.id))
-            .filter(|o| home.range.holds(o.issue.due, today))
+            .filter(|o| home.range.holds(due_now(o.issue), today))
             .collect();
         picked.sort_by_key(|o| (o.issue.due, &o.project.key, o.issue.number));
         let dues: Vec<_> = all
             .iter()
-            .map(|o| (o.state.category, o.issue.due))
+            .map(|o| (o.state.category, due_now(o.issue)))
             .collect();
         Some(Tasks {
             rows: picked.iter().map(|o| o.issue.id).collect(),
@@ -1218,27 +1218,28 @@ pub(super) fn render(
         trend::render(&trend, picked, narrow, p, window, cx)
     });
     let week = hours::render(&hours, &spent, p, window, cx);
-    let next = motion::rise_over("home-in-next", next, 0, 300);
-    let waiting = motion::rise_over("home-in-waiting", waiting, 30, 300);
+    let next = motion::rise_over("home-in-next", next, 0, motion::RISE);
+    let waiting = motion::rise_over("home-in-waiting", waiting, 30, motion::RISE);
     // Side by side, the shorter of the two cards stretches to the other.
-    let week = motion::rise_over("home-in-hours", week, 90, 300).map_element(Styled::h_full);
+    let week =
+        motion::rise_over("home-in-hours", week, 90, motion::RISE).map_element(Styled::h_full);
     let trends = match team {
         Some(team) => {
-            let team =
-                motion::rise_over("home-in-trend", team, 60, 300).map_element(Styled::h_full);
+            let team = motion::rise_over("home-in-trend", team, 60, motion::RISE)
+                .map_element(Styled::h_full);
             pair(team, week, fit.wide)
         }
         None => div().child(week),
     };
     let projects = (!project_rows.is_empty()).then(|| {
         let card = projects_card(project_rows, fit, p);
-        motion::rise_over("home-in-projects", card, 120, 300)
+        motion::rise_over("home-in-projects", card, 120, motion::RISE)
     });
     Some(
         page_column("mine-page", fit)
             .track_scroll(&scroll)
             .child(header(&me, p, cx))
-            .child(motion::rise_over("home-in-strip", strip, 0, 300))
+            .child(motion::rise_over("home-in-strip", strip, 0, motion::RISE))
             .child(
                 div()
                     .flex()

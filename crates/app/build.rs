@@ -1,33 +1,30 @@
-//! Windows only: puts `assets/app.ico` into the executable as icon resource 1, which GPUI uses
+//! On a Mac: asks the linker for all of the Objective-C code in the sound library. Calls need it, and
+//! what the library's own build script asks for does not reach the app.
+//!
+//! On Windows: puts `assets/app.ico` into the executable as icon resource 1, which GPUI uses
 //! for the window and taskbar and Explorer shows for the file. The `.res` file is written here
 //! directly (its format is fixed since Win32), so no resource compiler is needed.
 use std::{env, error::Error, fs, path::PathBuf};
 
-/// Icon files, their group icon id, and the first image id (image ids are shared, so each
-/// group starts past the last).
-const ICONS: [(&str, u16, u16); 3] = [
-    ("assets/app.ico", 1, 1),
-    // White ink: for a dark taskbar.
-    ("assets/tray-light.ico", 2, 101),
-    // Near-black ink: for a light taskbar.
-    ("assets/tray-dark.ico", 3, 201),
-];
+/// The icon file, its group icon id, and the first image id.
+const ICON: (&str, u16, u16) = ("assets/app.ico", 1, 1);
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const LANG_EN_US: u16 = 0x0409;
 const MOVEABLE_PURE_DISCARDABLE: u16 = 0x1030;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let system = env::var("CARGO_CFG_TARGET_OS")?;
+    if system == "macos" {
+        println!("cargo:rustc-link-arg-bins=-ObjC");
+    }
     let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|target| target == "msvc");
-    if !(windows && msvc) {
+    if !(system == "windows" && msvc) {
         return Ok(());
     }
-    let mut res = Vec::new();
-    for (path, group, first) in ICONS {
-        println!("cargo:rerun-if-changed={path}");
-        res.extend(icon_resources(&fs::read(path)?, path, group, first)?);
-    }
+    let (path, group, first) = ICON;
+    println!("cargo:rerun-if-changed={path}");
+    let res = icon_resources(&fs::read(path)?, path, group, first)?;
     let out = PathBuf::from(env::var("OUT_DIR")?).join("app.res");
     fs::write(&out, res)?;
     println!("cargo:rustc-link-arg-bins={}", out.display());

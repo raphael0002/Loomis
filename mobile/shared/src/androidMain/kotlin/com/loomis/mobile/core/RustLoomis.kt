@@ -2,6 +2,7 @@ package com.loomis.mobile.core
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.os.Build
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
@@ -17,7 +18,12 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
 /** The real thing: calls and events cross to Rust as JSON. Make one per process. */
-class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnded: (Boolean) -> Unit) : EventLoomis() {
+class RustLoomis(
+    context: Context,
+    open: (Intent) -> Unit,
+    googleSheet: (clientId: String, nonce: String) -> String?,
+    private val signInEnded: (Boolean) -> Unit,
+) : EventLoomis() {
     private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Reply>>()
     private val lastId = AtomicLong()
     private val signingIn = AtomicInteger()
@@ -27,16 +33,19 @@ class RustLoomis(context: Context, open: (Intent) -> Unit, private val signInEnd
         val host = AndroidHost(
             context.applicationContext,
             open,
+            googleSheet,
             onReply = { id, json -> waiting.remove(id)?.complete(read(json) { LoomisJson.decodeFromString<Reply>(it) } ?: UNREADABLE) },
             onEvent = { json -> read(json, Event::parse)?.let(::accept) },
         )
         Native.open(context.filesDir.resolve("loomis").apply { mkdirs() }.path, "${Build.MANUFACTURER} ${Build.MODEL}", host)
     }
 
-    override fun watch(screens: List<Screen>) {
+    override fun tell(screens: List<Screen>) {
         // Undispatched, so two watches in a row reach Rust in the order they were made.
         scope.launch(start = CoroutineStart.UNDISPATCHED) { call(Call.Watch(screens)) }
     }
+
+    override fun draws(glyph: String) = Paint().hasGlyph(glyph)
 
     override suspend fun call(call: Call): Reply {
         if (call !is Call.SignIn) return ask(call)

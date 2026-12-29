@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Makes a universal Loomis.app and target/installer/Loomis-<version>.dmg from two built binaries:
-#   installer/macos/package.sh <version> <aarch64 binary> <x86_64 binary>
+# Makes a universal Loomis.app and target/installer/Loomis-<version>.dmg from two built binaries
+# and the notices of the libraries in them:
+#   installer/macos/package.sh <version> <aarch64 binary> <x86_64 binary> <notices>
 set -euo pipefail
 
 version=$1
 binaries=("$2" "$3")
+notices=$4
 here=$(cd "$(dirname "$0")" && pwd)
 ico=$here/../../crates/app/assets/app.ico
 out=$here/../../target/installer
 image=$out/image
 app=$image/Loomis.app
 icons=$out/Loomis.iconset
+tools=$out/dmgbuild
 
 rm -rf "$image" "$icons"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
@@ -39,6 +42,7 @@ iconutil --convert icns --output "$app/Contents/Resources/Loomis.icns" "$icons"
 lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/Loomis"
 chmod 755 "$app/Contents/MacOS/Loomis"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
+cp "$notices" "$app/Contents/Resources/Third-party notices.md"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
@@ -48,5 +52,9 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-ln -s /Applications "$image/Applications"
-hdiutil create -volname Loomis -srcfolder "$image" -format ULMO -ov "$out/Loomis-$version.dmg"
+python3 -m venv --clear "$tools"
+"$tools/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: \
+  --require-hashes --requirement "$here/requirements.txt"
+rm -f "$out/Loomis-$version.dmg"
+"$tools/bin/dmgbuild" --settings "$here/disk.py" -D "here=$here" -D "app=$app" \
+  Loomis "$out/Loomis-$version.dmg"

@@ -17,7 +17,7 @@ impl View<'_> {
         let mine: Vec<_> = self
             .model
             .mine()
-            .filter_map(|issue| Some((self.category(issue)?, issue.due)))
+            .filter_map(|issue| Some((self.category(issue)?, self.due_now(issue))))
             .collect();
         let counts = home_counts(&mine, self.today);
         let me = self.model.member(self.model.me());
@@ -142,6 +142,9 @@ impl View<'_> {
             kind: match row.kind {
                 ChatNoticeKind::Mention => InboxKind::Named,
                 ChatNoticeKind::Reply => InboxKind::Answered,
+                ChatNoticeKind::Shout => InboxKind::Shouted,
+                ChatNoticeKind::MissedCall => InboxKind::Called,
+                ChatNoticeKind::Reminder => InboxKind::Reminded,
                 ChatNoticeKind::Unknown => return None,
             },
             actor: self.person(row.actor),
@@ -153,6 +156,7 @@ impl View<'_> {
                     .channel(row.channel)
                     .map_or_else(|| "a channel".into(), |channel| self.chat_name(channel)),
                 thread: row.thread,
+                message: Some(row.message),
             }),
             week: None,
             text: message.map_or_else(String::new, |message| self.said(message)),
@@ -191,7 +195,7 @@ impl View<'_> {
 const LINE_MAX: usize = 160;
 
 /// The first line of Markdown that says something, without the marks of a heading, quote or list.
-pub(super) fn one_line(markdown: &str) -> String {
+pub(crate) fn one_line(markdown: &str) -> String {
     let lines = markdown
         .lines()
         .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ']).trim());

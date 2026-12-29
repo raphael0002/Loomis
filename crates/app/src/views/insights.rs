@@ -4,13 +4,19 @@
 //! what is worth a look; then its tasks by status and how long each took, and where the time
 //! goes. D sets the project's dates. The server works the figures out and `domain` the weekly measures; this
 //! file lays them out.
-use std::cmp::Ordering;
+use crate::ui::Clickable as _;
 
 use crate::scale::px;
-use client::{Insights as Loaded, InsightsOf};
+use client::{
+    Insights as Loaded, InsightsOf,
+    insights::{
+        Finding, Measure, Metric, Stage, Stages, WEEKS, measures, tasks_text, week_starts,
+        weekly_rows,
+    },
+};
 use domain::{
-    Action, Day, ProjectId, Target, axis_top, can, change, days_tenths, median_between,
-    parse_dates, percentile, weekly_flow, weekly_medians, weekly_samples,
+    Action, Day, ProjectId, Target, axis_top, can, days_tenths, parse_dates, percentile,
+    weekly_flow,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, FocusHandle, FontWeight, MouseDownEvent, Rgba, Role,
@@ -22,7 +28,7 @@ use super::{
     OpenInsights, SetProjectDates, Workspace,
     menu::{self, Menu},
     panel::Aim,
-    picker::{Picker, Typed},
+    picker::{Picker, Typed, span::Span},
     planning::{date_text, day_text, today},
 };
 use crate::{
@@ -36,6 +42,8 @@ use crate::{
     motion, theme,
     ui::{self, tokens},
 };
+
+pub(super) use client::insights::{days_text, tenths_text};
 
 mod charts;
 mod looks;
@@ -52,109 +60,12 @@ fn scope(project: Option<ProjectId>) -> InsightsOf {
 /// A project the picker offers: its id, name and colour.
 type Pick = (ProjectId, String, String);
 
-/// The weeks every measure keeps, whatever the period shows (`Insights.dc.html:282`).
-const WEEKS: u16 = 8;
-/// The recent half of the weeks, compared with the half before it.
-const HALF: usize = WEEKS as usize / 2;
-/// The last week's place.
-const LAST: usize = WEEKS as usize - 1;
-
-/// A change as the tile says it, with whether it is good news: `words` name a rise and a fall,
-/// `rise_good` says which is good. No change reads as such, and is fine.
-fn trend(
-    before: u32,
-    now: u32,
-    (rise, fall): (&str, &str),
-    rise_good: bool,
-) -> Option<(String, bool)> {
-    change(before.into(), now.into()).map(|c| {
-        if c.percent == 0 {
-            ("No change".to_owned(), true)
-        } else if c.up {
-            (rise.replace("{}", &c.percent.to_string()), rise_good)
-        } else {
-            (fall.replace("{}", &c.percent.to_string()), !rise_good)
-        }
-    })
-}
-
-/// The measure a tile picks for the weekly chart.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Metric {
-    Finished,
-    TimeToFinish,
-    InProgress,
-}
-
-impl Metric {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Finished => "Tasks finished",
-            Self::TimeToFinish => "Time to finish",
-            Self::InProgress => "Work in progress",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Finished => "finished",
-            Self::TimeToFinish => "time",
-            Self::InProgress => "wip",
-        }
-    }
-
-    /// The weekly chart's title and what it counts (`Insights.dc.html:199`).
-    fn chart(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Finished => (
-                "Tasks finished each week",
-                "Tasks that reached Done that week",
-            ),
-            Self::TimeToFinish => (
-                "Days from start to done",
-                "Middle value of the tasks finished that week",
-            ),
-            Self::InProgress => (
-                "Tasks open at the same time",
-                "Counted at the end of each week",
-            ),
-        }
-    }
-
-    /// A weekly value, in tenths, as the chart says it.
-    fn value_text(self, tenths: Option<u32>) -> String {
-        let Some(tenths) = tenths else {
-            return "None".to_owned();
-        };
-        match self {
-            Self::TimeToFinish => days_text(tenths),
-            Self::Finished | Self::InProgress => tasks_text(tenths / 10),
-        }
-    }
-}
-
-/// Tenths as "1.5" or "2".
-pub(super) fn tenths_text(tenths: u32) -> String {
-    if tenths.is_multiple_of(10) {
-        (tenths / 10).to_string()
-    } else {
-        format!("{}.{}", tenths / 10, tenths % 10)
-    }
-}
-
-fn tasks_text(n: u32) -> String {
-    if n == 1 {
-        "1 task".to_owned()
-    } else {
-        format!("{n} tasks")
-    }
-}
-
-pub(super) fn days_text(tenths: u32) -> String {
-    if tenths == 10 {
-        "1 day".to_owned()
-    } else {
-        format!("{} days", tenths_text(tenths))
+/// A measure as ids name it.
+fn key(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Finished => "finished",
+        Metric::TimeToFinish => "time",
+        Metric::InProgress => "wip",
     }
 }
 
@@ -188,7 +99,7 @@ pub(super) struct Screen {
     /// Kept until the page opens again.
     dismissed: looks::Dismissed,
     /// Whose longest tasks are listed.
-    stage: stages::Stage,
+    stage: Stage,
     menu: Menu<Kind>,
     /// Project, period and Export.
     buttons: [FocusHandle; 3],
@@ -221,20 +132,6 @@ fn offer_dates(query: &str) -> Option<String> {
     })
 }
 
-/// One measure: its tile and its eight weeks.
-struct Measure {
-    metric: Metric,
-    value: String,
-    /// The change against the weeks before, and whether it is good news.
-    change: Option<(String, bool)>,
-    /// Eight weeks, oldest first, in tenths.
-    weekly: Vec<Option<u32>>,
-    /// Over the shown weeks: the dashed line's name and its tenths.
-    reference: Option<(&'static str, u32)>,
-    /// The mean week of the last four and of the four before, in tenths, where weeks add up.
-    halves: Option<(u32, u32)>,
-}
-
 /// What the page draws from the report.
 struct Ready {
     measures: Vec<Measure>,
@@ -242,10 +139,10 @@ struct Ready {
     flow: Vec<[u32; 3]>,
     /// Tasks finished in the shown weeks: the day, and the hours from start to done.
     done: Vec<(Day, u32)>,
-    stages: stages::Stages,
+    stages: Stages,
     people: Vec<stages::Person>,
     split: split::Split,
-    findings: Vec<looks::Finding>,
+    findings: Vec<Finding>,
 }
 
 impl Ready {
@@ -257,11 +154,11 @@ impl Ready {
         model: &client::Model,
     ) -> Self {
         let measures = measures(report, weeks);
-        let stages = stages::stages(report, model);
+        let stages = client::insights::stages(report, model);
         let flow: Vec<_> = report.flow.iter().map(|d| (d.day, d.counts)).collect();
         let since = report.today.plus(1 - 7 * i32::from(weeks));
         Self {
-            findings: looks::findings(project, stages.working, &measures, model),
+            findings: client::insights::findings(project, stages.working, &measures, model),
             split: split::split(project, manages, report, model),
             measures,
             flow: weekly_flow(&flow, &report.throughput, report.today, weeks),
@@ -286,101 +183,6 @@ struct Board {
     /// Set once the report is in.
     ready: Option<Ready>,
     loading: bool,
-}
-
-/// The first day of each of the eight weeks, the last ending `today`.
-pub(super) fn week_starts(today: Day) -> Vec<Day> {
-    (0..i32::from(WEEKS))
-        .map(|w| today.plus(1 - 7 * (i32::from(WEEKS) - w)))
-        .collect()
-}
-
-/// Tasks finished each week, in tenths, eight weeks ending today.
-fn finished(report: &Report, weeks: u16) -> Measure {
-    let recent = &report.throughput[report.throughput.len().saturating_sub(usize::from(WEEKS))..];
-    let mut weekly: Vec<Option<u32>> = vec![Some(0); usize::from(WEEKS) - recent.len()];
-    weekly.extend(recent.iter().map(|n| Some(n * 10)));
-    let sum = |range: std::ops::Range<usize>| -> u32 { weekly[range].iter().flatten().sum() };
-    let (before, now) = (sum(0..HALF), sum(HALF..LAST + 1));
-    let shown_mean = sum(usize::from(WEEKS - weeks)..LAST + 1) / u32::from(weeks.max(1));
-    Measure {
-        metric: Metric::Finished,
-        value: format!("{} a week", tenths_text(now / u32::from(WEEKS / 2))),
-        change: trend(before, now, ("Up {}%", "Down {}%"), true),
-        weekly,
-        reference: Some(("Average", shown_mean)),
-        halves: Some((now / u32::from(WEEKS / 2), before / u32::from(WEEKS / 2))),
-    }
-}
-
-/// The middle time to finish each week, in tenths of a day; the halves and the shown span take
-/// the middle of their own tasks, never an average of weekly medians.
-fn time_to_finish(report: &Report, weeks: u16) -> Measure {
-    let today = report.today;
-    let points: Vec<(Day, u32)> = report
-        .cycle
-        .iter()
-        .map(|p| (p.completed, p.hours))
-        .collect();
-    let weekly: Vec<Option<u32>> = weekly_medians(&points, today, WEEKS)
-        .into_iter()
-        .map(|h| h.map(days_tenths))
-        .collect();
-    let span = |from: Day, to: Day| median_between(&points, from, to);
-    let half_days = 7 * i32::from(WEEKS / 2);
-    let split = today.plus(1 - half_days);
-    Measure {
-        metric: Metric::TimeToFinish,
-        value: weekly[LAST].map_or_else(|| "None yet".to_owned(), days_text),
-        change: span(split.plus(-half_days), split.plus(-1))
-            .zip(span(split, today))
-            .and_then(|(before, now)| trend(before, now, ("{}% slower", "{}% faster"), false)),
-        weekly,
-        reference: span(today.plus(1 - 7 * i32::from(weeks)), today)
-            .map(|h| ("Median", days_tenths(h))),
-        halves: None,
-    }
-}
-
-/// Tasks in progress at the end of each week, in tenths.
-fn in_progress(report: &Report, weeks: u16) -> Measure {
-    let started: Vec<(Day, u32)> = report.flow.iter().map(|d| (d.day, d.counts[2])).collect();
-    let weekly: Vec<Option<u32>> = weekly_samples(&started, report.today, WEEKS)
-        .into_iter()
-        .map(|n| n.map(|n| n * 10))
-        .collect();
-    let count = |at: usize| weekly[at].map_or(0, |n| n / 10);
-    let (now, before) = (count(LAST), count(LAST - 1));
-    let shown: Vec<u32> = weekly[usize::from(WEEKS - weeks)..]
-        .iter()
-        .flatten()
-        .copied()
-        .collect();
-    let mean = u32::try_from(shown.len())
-        .ok()
-        .filter(|n| *n > 0)
-        .map(|n| shown.iter().sum::<u32>() / n);
-    Measure {
-        metric: Metric::InProgress,
-        value: tasks_text(now),
-        change: Some(match now.cmp(&before) {
-            Ordering::Equal => ("Same as last week".to_owned(), true),
-            Ordering::Less => (format!("{} fewer", before - now), true),
-            Ordering::Greater => (format!("{} more", now - before), false),
-        }),
-        weekly,
-        reference: mean.map(|m| ("Average", m)),
-        halves: None,
-    }
-}
-
-/// The three measures from the report, over the shown `weeks` (`Insights.dc.html:282-284`).
-fn measures(report: &Report, weeks: u16) -> Vec<Measure> {
-    vec![
-        finished(report, weeks),
-        time_to_finish(report, weeks),
-        in_progress(report, weeks),
-    ]
 }
 
 impl Workspace {
@@ -437,6 +239,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_triage(window, cx);
         self.close_timeline(window, cx);
         if self.insights.is_none() {
@@ -448,7 +251,7 @@ impl Workspace {
                 weeks: WEEKS,
                 metric: Metric::Finished,
                 dismissed: looks::Dismissed::new(),
-                stage: stages::Stage::Review,
+                stage: Stage::Review,
                 menu: Menu::new(),
                 buttons: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
                 tiles: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -572,24 +375,12 @@ impl Workspace {
                 drop(model);
                 return self.show_toast("The figures are still on their way.", cx);
             };
-            let all = measures(report, weeks);
-            let starts = week_starts(report.today);
-            let rows = (usize::from(WEEKS - weeks)..usize::from(WEEKS))
-                .map(|w| {
-                    let cell = |m: &Measure| m.weekly[w].map_or_else(String::new, tenths_text);
-                    [
-                        starts[w].to_string(),
-                        cell(&all[0]),
-                        cell(&all[1]),
-                        cell(&all[2]),
-                    ]
-                })
-                .collect::<Vec<_>>();
+            let rows = weekly_rows(report, weeks);
             (key, rows)
         };
         Self::save_export(
             &format!("insights-{key}-{weeks}-weeks"),
-            vec![("csv", crate::export::insights_csv(&rows).into_bytes())],
+            vec![("csv", client::report::insights_csv(&rows).into_bytes())],
             cx,
         );
     }
@@ -620,17 +411,20 @@ impl Workspace {
         if !self.may_set_dates(project) {
             return self.show_toast("Only admins and the project lead set its dates.", cx);
         }
-        let key = self
+        let (key, now) = self
             .engine
             .model()
             .project(project)
-            .map_or_else(String::new, |p| p.key.clone());
+            .map_or_else(Default::default, |p| (p.key.clone(), (p.start, p.target)));
+        // The target may be any day from the start on.
+        let span = Span::new(["Start", "Target"], now, std::rc::Rc::new(|_, _| None)).open();
         self.show_picker(Aim::Dates(project), window, cx, |window, cx| {
-            Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx).typed(Typed {
-                offer: std::rc::Rc::new(offer_dates),
-                hint: "Type a start and a target such as today to 2027-03-31, to 2027-03-31 for \
-                       a target only, today to for a start only, or clear.",
-            })
+            Picker::new(format!("Dates for {key}"), Vec::new(), None, window, cx)
+                .typed(Typed {
+                    offer: std::rc::Rc::new(offer_dates),
+                    hint: "Or type them, such as today to Mar 31.",
+                })
+                .spanned(span, cx)
         });
     }
 
@@ -638,7 +432,7 @@ impl Workspace {
         let today = today();
         let Ok(dates) = parse_dates(text, today) else {
             return self.show_toast(
-                "Those are not dates. Type them as today to 2027-03-31, with the target last.",
+                "Those are not dates. Type them as today to Mar 31, with the target last.",
                 cx,
             );
         };
@@ -740,14 +534,16 @@ pub(super) fn render(
                     cx,
                 ),
                 0,
-                300,
+                motion::RISE,
             ))
             .children(shown.map(|m| {
                 let weekly = weekly_card(m, shown_weeks, width <= THIN, &p, window, cx);
                 let looks = looks::looks_card(findings, (project, &screen.dismissed), &p, cx);
                 let cells = [
-                    motion::rise_over("insights-weekly-in", weekly, 0, 300).into_any_element(),
-                    motion::rise_over("insights-looks-in", looks, 40, 300).into_any_element(),
+                    motion::rise_over("insights-weekly-in", weekly, 0, motion::RISE)
+                        .into_any_element(),
+                    motion::rise_over("insights-looks-in", looks, 40, motion::RISE)
+                        .into_any_element(),
                 ];
                 row([1.9, 1.], width, cells)
             }))
@@ -755,8 +551,9 @@ pub(super) fn render(
                 let flow = charts::flow_card(&ready.flow, shown_weeks, &p, window, cx);
                 let finish = charts::finish_card(&ready.done, shown_weeks, &p, window, cx);
                 let cells = [
-                    motion::rise_over("insights-flow-in", flow, 0, 300).into_any_element(),
-                    motion::rise_over("insights-finish-in", finish, 40, 300).into_any_element(),
+                    motion::rise_over("insights-flow-in", flow, 0, motion::RISE).into_any_element(),
+                    motion::rise_over("insights-finish-in", finish, 40, motion::RISE)
+                        .into_any_element(),
                 ];
                 column.child(row([1., 1.], width, cells))
             });
@@ -799,7 +596,7 @@ pub(super) fn render(
 /// Where tasks spend their time, who has how much in progress, and where the logged time went.
 fn where_row(
     ready: &Ready,
-    (project, width, stage): (Option<ProjectId>, f32, stages::Stage),
+    (project, width, stage): (Option<ProjectId>, f32, Stage),
     p: &theme::Palette,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -810,9 +607,9 @@ fn where_row(
     let people = stages::people_card(&ready.people, project.is_some(), p);
     let split = split::split_card(&ready.split, (project, donut::Look::Beside), p, window, cx);
     let cells = [
-        motion::rise_over("insights-stages-in", stages, 70, 300).into_any_element(),
-        motion::rise_over("insights-people-in", people, 100, 300).into_any_element(),
-        motion::rise_over("insights-split-in", split, 130, 300).into_any_element(),
+        motion::rise_over("insights-stages-in", stages, 70, motion::RISE).into_any_element(),
+        motion::rise_over("insights-people-in", people, 100, motion::RISE).into_any_element(),
+        motion::rise_over("insights-split-in", split, 130, motion::RISE).into_any_element(),
     ];
     row([1., 1., 1.], width, cells)
 }
@@ -1073,7 +870,7 @@ fn strip(
             let kind = m.metric;
             let known: Vec<i64> = m.weekly.iter().flatten().map(|n| i64::from(*n)).collect();
             let ink = if on { page.acc } else { page.mu2 };
-            let spark = trend::trend(format!("insights-spark-{}", kind.key()), &known, 34., ink);
+            let spark = trend::trend(format!("insights-spark-{}", key(kind)), &known, 34., ink);
             let (change, good) = m.change.clone().unwrap_or_default();
             let label = if change.is_empty() {
                 format!("{}, {}", kind.name(), m.value)
@@ -1081,8 +878,8 @@ fn strip(
                 format!("{}, {}, {change}", kind.name(), m.value)
             };
             div()
-                .id(SharedString::from(format!("insights-tile-{}", kind.key())))
-                .debug_selector(move || format!("insights-tile-{}", kind.key()))
+                .id(SharedString::from(format!("insights-tile-{}", key(kind))))
+                .debug_selector(move || format!("insights-tile-{}", key(kind)))
                 .role(Role::Tab)
                 .aria_label(SharedString::from(label))
                 .aria_selected(on)
@@ -1095,7 +892,7 @@ fn strip(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .cursor_pointer()
+                .clickable()
                 .bg(if on { page.card } else { page.thead })
                 .hover(move |tile| tile.bg(page.row_hov_card))
                 .when(at > 0, |tile| {
@@ -1215,7 +1012,7 @@ fn weekly_card(
     let chart = Area {
         id: "insights-weeks",
         label: format!("{title}, week by week"),
-        play: format!("{}-{}", m.metric.key(), starts.len()),
+        play: format!("{}-{}", key(m.metric), starts.len()),
         plot: 224.,
         look: Look::Filled(34.),
         grid: area::grid(top, |n| n.to_string()),

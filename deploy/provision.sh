@@ -63,10 +63,12 @@ fi
 # Added empty where missing, also to a file from an earlier run: an empty one is off. A last
 # line left without its newline gets it first.
 [[ -z $(tail -c1 /etc/loomis/server.env) ]] || echo >>/etc/loomis/server.env
-for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
+for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_APP_CLIENT_ID \
+	GOOGLE_ANDROID_CLIENT_ID MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET \
 	MICROSOFT_TENANT GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_REDIRECT_URL \
 	LOOMIS_PUBLIC_URL RESEND_API_KEY MAIL_FROM ALERT_EMAIL \
-	FIREBASE_SERVICE_ACCOUNT; do
+	FIREBASE_SERVICE_ACCOUNT LIVEKIT_URL LIVEKIT_API_URL LIVEKIT_KEY LIVEKIT_SECRET \
+	LOOMIS_FILES_DIR; do
 	grep -q "^$key=" /etc/loomis/server.env || echo "$key=" >>/etc/loomis/server.env
 done
 if [[ ! -e /etc/loomis/backup.env ]]; then
@@ -78,6 +80,8 @@ BACKUP_REMOTE=
 RCLONE_CONFIG=/etc/loomis/rclone.conf
 ENV
 fi
+[[ -z $(tail -c1 /etc/loomis/backup.env) ]] || echo >>/etc/loomis/backup.env
+grep -q '^FILES_DIR=' /etc/loomis/backup.env || echo 'FILES_DIR=/srv/files' >>/etc/loomis/backup.env
 if [[ ! -e /etc/loomis/caddy.env ]]; then
 	cat >/etc/loomis/caddy.env <<'ENV'
 # The public name once DNS points here; until then a local name with LOOMIS_TLS=tls internal.
@@ -90,6 +94,9 @@ chown root:loomis /etc/loomis/server.env
 chown root:postgres /etc/loomis/backup.env /etc/loomis/rclone.conf
 chown root:caddy /etc/loomis/caddy.env
 chmod 640 /etc/loomis/*.env /etc/loomis/rclone.conf
+
+# People's files, once LOOMIS_FILES_DIR=/srv/files; the backup reads them as postgres.
+install -d -m 2750 -o loomis -g postgres /srv/files
 
 # PostgreSQL: data and backups on the block volume.
 install -d -m 755 /srv/postgresql

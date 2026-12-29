@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    Actor, ChannelId, DomainError, MembershipStatus, Permission, RoleKind, UserId, allowed,
-    can_run_workspace,
+    Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, Presence, RoleKind,
+    UserId, allowed, call_places, can_moderate_channel, can_run_workspace,
 };
 
 /// Longest message, in characters.
@@ -31,8 +31,22 @@ pub const UNSENT_FILE_DAYS: i32 = 7;
 pub const UNSENT_FILES_MAX: i64 = 100;
 /// The bytes of those together: two messages full of the largest files.
 pub const UNSENT_BYTES_MAX: i64 = 1024 * 1024 * 1024;
+/// Most different emoji on one message.
+pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;
+/// Most pinned messages of one channel.
+pub const PINS_MAX: i64 = 250;
+/// Most channels and people a message is passed on to at once.
+pub const FORWARD_MAX: usize = 5;
+/// Telling more people than this at once asks first.
+pub const SHOUT_ASKS_ABOVE: usize = 10;
+/// How long one person's messages in a row go under one heading.
+pub const GROUPED_MS: i64 = 7 * 60 * 1000;
+/// How far ahead a channel can be muted: a year.
+pub const MUTE_MAX_MS: i64 = 366 * 24 * 60 * 60 * 1000;
 /// How long "is typing" stays after the last word of it.
 pub const TYPING_MS: i64 = 6_000;
+/// Most people in one voice channel at once.
+pub const VOICE_MAX: usize = 25;
 
 /// Who a channel is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,7 +82,40 @@ impl Notify {
     }
 }
 
-/// Whether a person is online, never stored.
+/// Who writes in a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum Writers {
+    /// The people chosen for it, whoever made it and whoever runs the workspace.
+    Chosen,
+    /// Whoever reads it.
+    #[default]
+    #[serde(other)]
+    Everyone,
+}
+
+/// Whom a message tells besides the people it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Shout {
+    /// Everyone in the channel.
+    Everyone,
+    /// Those of them who are online.
+    Here,
+}
+
+impl Shout {
+    /// Whether it tells someone seen like this. Being away is not being here; in a call or not to be
+    /// disturbed is, as the notice waits for them without a sound.
+    pub const fn reaches(self, presence: Presence) -> bool {
+        matches!(self, Self::Everyone)
+            || matches!(
+                presence,
+                Presence::Online | Presence::InCall | Presence::DoNotDisturb
+            )
+    }
+}
+
+/// How present a person is by a device of theirs, never stored. What others see is
+/// [`Shown`](crate::Shown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum Online {
     #[default]
@@ -79,15 +126,59 @@ pub enum Online {
 
 /// A channel as one person stands to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing, and any of them go together"
+)]
 pub struct Room {
     pub kind: ChannelKind,
     pub member: bool,
+    /// They are among those who write, which is everyone unless [`Writers::Chosen`].
+    pub writes: bool,
+    /// They made the channel or are one of its managers: they moderate it and its calls.
+    pub manages: bool,
+    /// Banned from it: it is closed to them, whatever its kind.
+    pub banned: bool,
+}
+
+impl Room {
+    /// One where everybody writes, seen by someone who neither manages it nor is banned from it.
+    pub const fn new(kind: ChannelKind, member: bool) -> Self {
+        Self {
+            kind,
+            member,
+            writes: true,
+            manages: false,
+            banned: false,
+        }
+    }
+
+    /// `chosen` is whether this person was chosen to write or made the channel.
+    #[must_use]
+    pub fn written_by(self, writers: Writers, chosen: bool) -> Self {
+        Self {
+            writes: writers == Writers::Everyone || chosen,
+            ..self
+        }
+    }
+
+    /// `manages` is whether this person made the channel or is one of its managers.
+    #[must_use]
+    pub const fn managed(self, manages: bool) -> Self {
+        Self { manages, ..self }
+    }
+
+    #[must_use]
+    pub const fn banned(self, banned: bool) -> Self {
+        Self { banned, ..self }
+    }
 }
 
 /// Reading a channel, its people and its files. A guest reads only what is meant for guests, also
 /// when they were in a private channel before they became one.
 pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
     actor.status == MembershipStatus::Active
+        && !room.banned
         && match room.kind {
             ChannelKind::Public => !actor.kind.guest(),
             ChannelKind::Private => room.member && !actor.kind.guest(),
@@ -95,15 +186,38 @@ pub fn can_read_channel(actor: &Actor, room: Room) -> bool {
         }
 }
 
-/// Writing, answering and reacting.
+/// Writing, answering and reacting; in a voice channel, speaking.
 pub fn can_post(actor: &Actor, room: Room) -> bool {
     can_read_channel(actor, room)
+        && !actor.timed_out
         && (room.kind != ChannelKind::Public || allowed(actor, Permission::PostPublicly))
+        && (room.writes || can_run_workspace(actor))
+}
+
+/// Telling everyone in a channel at once.
+pub fn can_shout(actor: &Actor, room: Room) -> bool {
+    can_post(actor, room)
+        && room.kind != ChannelKind::Direct
+        && allowed(actor, Permission::TellEveryone)
 }
 
 /// Making a channel. A direct one opens with [`can_open_direct`] instead.
 pub fn can_create_channel(actor: &Actor, kind: ChannelKind) -> bool {
-    kind != ChannelKind::Direct && !actor.kind.guest() && allowed(actor, Permission::CreateChannels)
+    kind != ChannelKind::Direct
+        && !actor.kind.guest()
+        && !actor.timed_out
+        && allowed(actor, Permission::CreateChannels)
+}
+
+/// Whether a channel of this kind can be a voice channel. Who reads one may listen, and who may
+/// write in it may speak: [`can_read_channel`] and [`can_post`].
+pub const fn can_have_voice(kind: ChannelKind) -> bool {
+    !matches!(kind, ChannelKind::Direct)
+}
+
+/// Whether one more person fits beside the `others` into the call of a channel limited to `most`.
+pub fn voice_has_room(others: usize, most: Option<u8>) -> bool {
+    others < call_places(most)
 }
 
 /// Beginning conversations at all: a guest answers, but does not begin one.
@@ -143,10 +257,11 @@ pub fn can_manage_channel(actor: &Actor, room: Room, creator: Option<UserId>) ->
     can_read_channel(actor, room)
         && room.kind != ChannelKind::Direct
         && !actor.kind.guest()
+        && !actor.timed_out
         && (creator == Some(actor.user) || can_run_workspace(actor))
 }
 
-/// Leaving, or taking someone out.
+/// Leaving, or taking someone out. Whoever moderates the channel takes out too: `powers_over`.
 pub fn can_remove_from_channel(
     actor: &Actor,
     room: Room,
@@ -165,14 +280,17 @@ pub fn can_edit_message(actor: &Actor, room: Room, author: UserId) -> bool {
     can_post(actor, room) && actor.user == author
 }
 
-/// The author, or whoever runs the workspace.
+/// The author, also while they may not write, or whoever moderates the channel. Nobody moderates
+/// a direct one.
 pub fn can_delete_message(actor: &Actor, room: Room, author: UserId) -> bool {
-    can_read_channel(actor, room) && (actor.user == author || can_run_workspace(actor))
+    can_read_channel(actor, room) && (actor.user == author || can_moderate_channel(actor, room))
 }
 
-/// Bringing a deleted message back: whoever deleted it, or runs the workspace.
+/// Bringing a deleted message back: whoever deleted it, or moderates people. Who only made or
+/// manages the channel could else undo what an admin took down, their own words among it.
 pub fn can_restore_message(actor: &Actor, room: Room, deleter: UserId) -> bool {
-    can_read_channel(actor, room) && (actor.user == deleter || can_run_workspace(actor))
+    let by_right = allowed(actor, Permission::ModeratePeople) && can_moderate_channel(actor, room);
+    can_read_channel(actor, room) && !actor.timed_out && (actor.user == deleter || by_right)
 }
 
 /// Pinning a message, marking it as a decision, or putting a task on it.
@@ -183,6 +301,17 @@ pub fn can_mark_message(actor: &Actor, room: Room) -> bool {
 /// Whether `actor` sees who is online: guests only for people they share a channel with.
 pub fn can_see_online(actor: &Actor, shares_channel: bool) -> bool {
     actor.status == MembershipStatus::Active && (!actor.kind.guest() || shares_channel)
+}
+
+/// Whether a message in `thread`, or in the channel itself, may reply to `to`, which is in
+/// `its_thread`: both stand in the same place, and a thread begins with the message it is about.
+pub fn can_reply(thread: Option<MessageId>, to: MessageId, its_thread: Option<MessageId>) -> bool {
+    its_thread == thread || thread == Some(to)
+}
+
+/// Whether a channel can be muted until then.
+pub const fn can_mute(until_ms: i64, now_ms: i64) -> bool {
+    until_ms <= now_ms.saturating_add(MUTE_MAX_MS)
 }
 
 /// Set in the id of every direct channel. In others this bit belongs to the time they were made,
@@ -261,15 +390,45 @@ pub fn channel_topic(raw: &str) -> Result<&str, DomainError> {
     }
 }
 
-/// What a message can be answered with, in the picker's order; the first three are the quick ones.
+/// What a message is answered with until this person has their own favourites; the first three are
+/// the quick ones. Any other emoji works too, see [`message_emoji`].
 pub const MESSAGE_EMOJI: [&str; 32] = [
     "👍", "✅", "🎉", "❤️", "😄", "👀", "🙏", "🚀", "💯", "🔥", "👏", "🤔", "😅", "😮", "😢", "💡",
     "⭐", "⚠️", "❌", "➕", "📌", "📎", "📅", "⏰", "🐛", "🧪", "🎨", "💰", "📈", "☕", "🌱", "🏁",
 ];
 
-/// `raw` if it is one of [`MESSAGE_EMOJI`].
+/// The emoji `raw` is, as it is stored.
 pub fn message_emoji(raw: &str) -> Option<&'static str> {
-    MESSAGE_EMOJI.into_iter().find(|&emoji| emoji == raw)
+    emojis::get(raw).map(emojis::Emoji::as_str)
+}
+
+/// Emoji of its own one workspace may have.
+pub const WORKSPACE_EMOJI_MAX: usize = 200;
+
+/// The name of a workspace's own emoji: not one that every emoji list knows.
+pub fn emoji_name(raw: &str) -> Result<&str, DomainError> {
+    let name = raw.trim().trim_matches(':');
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    if name.len() < 2 {
+        Err(DomainError::EmptyName)
+    } else if name.len() > 32 {
+        Err(DomainError::NameTooLong)
+    } else if !name.bytes().all(plain) || emojis::get_by_shortcode(name).is_some() {
+        Err(DomainError::EmojiName)
+    } else {
+        Ok(name)
+    }
+}
+
+/// The name in ":name:", as a message or reaction carries a workspace's own emoji.
+pub fn custom_emoji(raw: &str) -> Option<&str> {
+    let name = raw.strip_prefix(':')?.strip_suffix(':')?;
+    (emoji_name(name) == Ok(name)).then_some(name)
+}
+
+/// Adding a workspace's own emoji and taking them away.
+pub fn can_add_emoji(actor: &Actor) -> bool {
+    can_create_channel(actor, ChannelKind::Public)
 }
 
 /// Endings a computer runs when the file is opened.

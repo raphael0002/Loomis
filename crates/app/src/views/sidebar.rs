@@ -3,6 +3,7 @@
 //! switcher and the account. Ctrl+\ collapses it to a 68 px rail; the left edge then peeks the
 //! whole sidebar over the content. Its right edge drags between `MIN_WIDTH` and `MAX_WIDTH`.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use crate::ui::tokens;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,10 +20,11 @@ use gpui_kit::{
 };
 
 use super::{
-    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, LogOut, OpenHome, OpenInbox,
+    ColumnLeft, ColumnRight, CreateIssue, CreateWorkspace, OpenChat, OpenHome, OpenInbox,
     OpenInsights, OpenMyIssues, OpenPeople, OpenReports, OpenTimesheet, OpenWork, ToggleSidebar,
-    ToggleTheme, Workspace, menu,
+    Workspace,
     mine::Kind,
+    status,
     title_bar::{self, Menu},
     workspaces::Space,
 };
@@ -41,7 +43,9 @@ pub(super) const RAIL: f32 = 68.;
 /// The narrowest window that has room for the whole sidebar (`breakpoints_px`, `tokens.json`).
 pub(super) const WHOLE: f32 = 1100.;
 /// Where People stands among the pages.
-const PEOPLE_PAGE: usize = 6;
+const PEOPLE_PAGE: usize = 7;
+/// Home, Inbox, Chat and My tasks are always in view, however low the window.
+const FIXED_PAGES: usize = 4;
 const MIN_WIDTH: f32 = 210.;
 const MAX_WIDTH: f32 = 320.;
 /// How close to the left edge the pointer must come to peek a collapsed sidebar.
@@ -64,10 +68,10 @@ pub(super) struct Fold {
 pub(super) struct Focus {
     create: FocusHandle,
     collapse: FocusHandle,
-    /// Home, Inbox, My tasks, Timesheet, Reports, Insights, People and Settings, from the top.
-    pages: [FocusHandle; 8],
+    /// Home, Inbox, Chat, My tasks, Timesheet, Reports, Insights, People and Settings, from the top.
+    pages: [FocusHandle; 9],
     /// The same pages on the rail, which a peek shows beside the whole sidebar.
-    rail_pages: [FocusHandle; 8],
+    rail_pages: [FocusHandle; 9],
     /// The rail's projects as last drawn.
     rail_projects: Vec<FocusHandle>,
     rail_scroll: ScrollHandle,
@@ -92,6 +96,10 @@ pub(super) struct Focus {
     opened: HashSet<ProjectId>,
     /// Selected projects their person closed in the tree.
     closed: HashSet<ProjectId>,
+    /// The selected project's row in the tree and those of its pages, as last drawn.
+    own_rows: std::ops::Range<usize>,
+    /// The project and page last scrolled into view.
+    brought: Option<(ProjectId, tree::Page)>,
     /// The open tasks counted for the engine state being drawn.
     counts: Option<(client::Status, Rc<OpenCounts>)>,
 }
@@ -121,6 +129,8 @@ impl Focus {
             tree: Vec::new(),
             opened: HashSet::new(),
             closed: HashSet::new(),
+            own_rows: 0..0,
+            brought: None,
             counts: None,
         }
     }
@@ -156,17 +166,36 @@ impl Focus {
         }
     }
 
-    /// The pages start the scrolled part of the sidebar.
+    /// The first pages stand still; the others start the scrolled part of the sidebar.
     fn show_page(&self, at: usize, window: &Window) {
-        let pitch = pitch(window.scale_factor());
-        self.show(pitch * at, pitch);
+        if let Some(at) = at.checked_sub(FIXED_PAGES) {
+            let pitch = pitch(window.scale_factor());
+            self.show(pitch * at, pitch);
+        }
     }
 
     /// The tree ends it.
     fn show_row(&self, at: usize, window: &Window) {
+        self.show_rows(&(at..at + 1), window);
+    }
+
+    fn show_rows(&self, rows: &std::ops::Range<usize>, window: &Window) {
         let pitch = pitch(window.scale_factor());
         let all = self.scroll.bounds().size.height + self.scroll.max_offset().y;
-        self.show(all - px(BODY_END) - pitch * (self.tree.len() - at), pitch);
+        let top = all - px(BODY_END) - pitch * self.tree.len().saturating_sub(rows.start);
+        self.show(top, pitch * rows.len());
+    }
+
+    /// Scrolls to where the person went: all pages of a project they came to, and in any case
+    /// the page they opened.
+    fn bring(&self, project: bool, page: &SharedString, window: &Window) {
+        if project {
+            self.show_rows(&self.own_rows, window);
+        }
+        let row = self.keyed.get(page);
+        if let Some(at) = row.and_then(|row| self.tree.iter().position(|at| at == row)) {
+            self.show_row(at, window);
+        }
     }
 
     /// Scrolls just enough for the row from `top`, `height` tall, to be in view.
@@ -233,7 +262,7 @@ pub(super) fn control(
         .aria_label(label)
         // The handle decides whether this is a Tab stop.
         .track_focus(focus)
-        .cursor_pointer()
+        .clickable()
         .rounded(px(6.))
         .border_1()
         .border_color(transparent_black())
@@ -282,7 +311,7 @@ pub(super) fn row(
         .border_color(transparent_black())
         .flex()
         .items_center()
-        .cursor_pointer()
+        .clickable()
         .relative()
         .when(current, |row| row.child(current_mark(id.clone(), p)))
         .child(ui::hover_fill((id, "fill"), 8., fill.opacity(0.), fill))
@@ -305,7 +334,7 @@ fn current_mark(id: ElementId, p: &theme::Palette) -> impl IntoElement {
 }
 
 /// Shows `text` beside the pointer after a moment.
-fn tip(control: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn tip(control: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     control.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
@@ -601,6 +630,19 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let all = projects(this, &p);
     let open = open_counts(this);
     let (counts, mine) = &*open;
+    let stops = page_stops(this, &this.sidebar.pages, window);
+    let more = div()
+        .id("sidebar-more-pages")
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .children(plain_pages(this, &stops, &p));
+    // A line says that some pages are scrolled away under the fixed ones.
+    let line = if this.sidebar.scroll.offset().y < Pixels::ZERO {
+        tokens::sidebar(p.mode).ctl_bd
+    } else {
+        gpui_kit::transparent_black().into()
+    };
     let body = div()
         .id("sidebar-body")
         .debug_selector(|| "sidebar-body".to_owned())
@@ -613,7 +655,7 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .gap(px(14.))
         .px(px(10.))
         .pb(px(BODY_END))
-        .child(nav(this, *mine, &p, window, cx))
+        .child(page_rows(more, cx))
         .child(tree::render(this, &all, counts, &p, window, cx));
     // The design's body ends with the timer card (gap 14 above, padding 12 below), then the
     // workspace switcher. Here the card stays put while the list above it scrolls.
@@ -621,6 +663,8 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .flex_none()
         .flex()
         .flex_col()
+        .children(super::updates::card(this, &p, cx))
+        .children(super::call::bar(this, &p, cx))
         .child(
             div()
                 .pt(px(2.))
@@ -653,6 +697,11 @@ fn render(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
         .text_size(px(13.5))
         .text_color(tokens::sidebar(p.mode).tx)
         .child(top(this, &p))
+        .child(
+            nav(this, *mine, &stops, &p, cx)
+                .border_b_1()
+                .border_color(line),
+        )
         .child(body)
         .child(bottom)
         .child(account(this, &p, cx))
@@ -675,7 +724,7 @@ fn top(this: &Workspace, p: &theme::Palette) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .child(ui::hover_fill(
                 (ElementId::from(id), "fill"),
                 9.,
@@ -759,31 +808,42 @@ fn nav_page(
         .child(div().flex_1().child(name))
 }
 
-/// The main pages, in the design's order: Home, Inbox, My tasks, Timesheet, Reports, Insights,
-/// People and Settings.
+/// The pages with a count, in the design's order: Home, Inbox, Chat and My tasks. They stand
+/// still; Timesheet, Reports, Insights, People and Settings follow in the part that scrolls.
 fn nav(
     this: &Workspace,
     mine: usize,
+    stops: &[FocusHandle; 9],
     p: &theme::Palette,
-    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let t = tokens::sidebar(p.mode);
-    let unread = this.waiting_counts().to_me;
+    let counts = this.waiting_counts();
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
         nav_page(id, name, label, (glyph, current), focus, p)
     };
-    let inbox_label = match unread {
-        0 => "Inbox, G then I".to_owned(),
-        n => format!("Inbox, {n} unread, G then I"),
+    let waits = |name: &str, unread: usize, key: &str| match unread {
+        0 => format!("{name}, {key}"),
+        n => format!("{name}, {n} unread, {key}"),
+    };
+    let badge = |row: Stateful<Div>, unread: usize| {
+        row.when(unread > 0, |row| {
+            row.child(ui::badge(
+                count(unread),
+                theme::UNREAD_FILL,
+                gpui_kit::white().into(),
+            ))
+        })
     };
     let mine_label = match mine {
         0 => "My tasks, G then M".to_owned(),
         n => format!("My tasks, {n} open, G then M"),
     };
-    let stops = page_stops(this, &this.sidebar.pages, window);
     let group = div()
         .id("sidebar-pages")
+        .flex_none()
+        .px(px(10.))
+        .pb(px(1.))
         .flex()
         .flex_col()
         .gap(px(1.))
@@ -798,24 +858,30 @@ fn nav(
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
         )
-        .child(
+        .child(badge(
             page(
                 "inbox-entry",
                 "Inbox",
-                inbox_label,
+                waits("Inbox", counts.activity, "G then I"),
                 Icon::Inbox,
-                this.inbox.is_some(),
+                this.on_inbox(),
                 &stops[1],
             )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx))
-            .when(unread > 0, |row| {
-                row.child(ui::badge(
-                    count(unread),
-                    theme::UNREAD_FILL,
-                    gpui_kit::white().into(),
-                ))
-            }),
-        )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInbox), cx)),
+            counts.activity,
+        ))
+        .child(badge(
+            page(
+                "chat-entry",
+                "Chat",
+                waits("Chat", counts.to_me, "G then C"),
+                Icon::Chat,
+                this.on_chat(),
+                &stops[2],
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenChat), cx)),
+            counts.to_me,
+        ))
         .child(
             page(
                 "my-issues-entry",
@@ -823,16 +889,20 @@ fn nav(
                 mine_label,
                 Icon::Tasks,
                 this.showing(Kind::MyIssues),
-                &stops[2],
+                &stops[3],
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenMyIssues), cx))
             .when(mine > 0, |row| {
                 row.child(ui::badge(count(mine), t.ctl_bd, t.tx2))
             }),
-        )
-        .children(plain_pages(this, &stops, p));
+        );
+    page_rows(group, cx)
+}
+
+/// `rows`, some of the pages: Up and Down walk all of them as one.
+fn page_rows(rows: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     walked(
-        group,
+        rows,
         |this| this.shown_pages(&this.sidebar.pages),
         Focus::show_page,
         cx,
@@ -841,7 +911,7 @@ fn nav(
 
 impl Workspace {
     /// The handles of the pages this person has, from the top: a guest has none under People.
-    fn shown_pages(&self, pages: &[FocusHandle; 8]) -> Vec<FocusHandle> {
+    fn shown_pages(&self, pages: &[FocusHandle; 9]) -> Vec<FocusHandle> {
         let mut shown = pages.to_vec();
         if !self.has_work_page() {
             shown.remove(PEOPLE_PAGE);
@@ -851,10 +921,11 @@ impl Workspace {
 }
 
 /// The pages' handles, one of them a Tab stop: the focused one, else the open page, else Home.
-fn page_stops(this: &Workspace, pages: &[FocusHandle; 8], window: &Window) -> [FocusHandle; 8] {
+fn page_stops(this: &Workspace, pages: &[FocusHandle; 9], window: &Window) -> [FocusHandle; 9] {
     let open = [
         this.showing(Kind::Home),
-        this.inbox.is_some(),
+        this.on_inbox(),
+        this.on_chat(),
         this.showing(Kind::MyIssues),
         this.timesheet.is_some(),
         this.reports.is_some(),
@@ -874,7 +945,7 @@ fn page_stops(this: &Workspace, pages: &[FocusHandle; 8], window: &Window) -> [F
 /// there, and Settings.
 fn plain_pages(
     this: &Workspace,
-    stops: &[FocusHandle; 8],
+    stops: &[FocusHandle; 9],
     p: &theme::Palette,
 ) -> impl Iterator<Item = Stateful<Div>> {
     let page = |id, name, label, glyph, current, focus: &FocusHandle| {
@@ -898,7 +969,7 @@ fn plain_pages(
             "Timesheet, G then T".to_owned(),
             Icon::Clock,
             this.timesheet.is_some(),
-            &stops[3],
+            &stops[4],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenTimesheet), cx)),
         page(
@@ -907,7 +978,7 @@ fn plain_pages(
             "Reports, G then R".to_owned(),
             Icon::Reports,
             this.reports.is_some(),
-            &stops[4],
+            &stops[5],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenReports), cx)),
         page(
@@ -916,7 +987,7 @@ fn plain_pages(
             hint("Insights, Ctrl+Shift+I").to_owned(),
             Icon::Insights,
             this.insights.is_some(),
-            &stops[5],
+            &stops[6],
         )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenInsights), cx)),
     ]
@@ -928,13 +999,12 @@ fn plain_pages(
         hint("Settings, Ctrl+Shift+M").to_owned(),
         Icon::Settings,
         this.people.is_some(),
-        &stops[7],
+        &stops[8],
     )
     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))])
 }
 
-/// A workspace's radio. The chosen one is the accent pill with a white mark, the design's drop
-/// shadow and top highlight (`Sidebar.dc.html:226`).
+/// A workspace's radio. The chosen one is raised, with the design's drop shadow and top highlight (`Sidebar.dc.html:226`).
 fn workspace_radio(
     space: &Space,
     side: &str,
@@ -964,12 +1034,12 @@ fn workspace_radio(
         .border_color(transparent_black())
         .map(|radio| {
             if space.current {
-                radio.bg(t.accent).shadow(vec![
+                radio.bg(t.card).border_color(t.card_bd).shadow(vec![
                     BoxShadow::new(px(0.), px(1.), t.sw_sh.into()).blur_radius(px(2.)),
                     BoxShadow::new(px(0.), px(1.), t.sw_hi.into()).inset(),
                 ])
             } else {
-                radio.cursor_pointer().hover(move |style| style.bg(hov))
+                radio.clickable().hover(move |style| style.bg(hov))
             }
         })
         .flex()
@@ -977,11 +1047,6 @@ fn workspace_radio(
         .justify_center()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| this.go_to_workspace(id, window, cx)))
-}
-
-/// The ink of a workspace's icon in the sidebar.
-fn workspace_ink(space: &Space, t: &tokens::Sidebar) -> Rgba {
-    if space.current { tokens::WHITE } else { t.mu }
 }
 
 /// The workspace switcher (`Sidebar.dc.html:105`): the workspaces as radios, each one's name in a
@@ -1026,7 +1091,7 @@ fn workspaces(
                 .group(group)
                 .flex_1()
                 .rounded(px(8.))
-                .child(ui::icon(space.side_icon(), 15., workspace_ink(&space, &t)))
+                .child(space.mark(18., 5.))
                 .child(name)
         })
         .collect();
@@ -1046,7 +1111,7 @@ fn workspaces(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .hover(move |style| style.bg(hov))
             .focus_visible(move |style| style.border_color(ring))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateWorkspace), cx))
@@ -1085,7 +1150,7 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
     let t = tokens::sidebar(p.mode);
     let open = this.title_menu.is_open(Menu::Account);
     let (hov, ring) = (t.hov, tokens::FOCUS_RING);
-    let avatar = profile_avatar(this, 30., p);
+    let avatar = profile_avatar(this, 30., t.bg, p);
     let label = account_label(this);
     // The 1 px focus border comes out of the design's 7 x 8 padding, so the row stays 44 px.
     let row = div()
@@ -1102,7 +1167,7 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         .rounded(px(10.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .when(open, |row| row.bg(hov))
         .hover(move |style| style.bg(hov))
         .focus_visible(move |style| style.border_color(ring))
@@ -1149,35 +1214,30 @@ fn account(this: &Workspace, p: &theme::Palette, cx: &mut Context<Workspace>) ->
         )
 }
 
-/// The signed-in person's avatar in the design's `av` and `avFg`, with the 9 px presence dot
-/// ringed in the sidebar's background: green online, grey otherwise.
-fn profile_avatar(this: &Workspace, size: f32, p: &theme::Palette) -> Div {
+/// The signed-in person's avatar in the design's `av` and `avFg`, on `behind`.
+fn profile_avatar(this: &Workspace, size: f32, behind: Rgba, p: &theme::Palette) -> Div {
     let t = tokens::sidebar(p.mode);
-    ui::avatar(&this.user_name, size, false, p)
+    let face = {
+        let model = this.engine.model();
+        ui::Face {
+            slot: 0,
+            presence: model.presence(model.me()),
+            picture: model.member(model.me()).and_then(|me| me.picture),
+        }
+    };
+    ui::avatar_on(&this.user_name, Some(face), size, behind, p)
         .bg(t.av)
         .text_color(t.av_fg)
-        .child(
-            div()
-                .absolute()
-                .right(px(-1.))
-                .bottom(px(-1.))
-                .size(px(9.))
-                .rounded_full()
-                .bg(if online(this) { t.presence } else { t.mu2 })
-                .border_2()
-                .border_color(t.bg),
-        )
+        .child(spots::name("own-picture"))
 }
 
-/// Whether the server hears this window.
-fn online(this: &Workspace) -> bool {
-    this.engine.watch().borrow().connection == client::Connection::Online
-}
-
-/// Says what the avatar's dot shows, for those who cannot see it.
+/// Says what the avatar's sign shows, for those who cannot see it.
 fn account_label(this: &Workspace) -> String {
-    let offline = if online(this) { "" } else { ", offline" };
-    format!("Account menu for {}{offline}", this.user_name)
+    format!(
+        "Account menu for {}, {}",
+        this.user_name,
+        status::own_words(this)
+    )
 }
 
 /// The signed-in person's email, once their row is here.
@@ -1187,69 +1247,10 @@ fn my_email(this: &Workspace) -> Option<SharedString> {
     Some(me.email.clone().into())
 }
 
-/// The account menu over its button: who is signed in, then Settings, the theme and Sign out. The
-/// design does not draw it; it takes the title bar menus' look (UX-07 item 14).
+/// The card over this person's own picture.
 fn account_menu(this: &Workspace, p: &theme::Palette, cx: &Context<Workspace>) -> Div {
-    let page = tokens::page(p.mode);
-    let (theme_icon, theme_name) = match p.mode {
-        theme::Mode::Light => (Icon::Moon, "Dark theme"),
-        theme::Mode::Dark => (Icon::Sun, "Light theme"),
-    };
-    let who = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(8.))
-        .pt(px(8.))
-        .pb(px(4.))
-        .child(profile_avatar(this, 36., p))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(this.user_name.clone()),
-                )
-                .children(my_email(this).map(|email| {
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(page.mu)
-                        .child(email)
-                })),
-        );
-    let row = |at, what, key, action: Box<dyn gpui_kit::Action>| {
-        title_bar::menu_row(this, at, what, key, p, action, cx)
-    };
-    let panel = title_bar::surface("account-menu", "Account", 256., p, cx)
-        .child(who)
-        .child(title_bar::rule(p))
-        .child(row(
-            0,
-            ("account-settings", Icon::Settings, "Settings"),
-            hint("Ctrl+Shift+M"),
-            Box::new(OpenPeople),
-        ))
-        .child(row(
-            1,
-            ("account-theme", theme_icon, theme_name),
-            hint("Ctrl+Shift+L"),
-            Box::new(ToggleTheme),
-        ))
-        .child(title_bar::rule(p))
-        .child(row(
-            2,
-            ("sign-out", Icon::LogOut, "Sign out"),
-            "",
-            Box::new(LogOut),
-        ));
-    menu::over(panel)
+    let face = profile_avatar(this, 36., tokens::page(p.mode).menu, p);
+    status::card(this, face, p, cx)
 }
 
 /// The right edge: drag to resize, or focus it and use Left and Right.

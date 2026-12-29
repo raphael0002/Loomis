@@ -11,12 +11,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.KeptVoices
+import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Timer
 import com.loomis.mobile.ui.theme.Haptics
@@ -26,9 +31,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** This phone's own choices, kept by whatever small store the platform gives. */
-class Prefs(read: (String) -> String?, private val write: (String, String) -> Unit) {
+class Prefs(private val read: (String) -> String?, private val write: (String, String) -> Unit) {
     private var lookState by mutableStateOf(Look.entries.find { it.name == read("look") } ?: Look.System)
     private var hapticsState by mutableStateOf(read("haptics") != "off")
+
+    private var quietState by mutableStateOf(read("quiet") == "on")
+
+    /** Whoever a reply is to is not told, as chosen last. */
+    var quiet: Boolean
+        get() = quietState
+        set(value) {
+            quietState = value
+            write("quiet", if (value) "on" else "off")
+        }
+
+    /** How the documents of a project were sorted last, and whether as cards. */
+    fun documents(project: String): Looking =
+        read("documents $project")?.let { runCatching { LoomisJson.decodeFromString(Looking.serializer(), it) }.getOrNull() } ?: Looking()
+
+    fun keepDocuments(project: String, looking: Looking) = write("documents $project", LoomisJson.encodeToString(Looking.serializer(), looking.at(null)))
+
+    /** Spoken messages that are not sent, as Android can end the app at any time. */
+    var voices: KeptVoices
+        get() = read("voices")?.let { runCatching { LoomisJson.decodeFromString(KeptVoices.serializer(), it) }.getOrNull() } ?: KeptVoices()
+        set(value) = write("voices", LoomisJson.encodeToString(KeptVoices.serializer(), value))
 
     var look: Look
         get() = lookState
@@ -43,7 +69,20 @@ class Prefs(read: (String) -> String?, private val write: (String, String) -> Un
             hapticsState = value
             write("haptics", if (value) "on" else "off")
         }
+
+    /** Whose camera goes on without the question. Someone else on this phone is asked. */
+    private var cameraState by mutableStateOf(read("camera"))
+
+    fun turnsCameraOn(user: String): Boolean = cameraState == user
+
+    fun turnCameraOn(user: String, atOnce: Boolean) {
+        val whose = if (atOnce) user else ""
+        cameraState = whose
+        write("camera", whose)
+    }
 }
+
+val LocalPrefs = staticCompositionLocalOf<Prefs> { error("no Prefs") }
 
 /** A file the person chose, copied to where the core can read it. */
 class Picked(val name: String, val path: String)
@@ -52,13 +91,47 @@ class Picked(val name: String, val path: String)
 interface Phone {
     fun copy(text: String)
     fun photo(then: (Picked) -> Unit)
-    fun file(then: (Picked) -> Unit)
+
+    /** Files, or photos and videos, of which several can be chosen: [then] is called for each. */
+    fun files(then: (Picked) -> Unit)
+    fun media(then: (Picked) -> Unit)
+
+    /** A folder for the file with this [id], until it is with another app or in the downloads. */
+    fun outbox(id: String): String
+
+    /** Opens the file at [path] with another app; false when none can. */
+    fun open(path: String): Boolean
+
+    /** Offers [text] as the file [name] to the other apps of the phone; false when it could not be written. */
+    fun share(name: String, text: String): Boolean
+
+    /** Moves the file at [path] into the phone's downloads. */
+    fun keep(path: String, then: (Boolean) -> Unit)
+
+    /** One of the phone's own pictures. */
+    fun picture(then: (Picked) -> Unit)
+
+    /** Opens the picture at [path] the right way up, its longer side at most [most]; null for anything else. */
+    suspend fun read(path: String, most: Int): ImageBitmap?
+
+    /** Writes [part] of [picture] as a small file of its own; null when there is no room for it. */
+    suspend fun cut(picture: ImageBitmap, part: IntRect): String?
 
     /** The page behind the phone's own bars is dark, whatever the look. */
     fun lightBars(on: Boolean)
 
+    /** Asks for the microphone. Who [insist]s is shown where to allow it once the phone does not ask any more. */
+    fun microphone(insist: Boolean = false, then: (Boolean) -> Unit)
+
+    /** Asks for the camera, and shows where to allow it once the phone does not ask any more. */
+    fun camera(then: (Boolean) -> Unit)
+
+    /** The phone's own question whether its screen may be shared. A yes is good for one time. */
+    fun screen(then: (Boolean) -> Unit)
+
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
+    val speech: Speech
 }
 
 /** Notifications while the app is closed. */
@@ -89,7 +162,7 @@ class Toast(val text: String, val undo: Boolean)
 
 /** Sends changes, says what was refused, and offers Undo. */
 class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val haptics: Haptics) {
-    internal val sheets = mutableListOf<OpenSheet>()
+    internal val sheets = mutableStateListOf<OpenSheet>()
 
     var toast by mutableStateOf<Toast?>(null)
         private set
@@ -140,6 +213,10 @@ class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val
 
     fun setDue(task: Task, day: Int?, today: Int) =
         send(Call.EditTask(task.id, TaskChange.Due(day)), if (day == null) "Due date removed" else "Due ${dueDay(day, today).inside}", task.id)
+
+    /** With no [minute] it is the whole day. */
+    fun setDueAt(task: Task, day: Int, minute: Int?, here: Here) =
+        send(Call.EditTask(task.id, TaskChange.DueAt(day, minute)), if (minute == null) "Due time removed" else "Due ${dueAt(day, minute, here).inside}", task.id)
 
     fun startTimer(task: String) {
         haptics.toggle(true)

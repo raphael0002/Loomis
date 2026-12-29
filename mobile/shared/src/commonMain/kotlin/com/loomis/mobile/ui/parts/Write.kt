@@ -42,7 +42,7 @@ import com.loomis.mobile.ui.theme.type
 
 /** What the words below are about, over the field they are written in. */
 @Composable
-internal fun AboutBar(title: String, text: String, cancel: String, onCancel: () -> Unit) {
+internal fun AboutBar(title: String, text: String, cancel: String, end: @Composable () -> Unit = {}, onCancel: () -> Unit) {
     val colors = LoomisTheme.colors
     Entering {
         Row(
@@ -51,9 +51,10 @@ internal fun AboutBar(title: String, text: String, cancel: String, onCancel: () 
             Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = type(13.5f, Strong))
+                Text(title, style = type(13.5f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text.replace('\n', ' '), color = colors.quiet, style = type(13.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            end()
             IconAction(Icons.Close, cancel, onCancel, size = 18.dp)
         }
     }
@@ -82,13 +83,22 @@ internal fun WriteBar(
     modifier: Modifier = Modifier,
     focus: FocusRequester = remember { FocusRequester() },
     gap: Dp = 8.dp,
+    onLater: (() -> Unit)? = null,
+    /** Takes the place of the field and what stands before it. */
+    instead: (@Composable RowScope.() -> Unit)? = null,
+    /** Stands where the way to send does while nothing is written. */
+    end: (@Composable () -> Unit)? = null,
     start: @Composable () -> Unit = {},
 ) {
     val under = WindowInsets.navigationBars.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
     Row(modifier.padding(bottom = max(14.dp, under)), Arrangement.spacedBy(gap), Alignment.Bottom) {
-        start()
-        SoftField(words, hint, Modifier.weight(1f).focusRequester(focus))
-        SendButton(ready && words.text.isNotBlank(), "Send", onSend)
+        if (instead != null) {
+            instead()
+        } else {
+            start()
+            SoftField(words, hint, Modifier.weight(1f).focusRequester(focus))
+        }
+        if (end != null && (instead != null || words.text.isBlank())) end() else SendButton(ready && words.text.isNotBlank(), "Send", onLater, onSend)
     }
 }
 

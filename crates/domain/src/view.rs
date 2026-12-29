@@ -3,7 +3,9 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DomainError, IssueId, IssueType, Priority, SortKey, UserId, WorkflowStateId};
+use crate::{
+    DomainError, IssueId, IssueType, MilestoneId, Priority, SortKey, UserId, WorkflowStateId,
+};
 
 /// Most options one filter facet holds; it also bounds what a client can make the server store.
 pub const FILTER_MAX: usize = 200;
@@ -25,6 +27,12 @@ pub struct Filter {
     pub assignees: Vec<Option<UserId>>,
     #[serde(default)]
     pub types: Vec<IssueType>,
+    /// `None` stands for "No milestone"; left out when empty, as released versions do not know it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milestones: Vec<Option<MilestoneId>>,
+    /// `None` stands for "No release".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<Option<MilestoneId>>,
 }
 
 /// What a filter looks at in an issue.
@@ -34,6 +42,8 @@ pub struct Facets {
     pub priority: Priority,
     pub assignee: Option<UserId>,
     pub issue_type: IssueType,
+    pub milestone: Option<MilestoneId>,
+    pub release: Option<MilestoneId>,
 }
 
 impl Filter {
@@ -42,6 +52,8 @@ impl Filter {
             && self.priorities.is_empty()
             && self.assignees.is_empty()
             && self.types.is_empty()
+            && self.milestones.is_empty()
+            && self.releases.is_empty()
     }
 
     pub fn matches(&self, issue: &Facets) -> bool {
@@ -52,6 +64,8 @@ impl Filter {
             && any_of(&self.priorities, &issue.priority)
             && any_of(&self.assignees, &issue.assignee)
             && any_of(&self.types, &issue.issue_type)
+            && any_of(&self.milestones, &issue.milestone)
+            && any_of(&self.releases, &issue.release)
     }
 
     pub fn validate(&self) -> Result<(), DomainError> {
@@ -60,6 +74,8 @@ impl Filter {
             self.priorities.len(),
             self.assignees.len(),
             self.types.len(),
+            self.milestones.len(),
+            self.releases.len(),
         ]
         .into_iter()
         .max()

@@ -270,11 +270,11 @@ internal fun SoftField(
 }
 
 @Composable
-internal fun SendButton(ready: Boolean, label: String, onClick: () -> Unit) {
+internal fun SendButton(ready: Boolean, label: String, onLater: (() -> Unit)? = null, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     val alpha by animateFloatAsState(if (ready) 1f else 0.4f, tween(150))
     Box(
-        Modifier.press(onClick, CircleShape, ready).semantics { contentDescription = label }.alpha(alpha).size(48.dp).background(colors.accent, CircleShape),
+        Modifier.press(onClick, CircleShape, ready, holdLabel = "Send later", onHold = onLater).semantics { contentDescription = label }.alpha(alpha).size(48.dp).background(colors.accent, CircleShape),
         Alignment.Center,
     ) { Icon(Icons.Send, null, Modifier.size(22.dp), tint = colors.ground) }
 }
@@ -289,6 +289,7 @@ internal fun Plain(
     modifier: Modifier = Modifier,
     keyboard: KeyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
     onDone: (() -> Unit)? = null,
+    name: String = hint,
 ) {
     val colors = LoomisTheme.colors
     val state = remember { TextFieldState(value) }
@@ -312,7 +313,7 @@ internal fun Plain(
     }
     BasicTextField(
         state,
-        modifier.fillMaxWidth().semantics { contentDescription = hint },
+        modifier.fillMaxWidth().semantics { contentDescription = name },
         textStyle = style.copy(color = colors.text),
         keyboardOptions = keyboard.copy(imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default),
         inputTransformation = if (onDone == null) null else InputTransformation {

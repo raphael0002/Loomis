@@ -44,7 +44,10 @@ class MainActivity : ComponentActivity() {
         // Only a new process opens with the mark; coming back to a running one goes straight in.
         val opening = if (app.opened) null else Opening()
         follow(opening)
-        if (!app.opened) AndroidPhone.folder(cacheDir).deleteRecursively()
+        if (!app.opened) {
+            val waits = prefs.voices.voices.map { it.made.path }
+            AndroidPhone.folder(cacheDir).listFiles()?.filter { it.path !in waits }?.forEach { it.deleteRecursively() }
+        }
         app.opened = true
         app.window = this
         // Made again after the phone was turned or the app was put away, it has been there already.
@@ -62,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             LaunchedEffect(prefs.look) { tellPhone(prefs.look) }
-            LoomisApp(app.loomis, prefs, phone, app.tapped, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
+            LoomisApp(app.loomis, app.calling, app.ringer, prefs, phone, app.tapped, reducedMotion = still, here = ::here, opening = opening, onShown = ::reportFullyDrawn)
         }
     }
 
@@ -74,12 +77,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         app.inFront = true
+        app.calling.away(false)
         app.alerts.look()
         app.alerts.clear()
     }
 
     override fun onStop() {
         app.inFront = false
+        app.calling.away(true)
         super.onStop()
     }
 

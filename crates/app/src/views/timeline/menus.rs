@@ -1,5 +1,6 @@
 //! The Timeline's menus: what the page shows, the dates that break a link, and what one bar can
 //! do (`filterPop`, `viewPop`, `badPop` and `menu`, `Timeline.dc.html`).
+use crate::ui::Clickable as _;
 use domain::{IssueId, Link, LinkRule, LinkedMoves, PlanItem, Schedule, Span};
 use gpui_kit::{
     AnyElement, BoxShadow, ClipboardItem, Pixels, Point, Role, SharedString, Window,
@@ -357,7 +358,7 @@ fn swatches(
                 dot.shadow(vec![band(4., colour), band(2., page.menu)])
             })
             .focus_visible(|dot| dot.border_color(FOCUS_RING))
-            .cursor_pointer()
+            .clickable()
             .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let patch = IssuePatch {

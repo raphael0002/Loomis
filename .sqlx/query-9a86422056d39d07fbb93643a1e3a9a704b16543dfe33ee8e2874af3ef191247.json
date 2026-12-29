@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH lifted AS (DELETE FROM workspace_bans WHERE user_id = $1 RETURNING suspended) UPDATE memberships SET status = 'active', suspended_reason = '' WHERE user_id = $1 AND (SELECT suspended FROM lifted)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9a86422056d39d07fbb93643a1e3a9a704b16543dfe33ee8e2874af3ef191247"
+}

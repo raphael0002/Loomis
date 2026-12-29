@@ -1,7 +1,8 @@
-//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
-//! Sprints, Backlog, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
+//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to its pages, then its
+//! milestones. Right opens
 //! a project from the keyboard, Left closes it.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use crate::ui::tokens;
 use std::collections::HashMap;
 
@@ -25,20 +26,24 @@ use crate::{
     },
 };
 
+/// The pages every project has.
+const PAGES: usize = 9;
+
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    /// The board or list, whichever the header's tab last chose.
+pub(super) enum Page {
+    /// The board or list, whichever the tabs last chose.
     Board,
     Timeline,
-    Sprints,
-    /// Opens Sprints until the Backlog page lands (UX-06 step 6).
     Backlog,
+    Sprints,
+    /// The milestones and releases.
+    Planned,
     Docs,
     Github,
     Budget,
     Reports,
-    /// Opens the Timeline.
+    /// Opens on the milestones page.
     Milestone(MilestoneId),
 }
 
@@ -50,11 +55,12 @@ impl Page {
             Self::Timeline => ("timeline", Icon::Timeline),
             Self::Sprints => ("sprints", Icon::Sprint),
             Self::Backlog => ("backlog", Icon::Backlog),
+            Self::Planned => ("milestones", Icon::Flag),
             Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
             Self::Budget => ("budget", Icon::NavRates),
             Self::Reports => ("reports", Icon::Reports),
-            Self::Milestone(_) => ("milestone", Icon::Flag),
+            Self::Milestone(_) => ("milestone", Icon::Due),
         }
     }
 }
@@ -67,6 +73,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Docs)
     } else if this.sprints.is_some() {
         Some(Page::Sprints)
+    } else if this.milestones.is_some() {
+        Some(Page::Planned)
     } else if this.backlog.is_some() {
         Some(Page::Backlog)
     } else if this.timeline.is_some() {
@@ -105,7 +113,9 @@ impl Workspace {
             Page::Github => self.open_github(window, cx),
             Page::Budget => self.open_budget(window, cx),
             Page::Reports => self.open_reports(window, cx),
-            Page::Timeline | Page::Milestone(_) => self.open_timeline(window, cx),
+            Page::Timeline => self.open_timeline(window, cx),
+            Page::Planned => self.open_milestones(window, cx),
+            Page::Milestone(id) => self.show_milestone(id, window, cx),
         }
     }
 }
@@ -132,6 +142,29 @@ pub(super) fn render(
     if stop.is_some_and(|stop| !this.sidebar.tree.contains(&stop)) {
         let workspace = cx.entity_id();
         cx.defer(move |cx| cx.notify(workspace));
+    }
+    // The pages of a project are reached from here only, so the open one is always in view.
+    let here = this.selected.zip(current_page(this));
+    if here.is_none() {
+        this.sidebar.brought = None;
+    }
+    if let Some(here) = here
+        && this.sidebar.brought != Some(here)
+    {
+        let came = this
+            .sidebar
+            .brought
+            .is_none_or(|(project, _)| project != here.0);
+        this.sidebar.brought = Some(here);
+        let page = page_key(here.0, here.1);
+        let workspace = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            // Gone with its window.
+            let _ = workspace.update(cx, |this, cx| {
+                this.sidebar.bring(came, &page, window);
+                cx.notify();
+            });
+        });
     }
     let projects = match total {
         1 => "1 project".to_owned(),
@@ -215,7 +248,7 @@ fn new_project(this: &Workspace, p: &Palette) -> gpui_kit::Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateProject), cx))
         .child(ui::hover_fill(
@@ -248,6 +281,11 @@ fn tab_stop(
         })
 }
 
+/// The element id of the row of `page`, one of the pages every project has.
+fn page_key(project: ProjectId, page: Page) -> SharedString {
+    SharedString::from(format!("page-{project}-{}", page.parts().0))
+}
+
 fn project_key(id: ProjectId) -> SharedString {
     format!("project-{id}").into()
 }
@@ -278,7 +316,11 @@ fn item(
     let selected = this.selected == Some(id);
     let open = this.sidebar.is_open(id, this.selected);
     let key = project_key(id);
+    let first = this.sidebar.tree.len();
     let focus = tree_row(this, &key, stop, cx);
+    if selected {
+        this.sidebar.own_rows = first..first + 1;
+    }
     let toggle = {
         let selector = format!("toggle-{name}");
         div()
@@ -290,7 +332,7 @@ fn item(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .clickable()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.show_project_pages(id, !open, cx);
@@ -360,9 +402,14 @@ fn item(
         return item.into_any_element();
     }
     let current = if selected { current_page(this) } else { None };
-    item.child(pages(this, (id, &name), current, stop, p, cx))
-        .into_any_element()
+    let item = item.child(pages(this, (id, &name), current, stop, p, cx));
+    if selected {
+        // Its milestones follow; they may stay below the fold.
+        this.sidebar.own_rows.end = this.sidebar.tree.len().min(first + 1 + PAGES);
+    }
+    item.into_any_element()
 }
+
 /// The pages of an open project, then its milestones, each with its target date in the
 /// design's `date` colour (Geist Mono 11/600).
 fn pages(
@@ -388,11 +435,12 @@ fn pages(
             (m.id, m.name.clone().into(), date)
         })
         .collect();
-    let list = [
+    let list: [_; PAGES] = [
         (Page::Board, "Board"),
         (Page::Timeline, "Timeline"),
-        (Page::Sprints, "Sprints"),
         (Page::Backlog, "Backlog"),
+        (Page::Sprints, "Sprints"),
+        (Page::Planned, "Milestones & releases"),
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),
         (Page::Budget, "Time & budget"),
@@ -408,10 +456,7 @@ fn pages(
                 SharedString::from(format!("milestone-{}", milestone.as_uuid())),
                 format!("tree-{name}-milestone-{label}"),
             ),
-            _ => (
-                SharedString::from(format!("page-{project}-{key}")),
-                format!("tree-{name}-{key}"),
-            ),
+            _ => (page_key(project, page), format!("tree-{name}-{key}")),
         };
         let focus = tree_row(this, &element, stop, cx);
         let on = current == Some(page);

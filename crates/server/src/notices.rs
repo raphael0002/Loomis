@@ -3,12 +3,12 @@
 //! An email goes out `MAIL_AFTER_MINUTES` after a notice, only while it is unread and its person
 //! is not active on a device. Everything unread goes into that one email. What they may see and
 //! what they want email about is looked up when it is written, not when the notice was made.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use domain::{
     Action, Actor, CommentId, Day, IssueId, MAIL_AFTER_MINUTES, MAIL_SHOWS_MAX, MailGroup,
-    NotificationId, Online, ProjectId, UserId, Visibility, WorkspaceId, can, can_approve_week,
-    excerpt, hearers, rings_phone, week_hearers,
+    NotificationId, ProjectId, UserId, Visibility, WorkspaceId, can, can_approve_week, excerpt,
+    hearers, week_hearers,
 };
 use protocol::{EmailChoices, NotificationRow, WeekNoticeKind, WeekNoticeRow};
 use sqlx::PgPool;
@@ -95,8 +95,18 @@ pub(crate) async fn add(
     Ok(made.map(NotificationRow::from))
 }
 
-/// Looks at what is unread once a notice made now is due.
+/// Looks at what is unread once a notice made now is due. A direct message that did not ring for
+/// someone, as they muted it or chose, is not emailed to them later either.
 pub(crate) async fn mail_later(tx: &mut Tx, workspace: WorkspaceId) -> Result<(), DbError> {
+    sqlx::query!(
+        "UPDATE channel_members cm SET mailed_up_to = c.message_counter FROM channels c \
+         WHERE c.id = cm.channel_id AND c.kind = 'direct' AND c.workspace_id = $1 \
+           AND (cm.notify <> 'all' OR cm.muted_until > now()) \
+           AND cm.mailed_up_to < c.message_counter",
+        workspace.as_uuid()
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query!(
         "INSERT INTO jobs (id, workspace_id, kind, run_at) \
          VALUES ($1, $2, 'notices', now() + make_interval(mins => $3)) \
@@ -334,12 +344,12 @@ struct Item {
 }
 
 /// Emails what people of `workspace` have not read in time, then sets when to look again: soon
-/// while something still waits, as for someone who is active now. Without `online`, who is active
-/// is not known yet and nothing goes out.
+/// while something still waits, as for someone in `unrung`, who is active now or not to be disturbed.
+/// Without it, who is active is not known yet and nothing goes out.
 pub(crate) async fn mail(
     pool: &PgPool,
     workspace: WorkspaceId,
-    online: Option<&HashMap<UserId, Online>>,
+    unrung: Option<&HashSet<UserId>>,
 ) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     let mut waiting: BTreeMap<UserId, Vec<Item>> = BTreeMap::new();
@@ -347,8 +357,7 @@ pub(crate) async fn mail(
     unread_messages(&mut tx, workspace, &mut waiting).await?;
     let (mut left, mut held) = (false, Vec::new());
     for (user, items) in waiting {
-        let away = online
-            .is_some_and(|online| rings_phone(online.get(&user).copied().unwrap_or_default()));
+        let away = unrung.is_some_and(|unrung| !unrung.contains(&user));
         if away
             && items.iter().any(|item| item.due)
             && write_to(&mut tx, workspace, user, items).await?
@@ -381,7 +390,8 @@ pub(crate) async fn mail(
 }
 
 /// Notices no email told of yet and nobody read. One about a message is read with its channel,
-/// unless it is in a thread; a week that was decided or taken back needs no decision.
+/// unless it is in a thread, and nobody is told about one they muted; a week that was decided or
+/// taken back needs no decision.
 async fn unread_notices(
     tx: &mut Tx,
     workspace: WorkspaceId,
@@ -407,7 +417,8 @@ async fn unread_notices(
              AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL
              AND p.archived_at IS NULL
              AND (m.id IS NULL OR m.thread_id IS NOT NULL
-                  OR coalesce(cm.read_up_to, 0) < m.number)
+                  OR coalesce(greatest(cm.read_up_to, cm.seen_up_to), 0) < m.number)
+             AND coalesce(cm.muted_until <= now(), true)
              AND (n.kind <> 'week_submitted' OR wa.status = 'submitted')
            ORDER BY n.created_at"#
     )
@@ -428,6 +439,7 @@ async fn unread_notices(
         let (group, text) = match notice.kind.as_str() {
             "mention" if in_chat => (MailGroup::Chat, format!("{by} mentioned you {place}")),
             "reply" => (MailGroup::Chat, format!("{by} replied to you {place}")),
+            "shout" => (MailGroup::Chat, format!("{by} wrote to everyone {place}")),
             "mention" => (MailGroup::Tasks, format!("{by} mentioned you in {task}")),
             "assigned" => (MailGroup::Tasks, format!("{by} assigned you {task}")),
             "comment" => (MailGroup::Tasks, format!("{by} commented on {task}")),
@@ -468,8 +480,8 @@ async fn unread_notices(
     Ok(())
 }
 
-/// Direct messages no email told of yet and their person has not read. Those that mention or
-/// answer them have a notice.
+/// Direct messages no email told of yet and their person has not read, not even if they marked
+/// them unread. Those that mention or answer them have a notice.
 async fn unread_messages(
     tx: &mut Tx,
     workspace: WorkspaceId,
@@ -477,13 +489,15 @@ async fn unread_messages(
 ) -> Result<(), DbError> {
     let found = sqlx::query!(
         r#"SELECT cm.user_id, cm.notify, m.channel_id, m.body, a.name AS author,
+               coalesce(cm.muted_until > now(), false) AS "muted!",
                m.created_at <= now() - make_interval(mins => $1) AS "due!"
            FROM channels c
            JOIN channel_members cm ON cm.channel_id = c.id
            JOIN messages m ON m.channel_id = c.id
            JOIN users a ON a.id = m.author_id
            WHERE c.kind = 'direct' AND m.author_id <> cm.user_id AND m.thread_id IS NULL
-             AND m.number > greatest(cm.read_up_to, cm.mailed_up_to) AND m.deleted_at IS NULL
+             AND m.number > greatest(cm.read_up_to, cm.seen_up_to, cm.mailed_up_to)
+             AND m.deleted_at IS NULL AND m.event IS NULL
              AND m.created_at > now() - make_interval(days => $2)
              AND NOT EXISTS (SELECT 1 FROM notifications n
                              WHERE n.message_id = m.id AND n.user_id = cm.user_id)
@@ -494,7 +508,7 @@ async fn unread_messages(
     .fetch_all(&mut **tx)
     .await?;
     for message in found {
-        if !crate::chat::notify(&message.notify)?.rings(false) {
+        if !crate::chat::hears(&message.notify, message.muted)?.rings(false) {
             continue;
         }
         let user = UserId::from_uuid(message.user_id);

@@ -1,6 +1,7 @@
 //! The Inbox's right side: the chosen notification's task as a conversation, its comments and
 //! status and assignee changes in time order, and its details in an aside
 //! (`Inbox.dc.html:79-165`).
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{IssueId, NotificationId, UserId};
@@ -21,7 +22,7 @@ use protocol::{ActivityField, ActivityRow, CommentRow};
 
 use super::{
     Workspace,
-    planning::{chat_clock_at, day_at, day_heading, today},
+    planning::{clock_at, day_at, day_heading, today},
     project_header::avatar_slots,
 };
 use crate::{
@@ -38,7 +39,7 @@ pub(super) mod details;
 #[derive(Clone, PartialEq, Eq)]
 struct Person {
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
 }
 
 /// One message: who said it, when, and where it sits in a run of messages by the same person.
@@ -110,7 +111,7 @@ pub(super) fn first_name(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
-fn person(model: &client::Model, slots: &HashMap<UserId, usize>, user: UserId) -> Person {
+fn person(model: &client::Model, slots: &HashMap<UserId, ui::Face>, user: UserId) -> Person {
     Person {
         name: model
             .member(user)
@@ -157,7 +158,7 @@ pub(super) fn read(model: &client::Model, issue: IssueId, accent: Rgba) -> Optio
         let time = if sending {
             "Just now".to_owned()
         } else {
-            chat_clock_at(event.at())
+            clock_at(event.at())
         };
         lines.extend(match event {
             Happened::Comment(comment) => Some(Line::Said(Said {
@@ -256,7 +257,7 @@ pub(super) fn pane(
     conversation: &Conversation,
     notification: NotificationId,
     details: (bool, &FocusHandle),
-    open: &FocusHandle,
+    open: Option<&FocusHandle>,
     composer: Div,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
@@ -320,12 +321,13 @@ pub(super) fn pane(
         .child(composer)
 }
 
-/// Status, the task and its project, the Details toggle and Open task (`Inbox.dc.html:80-90`).
+/// Status, the task and its project, the Details toggle and, given its focus, Open task
+/// (`Inbox.dc.html:80-90`).
 fn header(
     conversation: &Conversation,
     notification: NotificationId,
     (details, toggle): (bool, &FocusHandle),
-    open: &FocusHandle,
+    open: Option<&FocusHandle>,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -361,7 +363,7 @@ fn header(
                 .border_1()
                 .border_color(page.b2)
                 .bg(if details { page.seg } else { page.card })
-                .cursor_pointer()
+                .clickable()
                 .hover(move |button| button.bg(page.hov))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .tooltip(|window, cx| Tooltip::new("Task details").build(window, cx))
@@ -370,7 +372,7 @@ fn header(
                 }))
                 .child(ui::icon(Icon::TaskDetails, 15., page.tx2)),
         )
-        .child(
+        .children(open.map(|open| {
             div()
                 .id("inbox-open")
                 .role(Role::Button)
@@ -387,13 +389,13 @@ fn header(
                 .text_color(page.onpri)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
+                .clickable()
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notification(notification, window, cx);
                 }))
-                .child("Open task"),
-        )
+                .child("Open task")
+        }))
 }
 
 /// The key and title, and the project and status under them.
@@ -514,7 +516,7 @@ fn line_element(line: &Line, page: &tokens::PageColors, p: &theme::Palette) -> A
                         .max_w(relative(0.78))
                         .flex()
                         .when(said.mine, Div::justify_end)
-                        .child(motion::rise_over(id, message, 0, 300)),
+                        .child(motion::rise_over(id, message, 0, motion::RISE)),
                 )
                 .into_any_element()
         }
@@ -586,12 +588,9 @@ fn theirs(said: &Said, page: &tokens::PageColors, p: &theme::Palette) -> Div {
         .items_end()
         .gap(px(10.))
         .when(said.first, |row| row.mt(px(10.)))
-        .child(
-            div()
-                .size(px(28.))
-                .flex_none()
-                .when(said.last, |slot| slot.child(avatar(&said.who, 28., 10., p))),
-        )
+        .child(div().size(px(28.)).flex_none().when(said.last, |slot| {
+            slot.child(ui::avatar(&said.who.name, said.who.slot, 28., p))
+        }))
         .child(
             div()
                 .flex()
@@ -628,36 +627,6 @@ fn mine(said: &Said, page: &tokens::PageColors) -> Div {
             )
         })
         .child(bubble(said, page.pri, page.onpri))
-}
-
-/// A round avatar in `who`'s join-order colours.
-fn avatar(who: &Person, size: f32, text: f32, p: &theme::Palette) -> Div {
-    initials(&who.name, who.slot, size, text, p)
-}
-
-/// A round avatar with `name`'s initials in its join-order colours (`slot`), or the plain ones.
-pub(super) fn initials(
-    name: &str,
-    slot: Option<usize>,
-    size: f32,
-    text: f32,
-    p: &theme::Palette,
-) -> Div {
-    let (fill, ink) = slot.map_or((p.avatar, p.avatar_text), |slot| {
-        tokens::avatar(slot, p.mode)
-    });
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded_full()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(text))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(theme::initials(name))
 }
 
 // What the composer says it answers: "Reply to Rohan, Dev…", everyone but me by first name
@@ -781,19 +750,29 @@ pub(super) fn composer(
                             .child(ui::icon(Icon::Clock, 15., page.mu))
                             .child(div().text_size(px(12.5)).child("Log time")),
                     )
-                    .child(div().flex_1())
-                    .when(!tight, |row| {
-                        row.child(
-                            div()
-                                .pr(px(8.))
-                                .text_size(px(11.5))
-                                .text_color(page.mu)
-                                .child("Enter to send"),
-                        )
-                    })
+                    .child(hint(tight, &page))
                     .child(send_button(blank, send, p, cx)),
             ),
     )
+}
+
+/// What Enter does, over the room up to Send. Where it does not fit it drops to a second line,
+/// which is not drawn.
+fn hint(tight: bool, page: &tokens::PageColors) -> Div {
+    let line = || div().h(px(32.)).flex().items_center();
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .child(line().w(px(1.)))
+        .when(!tight, |room| {
+            let words = line().flex_none().pr(px(8.)).text_size(px(11.5));
+            room.child(words.text_color(page.mu).child("Enter to send"))
+        })
 }
 
 /// Send: faded and off while the message is only spaces (`Inbox.dc.html:135-136`).

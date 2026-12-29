@@ -1,16 +1,17 @@
 //! Settings' General, the workspace's own defaults, and Preferences, which are this person's own.
 use crate::keys::hint;
-use client::Prefs;
-use domain::{Level, Permission, RoleKind, can_run_workspace, can_save_role};
+use crate::ui::Clickable as _;
+use client::{Makers, Prefs};
+use domain::can_run_workspace;
 use gpui_kit::{
     App, ClickEvent, Div, FontWeight, Role, Stateful, Toggled, Window, div, prelude::*,
 };
-use protocol::Op;
 
 use super::{
     super::{
         ChangeCurrency, ChangeTimeZone, Workspace,
         menu::{self, Side, Text},
+        portraits,
     },
     Open, WALK, calendar, email, kit, with_menu,
 };
@@ -19,16 +20,6 @@ use crate::{
     theme::{self, Forced, Look, Mode, Palette},
     ui::tokens::{self, FOCUS_RING, PageColors},
 };
-
-/// The roles whose right to create projects General sets; admins always have it.
-const PLAIN: [RoleKind; 2] = [RoleKind::TeamLead, RoleKind::Member];
-
-/// Who can create projects, and which of [`PLAIN`] that is.
-const MAKERS: [(&str, &[RoleKind]); 3] = [
-    ("Admins only", &[]),
-    ("Admins and team leads", &[RoleKind::TeamLead]),
-    ("Everyone except guests", &PLAIN),
-];
 
 /// What is kept on this device.
 impl Workspace {
@@ -68,62 +59,12 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Which of [`MAKERS`] the roles say now; `None` when Roles set it some other way.
-    fn project_makers(&self) -> Option<usize> {
-        let model = self.engine.model();
-        let makes = |kind: RoleKind| {
-            let mut roles = model.roles().into_iter();
-            roles.any(|role| role.kind == kind && role.rights.has(Permission::CreateProjects))
-        };
-        MAKERS.iter().position(|(_, kinds)| {
-            PLAIN
-                .iter()
-                .all(|kind| makes(*kind) == kinds.contains(kind))
-        })
-    }
-
-    fn may_set_makers(&self) -> bool {
-        let model = self.engine.model();
-        model.actor(None).is_some_and(|actor| {
-            let roles = model.roles().into_iter();
-            let mut plain = roles.filter(|role| PLAIN.contains(&role.kind));
-            plain.all(|role| {
-                let new = role.rights.with(Permission::CreateProjects, Level::All);
-                can_save_role(&actor.rights, role.kind, &role.rights, &new)
-            })
-        })
-    }
-
-    /// Makes `MAKERS[at]` true by changing the roles, with Undo.
-    fn set_makers(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets `makers` create projects by changing the roles, with Undo.
+    fn set_makers(&mut self, makers: Makers, window: &mut Window, cx: &mut Context<Self>) {
         self.close_people_popup(window, cx);
-        let (name, kinds) = MAKERS[at];
-        let ops: Vec<Op> = {
-            let model = self.engine.model();
-            let roles = model.roles().into_iter();
-            let level = |kind| {
-                if kinds.contains(&kind) {
-                    Level::All
-                } else {
-                    Level::No
-                }
-            };
-            roles
-                .filter(|role| PLAIN.contains(&role.kind))
-                .filter(|role| role.rights.level(Permission::CreateProjects) != level(role.kind))
-                .map(|role| Op::SaveRole {
-                    id: role.id,
-                    copy_of: None,
-                    name: role.name.clone(),
-                    description: role.description.clone(),
-                    rights: role
-                        .rights
-                        .with(Permission::CreateProjects, level(role.kind)),
-                })
-                .collect()
-        };
+        let ops = self.engine.model().set_makers(makers);
         if let Some(step) = self.edit(ops, cx) {
-            self.show_undo(format!("{name} can create projects"), step, cx);
+            self.show_undo(format!("{} can create projects", makers.name()), step, cx);
         }
     }
 }
@@ -160,8 +101,12 @@ fn workspace(
         let runs = actor.is_some_and(|actor| can_run_workspace(&actor));
         (model.time_zone().to_owned(), currency, runs)
     };
+    let line = "A shape, or a picture of your own";
+    let picture = this.open_space().map(|space| {
+        kit::setting("Picture", line, true, page).child(portraits::theirs(&space, runs, page, cx))
+    });
     let line = "Shown in the sidebar and on invitations";
-    let name = kit::setting("Workspace name", line, true, page);
+    let name = kit::setting("Workspace name", line, false, page);
     let field = this.people.as_ref().and_then(|people| people.name.as_ref());
     let name = match field.filter(|_| runs) {
         Some(field) => name.child(field.show(page)),
@@ -196,6 +141,7 @@ fn workspace(
         row.child(kit::select(id, "Currency", code, page, change, cx))
     });
     kit::card(page)
+        .children(picture)
         .child(name)
         .child(zone_row)
         .children(currency)
@@ -210,14 +156,18 @@ fn makers(
 ) -> Div {
     let title = "Who can create projects";
     let row = kit::setting(title, "Admins always can", false, page);
-    let now = this.project_makers();
-    let value = now.map_or("Set in Roles", |at| MAKERS[at].0);
-    if !this.may_set_makers() {
+    let (now, may) = {
+        let model = this.engine.model();
+        (model.project_makers(), model.may_set_makers())
+    };
+    let value = now.map_or("Set in Roles", Makers::name);
+    if !may {
         return row.child(kit::plain(value, page));
     }
     let kind = Open::ProjectMakers;
     let open = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.open_people_menu(kind, (MAKERS.len(), now.unwrap_or(0)), window, cx);
+        let at = Makers::ALL.iter().position(|makers| now == Some(*makers));
+        this.open_people_menu(kind, (Makers::ALL.len(), at.unwrap_or(0)), window, cx);
     };
     let button = kit::select("project-makers", title, value, page, open, cx);
     row.child(with_menu(
@@ -227,18 +177,19 @@ fn makers(
         window,
         cx,
         |rows, cx| {
-            let items = MAKERS.iter().zip(rows).enumerate();
+            let items = Makers::ALL.into_iter().zip(rows);
             let items: Vec<_> = items
-                .map(|(at, ((name, _), focus))| {
+                .map(|(makers, focus)| {
+                    let name = makers.name();
                     let text = Text {
-                        name: (*name).to_owned(),
+                        name: name.to_owned(),
                         ..Text::default()
                     };
                     let pick = cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.set_makers(at, window, cx);
+                        this.set_makers(makers, window, cx);
                     });
-                    menu::item(*name, Some(focus), text, now == Some(at), page).on_click(pick)
+                    menu::item(name, Some(focus), text, now == Some(makers), page).on_click(pick)
                 })
                 .collect();
             menu::panel(title, 230., page, WALK, cx).children(items)
@@ -303,10 +254,22 @@ fn behavior(
     };
     let motion = kit::setting(name, line, false, page);
     let motion = motion.child(kit::switch("reduce-motion", name, on, page, press, cx));
-    kit::part(
-        "Behavior",
-        kit::card(page).child(size).child(motion).child(timer),
-    )
+    let (name, line) = (
+        "Keep running when closed",
+        if crate::keys::MAC {
+            "Loomis stays in the Dock, so calls and messages still reach you"
+        } else {
+            "Loomis stays in the system tray, so calls and messages still reach you"
+        },
+    );
+    let on = this.prefs.stays();
+    let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
+        this.toggle_stays(cx);
+    };
+    let stays = kit::setting(name, line, false, page);
+    let stays = stays.child(kit::switch("stays-open", name, on, page, press, cx));
+    let card = kit::card(page).child(size).child(motion).child(timer);
+    kit::part("Behavior", card.child(stays))
 }
 
 /// The app in small, in one mode.
@@ -371,7 +334,7 @@ fn look_card(look: Look, on: bool, page: &PageColors) -> Stateful<Div> {
         .border_color(if on { page.acc_fill } else { page.b2 })
         .bg(page.card)
         .focus_visible(|card| card.border_color(FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(move |_, window, cx| theme::choose(look, window, cx))
         .child(
             div()

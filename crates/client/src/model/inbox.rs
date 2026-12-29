@@ -82,9 +82,11 @@ impl Model {
         };
     }
 
-    /// Offline, nobody is known to look at anything, to be online or to type.
-    pub(crate) fn forget_presence(&mut self) {
+    /// Offline, nobody is known to look at anything or to type, and after a while nobody to be
+    /// there; whether it has been that long.
+    pub(crate) fn forget_presence(&mut self, now_ms: i64) -> bool {
         self.presence.clear();
         self.chat.forget_live();
+        self.forget_statuses(now_ms)
     }
 }

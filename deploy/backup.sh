@@ -3,7 +3,8 @@
 #   $BACKUP_DIR/base/<UTC stamp>/  base.tar.gz + pg_wal.tar.gz   physical, for WAL replay
 #                                  db.dump                        logical, portable
 #                                  counts.txt                     rows when db.dump was taken
-# then prunes past BACKUP_KEEP_DAYS and copies the new set to BACKUP_REMOTE when set.
+# then prunes past BACKUP_KEEP_DAYS and copies the new set, and the files in FILES_DIR, to
+# BACKUP_REMOTE when set.
 # Connection: the usual PG* variables (defaults: local socket, database loomis).
 set -euo pipefail
 
@@ -59,6 +60,11 @@ if [[ -d $dir/wal ]]; then
 fi
 
 if [[ -n ${BACKUP_REMOTE:-} ]]; then
-	# The bucket's lifecycle rule expires old objects; nothing is deleted remotely from here.
+	# The bucket's lifecycle rule expires old objects; nothing is deleted remotely from here. That
+	# rule must leave files/ alone: each file is copied once, however long it is needed.
 	rclone copy "$dir/base/$stamp" "$BACKUP_REMOTE/base/$stamp"
+	# After the dump, so every file the dump knows is there.
+	if [[ -n ${FILES_DIR:-} && -e $FILES_DIR/loomis-files.id ]]; then
+		rclone copy "$FILES_DIR" "$BACKUP_REMOTE/files" --exclude "/incoming/**" --exclude "/copies/**" --exclude "/unknown/**"
+	fi
 fi

@@ -6,14 +6,15 @@ use gpui_kit::{
 };
 
 use crate::views::{
-    CreateIssue, CreateProject, OpenPalette, OpenPeople, ToggleSidebar, ToggleTheme, ZoomIn,
-    ZoomOut, ZoomReset,
+    CheckForUpdates, CreateIssue, CreateProject, OpenPalette, OpenPeople, ToggleSidebar,
+    ToggleTheme, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(
     app_menu,
     [
         Settings,
+        LookForUpdate,
         NewTask,
         Quit,
         HideLoomis,
@@ -30,6 +31,7 @@ fn menus() -> Vec<Menu> {
     let item = MenuItem::separator;
     vec![
         Menu::new("Loomis").items([
+            MenuItem::action("Check for Updates…", LookForUpdate),
             MenuItem::action("Settings…", Settings),
             item(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -96,11 +98,22 @@ pub(crate) fn install(cx: &mut App) {
             window.dispatch_action(Box::new(OpenPeople), cx);
         });
     });
+    cx.on_action(|_: &LookForUpdate, cx| {
+        front(cx, |window, cx| {
+            window.dispatch_action(Box::new(CheckForUpdates), cx);
+        });
+    });
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideLoomis, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &CloseWindow, cx| front(cx, |window, _| window.remove_window()));
+    cx.on_action(|_: &CloseWindow, cx| {
+        front(cx, |window, cx| {
+            if !crate::tray::takes(window, cx) {
+                window.remove_window();
+            }
+        });
+    });
     cx.on_action(|_: &Minimize, cx| front(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| front(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &FullScreen, cx| front(cx, |window, _| window.toggle_fullscreen()));

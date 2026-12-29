@@ -13,6 +13,8 @@ pub struct Actor {
     pub rights: Rights,
     pub project_role: Option<ProjectRole>,
     pub status: MembershipStatus,
+    /// Until this ends they write, react, speak and ring nowhere; everything else goes on.
+    pub timed_out: bool,
 }
 
 /// What is acted on: a project, and the issue's assignee for issue actions.
@@ -121,6 +123,12 @@ impl Held {
             kind,
             rights: kind.rights(),
         }
+    }
+
+    /// Whether `actor` may moderate `person`, who holds this role: never themself, an owner, or
+    /// someone with more rights.
+    pub(crate) fn is_below(&self, actor: &Actor, person: UserId) -> bool {
+        person != actor.user && self.kind != RoleKind::Owner && self.below(actor)
     }
 
     /// Whether `actor` is no less than this role: only then may they give it or act on its holder.
@@ -239,6 +247,14 @@ pub fn can(actor: &Actor, action: Action, target: &Target) -> bool {
         Action::ManageCosts => has(Permission::SeeRates) && manages,
         Action::ManageRates => has(Permission::SeeRates) && can_run_workspace(actor),
     }
+}
+
+/// Whether `actor` may rename a file, move it to the trash or bring it back: whoever may edit the
+/// task or, for a document, its project's tasks; and whoever put it on a task, for as long as they
+/// may write there.
+pub fn can_change_file(actor: &Actor, on_task: bool, uploader: UserId, target: &Target) -> bool {
+    can(actor, Action::EditIssue, target)
+        || on_task && uploader == actor.user && can(actor, Action::Comment, target)
 }
 
 #[cfg(test)]

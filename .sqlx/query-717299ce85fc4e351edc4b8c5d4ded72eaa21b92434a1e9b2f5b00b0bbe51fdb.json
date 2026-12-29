@@ -1,0 +1,291 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,\n               priority, assignee_id, sort_key, archived_at IS NOT NULL AS \"archived!\",\n               parent_id, milestone_id, release_id, cycle_id,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id\n                     ORDER BY label_id) AS \"labels!\",\n               due_date - DATE '1970-01-01' AS due, due_minute,\n               estimate_points AS estimate,\n               start_date - DATE '1970-01-01' AS start,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS \"logged!\",\n               triage, dates_locked, first_start_date - DATE '1970-01-01' AS first_start,\n               first_due_date - DATE '1970-01-01' AS first_due, bar_color\n           FROM issues ORDER BY project_id, number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "description_md",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "description_md"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "state_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "state_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "issue_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "priority",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "assignee_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "assignee_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "sort_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "sort_key"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "parent_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "milestone_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "milestone_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "release_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "release_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "cycle_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "cycle_id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "labels!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "due",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "due_minute",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "due_minute"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "estimate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "estimate_points"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "start",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "logged!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "triage",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "triage"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "dates_locked",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "dates_locked"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "first_start",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 24,
+        "name": "first_due",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 25,
+        "name": "bar_color",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issues",
+            "name": "bar_color"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      true,
+      true,
+      null,
+      null,
+      false,
+      false,
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "717299ce85fc4e351edc4b8c5d4ded72eaa21b92434a1e9b2f5b00b0bbe51fdb"
+}

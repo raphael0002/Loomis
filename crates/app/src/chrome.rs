@@ -113,7 +113,7 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(theme::logo(px(20.), p))
+        .child(theme::logo(px(20.)))
         .child(div().font_weight(FontWeight::SEMIBOLD).child("Loomis"));
     bar(left, None, right, window, p)
 }
@@ -194,11 +194,15 @@ fn caption(
             caption.aria_description("Win+Down restores the window")
         })
         .when(id != RESTORE, |caption| {
-            caption.on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, _| {
+            caption.on_a11y_action(gpui_kit::accesskit::Action::Click, move |_, window, cx| {
                 match area {
                     WindowControlArea::Min => window.minimize_window(),
                     WindowControlArea::Max => window.zoom_window(),
-                    _ => window.remove_window(),
+                    _ => {
+                        if !crate::tray::takes(window, cx) {
+                            window.remove_window();
+                        }
+                    }
                 }
             })
         })

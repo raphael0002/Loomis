@@ -7,6 +7,7 @@ mod audit;
 mod calendar;
 mod connections;
 mod email;
+mod emoji;
 pub(super) mod forms;
 mod general;
 mod invite;
@@ -18,8 +19,11 @@ mod rates;
 mod roles;
 mod sections;
 mod security;
+mod sound;
+mod storage;
 pub(super) mod work;
 
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{
@@ -27,7 +31,7 @@ use domain::{
     can_run_workspace, can_set_project_role,
 };
 use gpui_kit::{
-    AnyElement, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
+    AnyElement, App, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Window,
     component::input::{InputEvent, InputState},
     div,
@@ -41,12 +45,14 @@ use super::workspaces::NameField;
 use super::{
     ArchivePerson, ChangeProjectRole, ChangeRole, CopyInvite, InvitePeople, OpenPeople, OpenRates,
     ToggleFinance, Workspace,
+    call::Line,
     confirm::{self, Question},
     menu::{self, Menu, Side},
     panel::Aim,
     picker::{Choice, Picker, Value},
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     motion,
     scale::px,
@@ -63,6 +69,7 @@ use invite::Invite;
 use members::Listed;
 use profile::Profile;
 pub(super) use roles::Roles;
+use storage::Storage;
 
 /// Which menu of Settings is open.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +90,12 @@ enum Open {
     Zoom,
     /// When an unused sign-in ends.
     Idle,
+    /// The microphones or the loudspeakers.
+    Sound(Line),
+    /// Whose calls ring.
+    Rings,
+    /// A filter or a setting of the files.
+    Files(storage::Pick),
 }
 
 pub(super) struct People {
@@ -95,7 +108,7 @@ pub(super) struct People {
     row: ScrollHandle,
     /// The rows of Members, by the person's or the invitation's id.
     rows: HashMap<Uuid, FocusHandle>,
-    section: Section,
+    pub(super) section: Section,
     tabs: [FocusHandle; Section::ALL.len()],
     listed: Listed,
     listed_tabs: [FocusHandle; Listed::ALL.len()],
@@ -106,44 +119,80 @@ pub(super) struct People {
     invite: Option<Invite>,
     profile: Profile,
     log: Log,
+    storage: Storage,
     devices: Asked<Vec<SessionRow>>,
     email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
     connecting: Option<Connecting>,
+    levels: sound::Levels,
+    /// Waits for the key that becomes the talk key.
+    recording: Option<Subscription>,
     _find: Subscription,
+}
+
+impl People {
+    /// What closing the dialog of Settings that is open would lose. An open menu closes first.
+    pub(super) fn unsaved(&self, cx: &App) -> Option<&'static str> {
+        let inviting = self.invite.as_ref().is_some_and(|invite| invite.typed(cx));
+        let connecting = self.connecting.as_ref().is_some_and(|open| open.typed(cx));
+        if self.menu.kind().is_some() {
+            None
+        } else if inviting {
+            Some("this invitation")
+        } else {
+            connecting.then_some("this connection")
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Profile,
     Preferences,
+    Voice,
     Shortcuts,
+    About,
     General,
     Members,
     Roles,
     Security,
     AuditLog,
+    Emoji,
+    Files,
     Rates,
     Integrations,
 }
 
 impl Section {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 14] = [
         Self::Profile,
         Self::Preferences,
+        Self::Voice,
         Self::Shortcuts,
+        Self::About,
         Self::General,
         Self::Members,
         Self::Roles,
         Self::Security,
         Self::AuditLog,
+        Self::Emoji,
+        Self::Files,
         Self::Rates,
         Self::Integrations,
     ];
 
     /// The list's groups, each with its sections.
     const GROUPS: [(&str, &[Self]); 3] = [
-        ("You", &[Self::Profile, Self::Preferences, Self::Shortcuts]),
+        (
+            "You",
+            &[
+                Self::Profile,
+                Self::Preferences,
+                Self::Voice,
+                Self::Shortcuts,
+                Self::About,
+            ],
+        ),
         (
             "Workspace",
             &[
@@ -152,22 +201,33 @@ impl Section {
                 Self::Roles,
                 Self::Security,
                 Self::AuditLog,
+                Self::Emoji,
+                Self::Files,
             ],
         ),
         ("Money and tools", &[Self::Rates, Self::Integrations]),
     ];
 
+    /// The section whose row has the id `id`.
+    pub(super) fn named(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.look().0 == id)
+    }
+
     /// Its row's id, name and icon.
-    const fn look(self) -> (&'static str, &'static str, Icon) {
+    pub(super) const fn look(self) -> (&'static str, &'static str, Icon) {
         match self {
             Self::Profile => ("settings-profile", "Profile", Icon::User),
             Self::Preferences => ("settings-preferences", "Preferences", Icon::NavPreferences),
+            Self::Voice => ("settings-voice", "Voice and sounds", Icon::Headphones),
             Self::Shortcuts => ("settings-shortcuts", "Shortcuts", Icon::Keyboard),
+            Self::About => ("settings-about", "About", Icon::Mark),
             Self::General => ("settings-general", "General", Icon::Settings),
             Self::Members => ("settings-members", "Members", Icon::NavMembers),
             Self::Roles => ("settings-roles", "Roles", Icon::NavRoles),
             Self::Security => ("settings-security", "Security", Icon::DatesLocked),
             Self::AuditLog => ("settings-audit", "Audit log", Icon::List),
+            Self::Emoji => ("settings-emoji", "Emoji", Icon::Emoji),
+            Self::Files => ("settings-files", "Files", Icon::Doc),
             Self::Rates => ("settings-rates", "Rates and budgets", Icon::NavRates),
             Self::Integrations => (
                 "settings-integrations",
@@ -183,7 +243,7 @@ const PROJECT_ROLES: [(Option<ProjectRole>, &str, &str); 4] = [
     (
         Some(ProjectRole::Member),
         "Member",
-        "Creates and edits issues",
+        "Creates and edits tasks",
     ),
     (Some(ProjectRole::Viewer), "Viewer", "Reads and comments"),
     (None, "Not in project", "No access to a private project"),
@@ -200,6 +260,7 @@ const fn project_role_label(role: ProjectRole) -> &'static str {
 /// Opening Settings, inviting and changing people, wherever focus is in the workspace.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenPeople, window, cx| this.open_people(window, cx)))
+        .on_action(cx.listener(Workspace::check_for_updates))
         .on_action(cx.listener(|this, _: &OpenRates, window, cx| this.open_rates(window, cx)))
         .on_action(cx.listener(|this, _: &InvitePeople, window, cx| {
             this.start_invite(window, cx);
@@ -219,12 +280,14 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
 
 impl Workspace {
     pub(super) fn open_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.calls.stop_test();
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
@@ -255,8 +318,11 @@ impl Workspace {
                 invite: None,
                 profile: Profile::new(window, cx),
                 log: Log::new(window, cx),
+                storage: Storage::new(window, cx),
                 devices: Asked::default(),
                 email: Asked::default(),
+                levels: sound::Levels::new(self.prefs.calls(), cx),
+                recording: None,
                 link: Asked::default(),
                 connecting: None,
                 _find: typed,
@@ -287,12 +353,15 @@ impl Workspace {
         match section {
             Section::Profile
             | Section::Preferences
+            | Section::Voice
             | Section::Shortcuts
+            | Section::About
             | Section::Integrations => true,
             Section::General => runs || roles || self.may_rates(),
             Section::Members => can_invite(&actor) || roles,
             Section::Roles => roles,
-            Section::Security => runs,
+            Section::Security | Section::Files => runs,
+            Section::Emoji => domain::can_add_emoji(&actor),
             Section::AuditLog => allowed(&actor, Permission::ReadAudit),
             Section::Rates => {
                 let model = self.engine.model();
@@ -309,6 +378,7 @@ impl Workspace {
     /// True if Settings was open; the issues come back.
     pub(super) fn close_people(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_profile(cx);
+        self.calls.stop_test();
         if self.people.take().is_none() {
             return false;
         }
@@ -383,15 +453,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.calls.stop_test();
         let mut listed = self.sections().into_iter();
         if let Some(people) = &mut self.people {
             people.section = section;
+            people.recording = None;
             // Asked again each time, as others change them.
             match section {
                 Section::Preferences => people.email = Asked::default(),
                 Section::Members => people.link = Asked::default(),
                 Section::Security => people.devices = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),
+                Section::Files => people.storage.forget(),
                 _ => {}
             }
             // Members and Rates look for people with the same field.
@@ -542,11 +615,14 @@ fn with_menu(
 const NARROW: f32 = 760.;
 
 /// A menu's rows, scrolling when there are many.
-fn menu_rows(id: &'static str, rows: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .max_h(px(430.))
-        .overflow_y_scroll()
+fn menu_rows(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    rows: impl IntoIterator<Item = Stateful<Div>>,
+    page: &PageColors,
+) -> Scroller {
+    Scroller::new(id, Role::Group, label, page.menu)
+        .most(px(430.))
         .children(rows)
 }
 
@@ -586,12 +662,16 @@ pub(super) fn render(
     let body = match section {
         Section::Profile => profile::render(this, &p, cx)?,
         Section::Preferences => general::preferences(this, &p, window, cx),
+        Section::Voice => sound::voice(this, &p, window, cx),
         Section::Shortcuts => sections::shortcuts(this.may_create_project(), &p),
+        Section::About => super::updates::about(this, &p, cx),
         Section::General => general::general(this, &p, window, cx),
         Section::Members => members::render(this, &p, window, cx)?,
         Section::Roles => roles::render(this, &p, window, cx),
         Section::Security => security::render(this, &p, window, cx),
         Section::AuditLog => audit::render(this, &p, window, cx)?,
+        Section::Emoji => emoji::render(this, &p, cx),
+        Section::Files => storage::render(this, &p, window, cx)?,
         Section::Rates => rates::render(this, &p, window, cx),
         Section::Integrations => sections::integrations(this, &p, cx),
     };
@@ -645,7 +725,7 @@ pub(super) fn render(
                                         ("settings-in", section as usize),
                                         body,
                                         0,
-                                        350,
+                                        motion::RISE,
                                     )),
                             ),
                     )
@@ -669,8 +749,14 @@ fn nav(
     let page = tokens::page(p.mode);
     let people = this.people.as_ref()?;
     let tabs = &people.tabs;
+    let calls = this.engine.model().voice_offered();
     let mut item = |at: Section| {
         let (id, name, icon) = at.look();
+        let name = if at == Section::Voice {
+            sound::title(calls)
+        } else {
+            name
+        };
         kit::paged(p, |page| {
             section_item(id, (name, icon), at == section, page)
         })
@@ -780,7 +866,7 @@ fn section_item(
         .flex()
         .items_center()
         .gap(px(10.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(13.5))
         .text_color(ink)
         .map(|item| {

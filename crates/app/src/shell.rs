@@ -1,5 +1,6 @@
 //! The window's top level: the sign-in screen or the workspace. Owns the session: silent start
 //! from the cache, token refresh, sign-out.
+use crate::ui::Clickable as _;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
@@ -19,7 +20,7 @@ use gpui_kit::{
     prelude::*,
     relative, transparent_black,
 };
-use protocol::MyWorkspace;
+use protocol::{ClosedWorkspace, MyWorkspace};
 use protocol::{Me, Provider, Tokens};
 use tokio::{
     runtime::Handle,
@@ -31,12 +32,13 @@ mod film;
 mod showcase;
 
 use crate::{
+    front,
     icons::Icon,
     links, motion,
     paths::save_server,
     theme,
     ui::{self, tokens},
-    views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent},
+    views::{Dismiss, FocusNext, FocusPrevious, ToggleTheme, Workspace, WorkspaceEvent, moment},
 };
 
 /// Everything the session needs that outlives one sign-in.
@@ -209,20 +211,24 @@ impl Shell {
                 let look = cx
                     .background_executor()
                     .spawn(async move { links::take(&dir) });
-                let link = look.await;
-                if link.is_none() && !waits {
+                let left = look.await;
+                if left.is_none() && !waits {
                     continue;
                 }
                 let followed = this.update_in(cx, |this, window, cx| {
-                    if link.is_some() {
-                        window.activate_window();
+                    if left.is_some() {
+                        front::bring(window, cx);
+                    }
+                    if let Some(links::Left::Page(link)) = left {
+                        let link = Some(link);
                         cx.set_global(links::Waiting { link, looks: 0 });
                     }
                     // Before a sign-in it waits for the workspace to open.
                     if let Screen::Ready { workspace, .. } = &this.screen {
                         workspace.update(cx, |workspace, cx| workspace.look_for_link(window, cx));
                     }
-                    cx.global::<links::Waiting>().link.is_some()
+                    cx.try_global::<links::Waiting>()
+                        .is_some_and(|waiting| waiting.link.is_some())
                 });
                 let Ok(still) = followed else {
                     return;
@@ -289,7 +295,9 @@ impl Shell {
         });
         let profile = self.profile.clone();
         workspace.update(cx, |workspace, cx| {
+            let server = profile.server.clone();
             workspace.attach_github(profile, window, cx);
+            workspace.follow_updates(server, window, cx);
         });
         let events = cx.subscribe_in(
             &workspace,
@@ -512,12 +520,7 @@ impl Shell {
         let profile = Arc::clone(&self.profile);
         let signing_in = self.profile.runtime.spawn(async move {
             let device = device_name();
-            let tokens = profile
-                .auth
-                .sign_in(provider, &device, open_browser)
-                .await?;
-            let me = profile.auth.me(&tokens.access_token).await?;
-            Ok::<_, AuthError>((tokens, me))
+            profile.auth.sign_in(provider, &device, open_browser).await
         });
         let abort = signing_in.abort_handle();
         let bridge = cx.spawn_in(window, async move |this, cx| {
@@ -555,9 +558,9 @@ impl Shell {
         let again = mine.find(|space| Some(space.id) == before);
         let Some(workspace) = again.or_else(|| me.workspaces.first()) else {
             self.revoke(tokens.access_token);
-            let reason = "Your account is not in a workspace yet. Ask an admin to invite you.";
-            return self.show_sign_in(Some(reason.into()), window, cx);
+            return self.show_sign_in(Some(no_place(&me.closed)), window, cx);
         };
+        front::bring(window, cx);
         let last = LastSession {
             workspace: workspace.id,
             user: me.user,
@@ -591,6 +594,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        front::reappear(window);
         self.screen = Screen::SignIn {
             attempt: None,
             error,
@@ -640,6 +644,23 @@ impl Shell {
         .detach();
         self.show_sign_in(reason, window, cx);
     }
+}
+
+/// Why there is no workspace to open, given those this person was shut out of.
+fn no_place(closed: &[ClosedWorkspace]) -> SharedString {
+    let Some(first) = closed.first() else {
+        return "Your account is not in a workspace yet. Ask an admin to invite you.".into();
+    };
+    let how = if first.banned { "banned" } else { "suspended" };
+    let mut why = format!("You are {how} from {}", first.name);
+    if let Some(until) = first.until_ms {
+        why.extend([" until ", &moment(until)]);
+    }
+    why.push('.');
+    if !first.reason.is_empty() {
+        why.extend([" \u{201c}", &first.reason, "\u{201d}"]);
+    }
+    why.into()
 }
 
 fn no_answer(server: &str, answered: bool) -> SharedString {
@@ -701,7 +722,7 @@ fn device_name() -> String {
 }
 
 /// Opens `url` in the default browser.
-fn open_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     if !browsable(url) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -760,7 +781,7 @@ impl Shell {
             .justify_center()
             .gap(px(10.))
             .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
+            .clickable()
             .hover(move |button| button.bg(hov).border_color(edge))
             .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -938,7 +959,7 @@ impl Shell {
                         .border_1()
                         .border_color(transparent_black())
                         .text_color(page.tx3)
-                        .cursor_pointer()
+                        .clickable()
                         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.show_sign_in(None, window, cx)),
@@ -963,7 +984,6 @@ impl Shell {
 
     /// The left half: the mark over the step the sign-in is at.
     fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = tokens::page(theme::palette(cx).mode);
         let step = match &self.screen {
             Screen::SignIn {
                 attempt: None,
@@ -977,16 +997,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(
-                div()
-                    .size(px(44.))
-                    .rounded(px(12.))
-                    .bg(page.pri)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::icon(Icon::MarkLarge, 22., page.onpri)),
-            )
+            .child(theme::logo(px(44.)))
             .child(step)
             .with_animation(
                 "sign-in-form",

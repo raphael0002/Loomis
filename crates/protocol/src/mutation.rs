@@ -1,14 +1,17 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, Grouping,
-    Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkedMoves, MessageId,
-    MilestoneId, NotificationId, Notify, Order, PlanItem, Priority, ProjectId, ProjectRole, RateId,
-    Reaction, RecurringId, RepoId, Rights, RoleId, SortKey, Span, TemplateId, TimeEntryId, UserId,
-    ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole,
+    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, FolderId,
+    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
+    LinkedMoves, MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem,
+    Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom,
+    RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole, Writers,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, Provider, WebhookKind};
+use crate::{
+    Billing, BudgetKind, ChannelLayout, GitKind, GitState, Provider, VoiceNote, WebhookKind,
+};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -106,6 +109,59 @@ pub enum Op {
     ArchiveMember {
         user: UserId,
         archived: bool,
+        /// Why; they see it when they sign in.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reason: String,
+    },
+    /// They write, react, speak and ring nowhere until then; `None` lifts it.
+    TimeOut {
+        user: UserId,
+        /// Server time, milliseconds since 1970: `domain::can_time_out_until`.
+        until_ms: Option<i64>,
+        reason: String,
+    },
+    /// Out of a channel and its call, and not in again until it is lifted (`on: false`).
+    BanFromChannel {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+        reason: String,
+    },
+    /// Suspends a member and refuses invitations to their email, until then or until it is lifted
+    /// (`on: false`), which lets them back in.
+    BanFromWorkspace {
+        user: UserId,
+        on: bool,
+        until_ms: Option<i64>,
+        reason: String,
+    },
+    /// Lets someone in a channel moderate it and its calls too, or no longer.
+    SetChannelManager {
+        channel: ChannelId,
+        user: UserId,
+        on: bool,
+    },
+    /// Most people in the call of a voice channel; `None` for `domain::VOICE_MAX`.
+    SetCallPlaces {
+        channel: ChannelId,
+        most: Option<u8>,
+    },
+    /// Deletes what someone wrote in the last `days` (one of `domain::WIPE_DAYS`), in one channel or
+    /// in all that the caller moderates; `None` brings back what this deleted. For whoever may ban
+    /// them there.
+    WipeMessages {
+        user: UserId,
+        channel: Option<ChannelId>,
+        days: Option<u8>,
+    },
+    /// Whose calls ring for the caller.
+    SetRingsFrom {
+        from: RingsFrom,
+    },
+    /// Whether calls into a channel ring for the caller.
+    SetChannelRings {
+        channel: ChannelId,
+        on: bool,
     },
     /// `None` takes the member out of the project.
     SetProjectRole {
@@ -154,6 +210,15 @@ pub enum Op {
         name: String,
         target: Option<Day>,
         sort_key: SortKey,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+        #[serde(default, skip_serializing_if = "crate::row::unset")]
+        kind: MilestoneKind,
+    },
+    /// Project managers only: a milestone's or release's words, day, or that it shipped.
+    UpdateMilestone {
+        id: MilestoneId,
+        patch: MilestonePatch,
     },
     /// When a milestone should be reached, or none; project managers only.
     SetMilestoneTarget {
@@ -191,6 +256,44 @@ pub enum Op {
     ArchiveAttachment {
         id: AttachmentId,
         archived: bool,
+    },
+    RenameAttachment {
+        id: AttachmentId,
+        name: String,
+    },
+    /// Deletes a removed file for good, before its time. For whoever may purge; there is no Undo.
+    EraseAttachment {
+        id: AttachmentId,
+    },
+    /// Puts a document in a folder of its project, or at the top.
+    MoveAttachment {
+        id: AttachmentId,
+        folder: Option<FolderId>,
+    },
+    /// A folder for documents. Where its name is taken it gets a number, as does one that is
+    /// renamed, moved or brought back.
+    CreateFolder {
+        id: FolderId,
+        project: ProjectId,
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    MoveFolder {
+        id: FolderId,
+        parent: Option<FolderId>,
+    },
+    /// Removes a folder with all that lies in it; `archived: false` is its Undo.
+    ArchiveFolder {
+        id: FolderId,
+        archived: bool,
+    },
+    /// Deletes a removed folder and what lies in it for good. For whoever may purge; no Undo.
+    EraseFolder {
+        id: FolderId,
     },
     /// Deletes an archived issue for good. Admins and owners only; there is no Undo.
     PurgeIssue {
@@ -423,6 +526,10 @@ pub enum Op {
         name: String,
         description: String,
         rights: Rights,
+        /// How many permissions of `Permission::ALL` the app knows; unset, `Permission::FIRST`.
+        /// The server leaves the others as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<usize>,
     },
     AssignRole {
         user: UserId,
@@ -529,6 +636,24 @@ pub enum Op {
         id: RepoId,
         archived: bool,
     },
+    /// Links a branch, pull request or commit of a connected repo to an issue by hand. The server
+    /// builds the address itself; GitHub's deliveries keep the link up to date from then on.
+    LinkGit {
+        id: GitLinkId,
+        issue: IssueId,
+        repo: RepoId,
+        kind: GitKind,
+        /// The branch name, pull request number or commit hash.
+        external: String,
+        title: String,
+        state: GitState,
+    },
+    /// Takes a link away from its issue (or, with `archived: false`, puts it back). Deliveries
+    /// never bring back one that was taken away.
+    ArchiveGitLink {
+        id: GitLinkId,
+        archived: bool,
+    },
     /// Makes a channel with the caller and `members` in it; `kind` is not `Direct`.
     CreateChannel {
         id: ChannelId,
@@ -538,6 +663,9 @@ pub enum Op {
         topic: String,
         #[serde(default)]
         members: Vec<UserId>,
+        /// Refused by a server without voice.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        voice: bool,
     },
     /// Changed fields only; absent = unchanged. `archived: false` is the Undo of archiving.
     UpdateChannel {
@@ -569,6 +697,22 @@ pub enum Op {
         channel: ChannelId,
         notify: Notify,
     },
+    /// The caller hears nothing about a channel until then; `None` ends it.
+    MuteChannel {
+        channel: ChannelId,
+        /// Server time, milliseconds since 1970.
+        until_ms: Option<i64>,
+    },
+    /// Who writes in a channel; `people` are the chosen ones, and all of them.
+    SetChannelWriters {
+        channel: ChannelId,
+        writers: Writers,
+        people: Vec<UserId>,
+    },
+    /// Marks a channel unread from this message of its own on, for the caller alone.
+    UnreadFrom {
+        id: MessageId,
+    },
     /// The server gives the number that orders it. Whoever writes in a public channel joins it.
     PostMessage {
         id: MessageId,
@@ -587,6 +731,13 @@ pub enum Op {
         /// A message the caller reads, passed on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         share: Option<MessageId>,
+        /// The message it replies to; whoever wrote that is told, unless `quiet`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shout: Option<Shout>,
     },
     EditMessage {
         id: MessageId,
@@ -613,7 +764,7 @@ pub enum Op {
         id: MessageId,
         card: Option<IssueId>,
     },
-    /// Adds (`on`) or removes the caller's `emoji`, one of `domain::MESSAGE_EMOJI`.
+    /// Adds (`on`) or removes the caller's `emoji`, one `domain::message_emoji` knows.
     ReactToMessage {
         id: MessageId,
         emoji: String,
@@ -623,6 +774,72 @@ pub enum Op {
     SaveMessage {
         id: MessageId,
         on: bool,
+    },
+    /// A spoken message: a file the caller uploaded to this channel before, and what is shown of it.
+    PostVoice {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        file: AttachmentId,
+        voice: VoiceNote,
+        /// As in `PostMessage`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
+    },
+    /// A message that asks everyone; its text is the question.
+    PostPoll {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        question: String,
+        options: Vec<String>,
+        /// Whether one person may choose several.
+        #[serde(default)]
+        many: bool,
+        /// Whether nobody sees who chose what.
+        #[serde(default)]
+        secret: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_ms: Option<i64>,
+    },
+    /// The caller's whole choice, by the places of the options; none takes their vote back.
+    Vote {
+        id: MessageId,
+        chosen: Vec<u8>,
+    },
+    /// Ends a poll before its time.
+    ClosePoll {
+        id: MessageId,
+    },
+    /// Sends a message at a time, or changes one that waits. `PostMessage` with its id sends it
+    /// at once.
+    ScheduleMessage {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<UserId>,
+        /// Server time, milliseconds since 1970.
+        send_ms: i64,
+    },
+    /// Takes back a message that waits to be sent.
+    UnscheduleMessage {
+        id: MessageId,
+    },
+    /// Tells the caller of a message again at a time, or no more.
+    RemindOfMessage {
+        id: MessageId,
+        at_ms: Option<i64>,
+    },
+    /// The caller's favourites and channel groups, whole.
+    SortChannels {
+        layout: ChannelLayout,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]
@@ -676,12 +893,17 @@ pub struct IssuePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<Set<MilestoneId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Set<MilestoneId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycle: Option<Set<CycleId>>,
     /// The whole set, replacing the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<LabelId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Set<Day>>,
+    /// Minutes after midnight on the workspace's clock. Clearing `due` clears it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_minute: Option<Set<u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -689,6 +911,23 @@ pub struct IssuePatch {
     /// The timeline bar's own colour, `#RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Set<String>>,
+}
+
+/// A milestone's or release's changed fields only, as `IssuePatch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestonePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Set<Day>>,
+    /// The day a release went out; cleared, it is planned again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<Set<Day>>,
+    /// `false` brings it back with the tasks that still name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 /// A project's changed fields only, as `IssuePatch`.

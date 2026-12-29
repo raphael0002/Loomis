@@ -61,9 +61,9 @@ internal class AppAlerts(private val app: LoomisApplication) {
         private set
 
     /** Someone is signed in who wants them. Kept, so what still comes after signing out without a network is not shown. */
-    private var reached: Boolean
+    var reached: Boolean
         get() = store.getBoolean(REACHED, false)
-        set(value) = store.edit { putBoolean(REACHED, value) }
+        private set(value) = store.edit { putBoolean(REACHED, value) }
 
     /** The permission was asked for once; Android may show its question no more. */
     var asked: Boolean
@@ -205,7 +205,7 @@ private const val THREAD = "thread"
 private const val SPOT = "spot"
 private const val DAY = "day"
 
-private fun Intent.put(about: Target) =
+internal fun Intent.put(about: Target) =
     putExtra(WORKSPACE, about.workspace).putExtra(TASK, about.task).putExtra(CHANNEL, about.channel).putExtra(THREAD, about.thread)
         .putExtra(SPOT, about.spot?.word).putExtra(DAY, about.day)
 

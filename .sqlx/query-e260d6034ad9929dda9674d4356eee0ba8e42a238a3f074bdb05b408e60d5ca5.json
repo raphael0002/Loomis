@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.kind, c.writers, cm.user_id IS NOT NULL AS \"member!\",\n               c.creator_id = $1 AS \"made!\", coalesce(cm.writes, false) AS \"writes!\",\n               coalesce(cm.manager, false) AS \"manager!\",\n               EXISTS (SELECT 1 FROM channel_bans b\n                       WHERE b.channel_id = c.id AND b.user_id = $1) AS \"banned!\",\n               CASE c.first_id WHEN $1 THEN c.second_id ELSE c.first_id END AS other\n           FROM channels c\n           LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1\n           WHERE cm.user_id IS NOT NULL OR c.kind = 'public'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "writers",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "writers"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "member!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "made!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "writes!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "manager!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "banned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "other",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e260d6034ad9929dda9674d4356eee0ba8e42a238a3f074bdb05b408e60d5ca5"
+}

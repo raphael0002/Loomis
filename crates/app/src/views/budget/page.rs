@@ -1,5 +1,6 @@
 //! What Time & budget shows: the figures, the weeks against the plan, who the time is from, how
 //! the project bills, its expenses and the rates that count in it.
+use crate::ui::Clickable as _;
 use client::{Connection, Insights, InsightsOf};
 use domain::{
     Action, Billing as DomainBilling, Currency, Day, ExpenseId, Forecast, Lasts, Money, Profit,
@@ -15,7 +16,6 @@ use protocol::{BudgetKind, ExpenseRow, Report};
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         insights::split::{self, Split},
         people::{
             Section,
@@ -141,7 +141,7 @@ struct Finance {
 struct Rated {
     user: UserId,
     name: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
     rate: Option<(RateId, domain::Rate)>,
 }
 
@@ -191,7 +191,7 @@ impl Workspace {
             .as_ref()
             .map(|report| split::split(Some(project), manages, report, &model));
         let currency = model.currency().filter(|_| model.finance());
-        let finance = currency.map(|currency| self.finance_shown(&model, project, currency));
+        let finance = currency.map(|currency| finance_shown(&model, project, currency));
         Some(Shown {
             project,
             name: row.name.clone(),
@@ -209,35 +209,31 @@ impl Workspace {
             },
         })
     }
+}
 
-    fn finance_shown(
-        &self,
-        model: &client::Model,
-        project: ProjectId,
-        currency: Currency,
-    ) -> Finance {
-        let cost = model.project_cost(project);
-        let billing = model.billing(project);
-        let profit = model.project_profit(project);
-        Finance {
-            currency,
-            spent: Gauge::new(
-                cost.map_or(0, |cost| cost.cost_minor),
-                model.budget(project, BudgetKind::Money),
-            ),
-            unrated: cost.map_or(0, |cost| cost.unrated_minutes),
-            unbilled: profit.map_or(0, |row| row.unrated_minutes),
-            earned: self.project_profit(project, currency),
-            billing: billing.map_or(Some(DomainBilling::NonBillable), |row| match row.billing {
-                protocol::Billing::NonBillable => Some(DomainBilling::NonBillable),
-                protocol::Billing::TimeMaterials => Some(DomainBilling::TimeMaterials),
-                protocol::Billing::FixedFee => Some(DomainBilling::FixedFee),
-                protocol::Billing::Unknown => None,
-            }),
-            fee: billing.and_then(|row| row.fee_minor),
-            expenses: model.expenses(project).into_iter().cloned().collect(),
-            rates: rated(model, project),
-        }
+/// What the page shows of the money, for those who may see it.
+fn finance_shown(model: &client::Model, project: ProjectId, currency: Currency) -> Finance {
+    let cost = model.project_cost(project);
+    let billing = model.billing(project);
+    let profit = model.project_profit(project);
+    Finance {
+        currency,
+        spent: Gauge::new(
+            cost.map_or(0, |cost| cost.cost_minor),
+            model.budget(project, BudgetKind::Money),
+        ),
+        unrated: cost.map_or(0, |cost| cost.unrated_minutes),
+        unbilled: profit.map_or(0, |row| row.unrated_minutes),
+        earned: client::report::project_profit(model, project, currency),
+        billing: billing.map_or(Some(DomainBilling::NonBillable), |row| match row.billing {
+            protocol::Billing::NonBillable => Some(DomainBilling::NonBillable),
+            protocol::Billing::TimeMaterials => Some(DomainBilling::TimeMaterials),
+            protocol::Billing::FixedFee => Some(DomainBilling::FixedFee),
+            protocol::Billing::Unknown => None,
+        }),
+        fee: billing.and_then(|row| row.fee_minor),
+        expenses: model.expenses(project).into_iter().cloned().collect(),
+        rates: rated(model, project),
     }
 }
 
@@ -315,7 +311,7 @@ pub(in crate::views) fn render(
             width,
             [
                 chart.into_any_element(),
-                motion::rise_over("budget-people-in", people, 50, 300).into_any_element(),
+                motion::rise_over("budget-people-in", people, 50, motion::RISE).into_any_element(),
             ],
         ),
         None => div().child(chart),
@@ -331,11 +327,11 @@ pub(in crate::views) fn render(
         );
         (
             billing,
-            motion::rise_over("budget-cards-in", cards, 80, 300),
+            motion::rise_over("budget-cards-in", cards, 80, motion::RISE),
         )
     });
     let (billing, cards) = money.unzip();
-    let figures = motion::rise_over("budget-figures-in", figures, 0, 300);
+    let figures = motion::rise_over("budget-figures-in", figures, 0, motion::RISE);
     let page = div()
         .pt(px(22.))
         .px(px(28.))
@@ -346,7 +342,7 @@ pub(in crate::views) fn render(
         .child(header)
         .child(figures)
         .children(start)
-        .child(motion::rise_over("budget-weeks-in", first, 0, 300))
+        .child(motion::rise_over("budget-weeks-in", first, 0, motion::RISE))
         .children(billing)
         .children(cards);
     Some(
@@ -1033,7 +1029,7 @@ fn list_row(
         .text_size(px(13.5))
         .when_some(focus, |row, focus| {
             row.track_focus(focus)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |row| row.bg(hov))
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
         })
@@ -1290,7 +1286,7 @@ fn rates_card(
             focus.as_ref().filter(|_| shown.may.rates),
             &page,
         )
-        .child(initials(&person.name, person.slot, 28., 10.5, p))
+        .child(ui::avatar(&person.name, person.slot, 28., p))
         .child(two_lines(medium(person.name.clone()), more, &page))
         .child(
             div()
@@ -1304,7 +1300,7 @@ fn rates_card(
         );
         let row = if shown.may.rates {
             row.when(focus.is_none(), |row| {
-                row.role(Role::Button).tab_index(0).cursor_pointer()
+                row.role(Role::Button).tab_index(0).clickable()
             })
             .on_click(cx.listener(move |this, _, window, cx| match id {
                 Some(id) => this.open_rate(id, window, cx),

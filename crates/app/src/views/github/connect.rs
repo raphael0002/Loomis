@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::scale::px;
-use client::{AuthError, Connection, Device, GitHub, GitHubError, GitHubRepo};
+use client::{AuthError, Connection, Device, GitHub, GitHubError, GitHubRepo, local_address};
 use domain::{ProjectId, RepoId};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Task,
@@ -24,6 +24,7 @@ use super::{
         confirm::{self, Question},
     },
     Setup,
+    link::Found,
 };
 use crate::{icons::Icon, shell::Profile, theme, ui};
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
@@ -58,6 +59,8 @@ pub(in crate::views) struct Connect {
     hooking: bool,
     search: Entity<InputState>,
     query: String,
+    /// What the open picker of the GitHub page of a task offers to link.
+    pub(super) found: Vec<Found>,
     _search: Subscription,
 }
 
@@ -102,20 +105,13 @@ fn settled<T, E: std::fmt::Display>(joined: Result<Result<T, E>, JoinError>) -> 
         .and_then(|done| done.map_err(|error| error.to_string()))
 }
 
-/// Whether `url` names this machine, which GitHub cannot post to.
-pub(super) fn local(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split('/').next().unwrap_or(rest);
-    let host = host
-        .rsplit_once(':')
-        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(host, |(name, _)| name);
-    ["127.0.0.1", "localhost", "[::1]"]
-        .iter()
-        .any(|name| host.eq_ignore_ascii_case(name))
-}
-
 impl Workspace {
+    /// The folder this profile keeps its files in.
+    pub(in crate::views) fn profile_dir(&self) -> Option<&std::path::Path> {
+        let connect = self.github_connect.as_ref()?;
+        Some(&connect.profile.dir)
+    }
+
     /// Called once the workspace opens: reads this device's GitHub sign-in, if any.
     pub(crate) fn attach_github(
         &mut self,
@@ -157,6 +153,7 @@ impl Workspace {
             hooking: false,
             search,
             query: String::new(),
+            found: Vec::new(),
             _search: events,
         });
         if signed_in {
@@ -187,6 +184,36 @@ impl Workspace {
         let _ = connect.profile.github.clear();
         connect.token = None;
         self.set_link(Link::Failed(GitHubError::SignedOut.to_string()), cx);
+    }
+
+    /// Asks GitHub with this person's own sign-in and hands the answer to `then`; nothing
+    /// happens while they are not signed in.
+    pub(super) fn ask_github<T, A>(
+        &self,
+        ask: impl FnOnce(Arc<GitHub>, String) -> A,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        A: Future<Output = Result<T, GitHubError>> + Send + 'static,
+    {
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        let asked = (connect.profile.runtime).spawn(ask(connect.api.clone(), token));
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(answer, Ok(Err(GitHubError::SignedOut))) {
+                    this.github_signed_out(cx);
+                }
+                then(this, settled(answer), cx);
+            });
+        })
+        .detach();
     }
 
     /// Connect with GitHub: gets a code, puts it on the clipboard, opens GitHub to enter it, then
@@ -335,7 +362,7 @@ impl Workspace {
         if self.engine.watch().borrow().connection != Connection::Online {
             return self.show_toast("Loomis is offline. Connect repos once it is back.", cx);
         }
-        if local(&self.engine.hook_url(RepoId::from_uuid(uuid::Uuid::nil()))) {
+        if local_address(&self.engine.hook_url(RepoId::from_uuid(uuid::Uuid::nil()))) {
             return self.show_toast(
                 "GitHub cannot reach this Loomis server, because it runs on this computer only. \
                  Put the server on a public address, then connect repos.",
@@ -442,6 +469,35 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Asks the webhooks of this project's repos for what Loomis reads today, such as checks. One
+    /// that this person cannot change stays as it is; it still sends what it always did.
+    pub(super) fn renew_hooks(&self) {
+        let (Some(connect), Some(project)) = (&self.github_connect, self.selected) else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        if !self.may_connect(project) {
+            return;
+        }
+        let repos: Vec<_> = self
+            .engine
+            .model()
+            .repos(project)
+            .iter()
+            .map(|repo| (repo.id, repo.full_name.clone()))
+            .collect();
+        let api = connect.api.clone();
+        connect.profile.runtime.spawn(async move {
+            for (id, name) in repos {
+                let _ = api
+                    .renew_hook(&token, &name, &format!("/github/{id}"))
+                    .await;
+            }
+        });
     }
 
     fn run_switch(&mut self, repo: RepoId, name: String, on: bool, cx: &mut Context<Self>) {

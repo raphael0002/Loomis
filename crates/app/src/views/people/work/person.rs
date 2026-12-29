@@ -1,6 +1,8 @@
 //! One person's work: the figures, when and where their time went, their tasks and the log of
 //! what they did (`People.dc.html`, the person page).
-use domain::{Day, IssueId, UsualRange, WIP_LIMIT, agreed_minutes, duration_text, percent_of};
+use domain::{
+    Day, IssueId, UsualRange, WIP_LIMIT, agreed_minutes, day_clock_text, duration_text, percent_of,
+};
 use gpui_kit::{
     AnyElement, Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div, prelude::*,
     relative,
@@ -11,11 +13,11 @@ use super::{
     super::{
         super::{
             Workspace,
-            conversation::initials,
             mine::Target,
             planning::{clock_at, date_text, day_at, day_heading},
             reports::hours,
             sprints::dates,
+            status,
         },
         ask, kit,
     },
@@ -101,18 +103,18 @@ pub(super) fn render(
             let ranges = kit::paged(p, |page| ranges_card(report, page));
             let first = [weeks.into_any_element(), went.into_any_element()];
             let second = [clock.into_any_element(), ranges.into_any_element()];
-            body.child(motion::rise_over("worker-in", strip, 0, 300))
+            body.child(motion::rise_over("worker-in", strip, 0, motion::RISE))
                 .child(motion::rise_over(
                     "worker-in-weeks",
                     card::row([1.9, 1.], width, first),
                     30,
-                    300,
+                    motion::RISE,
                 ))
                 .child(motion::rise_over(
                     "worker-in-clock",
                     card::row([1.9, 1.], width, second),
                     60,
-                    300,
+                    motion::RISE,
                 ))
         }
         Tab::Work => body.child(kit::paged(p, |page| task_table(this, report, page, cx))),
@@ -128,7 +130,7 @@ fn title(who: &Named, line: &str, p: &Palette, page: &PageColors) -> Div {
         .flex()
         .items_center()
         .gap(px(14.))
-        .child(initials(&who.name, who.slot, 46., 16., p))
+        .child(ui::avatar(&who.name, who.slot, 46., p))
         .child(
             div()
                 .min_w_0()
@@ -155,6 +157,39 @@ fn title(who: &Named, line: &str, p: &Palette, page: &PageColors) -> Div {
                         .child(line.to_owned()),
                 ),
         )
+}
+
+/// The ways to reach them: a message, a call.
+fn reach(
+    this: &Workspace,
+    who: &Named,
+    page: &PageColors,
+    cx: &mut Context<Workspace>,
+) -> [Option<Stateful<Div>>; 2] {
+    let person = this.work.as_ref().and_then(|work| work.person);
+    let talk = person.filter(|user| this.may_message(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.message_person(user, window, cx);
+        };
+        kit::button(
+            "work-message",
+            format!("Message {}", who.name),
+            page,
+            press,
+            cx,
+        )
+        .child(ui::icon(Icon::Chat, 15., page.tx))
+        .child("Message")
+    });
+    let call = person.filter(|user| this.may_call(*user)).map(|user| {
+        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            this.call_person(user, window, cx);
+        };
+        kit::button("work-call", format!("Call {}", who.name), page, press, cx)
+            .child(ui::icon(Icon::Phone, 15., page.tx))
+            .child("Call")
+    });
+    [talk, call]
 }
 
 /// People › their name, who they are, who can see the page, and the period.
@@ -206,12 +241,15 @@ fn header(
     let member = this.work.as_ref().and_then(|work| work.person);
     let member = member.and_then(|user| {
         let model = this.engine.model();
-        model.member(user).map(|member| member.week_minutes)
+        let week = model.member(user)?.week_minutes;
+        Some((week, status::line(&model.status(user))))
     });
+    let (week, now) = member.unzip();
     let line: Vec<String> = [who.title.clone()]
         .into_iter()
         .filter(|title| !title.is_empty())
-        .chain(member.map(week_text))
+        .chain(week.map(week_text))
+        .chain(now)
         .collect();
     let access = kit::button(
         "work-access",
@@ -222,21 +260,7 @@ fn header(
     )
     .child(ui::icon(Icon::Eye, 15., page.tx))
     .child("Who can see this");
-    let person = this.work.as_ref().and_then(|work| work.person);
-    let talk = person.filter(|user| this.may_message(*user)).map(|user| {
-        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.message_person(user, window, cx);
-        };
-        kit::button(
-            "work-message",
-            format!("Message {}", who.name),
-            page,
-            press,
-            cx,
-        )
-        .child(ui::icon(Icon::Chat, 15., page.tx))
-        .child("Message")
-    });
+    let [talk, call] = reach(this, who, page, cx);
     div().flex().flex_col().gap(px(10.)).child(crumbs).child(
         div()
             .flex()
@@ -252,6 +276,7 @@ fn header(
                     .items_center()
                     .gap(px(10.))
                     .children(talk)
+                    .children(call)
                     .child(access)
                     .children(period(this, page, window, cx)),
             ),
@@ -537,14 +562,6 @@ fn hour_text(hour: usize) -> String {
     }
 }
 
-/// "9:05 am" of a minute after midnight, past the day's end too.
-pub(super) fn minute_text(minute: u16) -> String {
-    let (hour, minute) = (usize::from(minute / 60) % 24, minute % 60);
-    let half = if hour < 12 { "am" } else { "pm" };
-    let hour = if hour % 12 == 0 { 12 } else { hour % 12 };
-    format!("{hour}:{minute:02} {half}")
-}
-
 /// The hours the map shows: the working day, and any others with time in them.
 pub(super) fn hours_shown(clock: &[[u16; 24]; 7]) -> (usize, usize) {
     let used = |hour: &usize| clock.iter().any(|day| day[*hour] > 0);
@@ -559,7 +576,11 @@ fn day_facts(report: &PersonReport, page: &PageColors) -> Div {
         [
             (
                 "Usual day",
-                format!("{} – {}", minute_text(day.starts), minute_text(day.ends)),
+                format!(
+                    "{} – {}",
+                    day_clock_text(day.starts),
+                    day_clock_text(day.ends)
+                ),
             ),
             ("Start time varies by", duration_text(day.varies.into())),
         ]

@@ -1,10 +1,11 @@
 //! Invite people: several addresses at once, the role they get and the projects they start in.
+use crate::ui::Clickable as _;
 use domain::{
     Held, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole, RoleId,
     RoleKind, can_invite, can_invite_as, can_set_project_role, company_domain, invite_email,
 };
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
+    AnyElement, App, ClickEvent, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role,
     SharedString, Stateful, Subscription, Toggled, Window,
     component::input::{Backspace, Input, InputEvent, InputState},
     div,
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 use super::{super::Workspace, kit, members::Listed};
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme,
@@ -41,6 +43,13 @@ pub(super) struct Invite {
     _typed: Subscription,
 }
 
+impl Invite {
+    /// Whether closing it would lose an address.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        !self.emails.is_empty() || !self.field.read(cx).value().is_empty()
+    }
+}
+
 /// A role an invitation can give.
 struct Offer {
     id: RoleId,
@@ -56,6 +65,7 @@ enum Known {
     No,
     Member(String),
     Suspended(String),
+    Banned,
     Invited,
 }
 
@@ -125,6 +135,9 @@ impl Workspace {
 
     fn known_address(&self, email: &str) -> Known {
         let model = self.engine.model();
+        if model.banned_email(email).is_some() {
+            return Known::Banned;
+        }
         if let Some(member) = model.members().find(|member| member.email == email) {
             return match member.status {
                 MembershipStatus::Archived => Known::Suspended(member.name.clone()),
@@ -151,6 +164,9 @@ impl Workspace {
             Known::Member(name) => Some(format!("{name} is already here.")),
             Known::Suspended(name) => Some(format!(
                 "{name} is suspended. Let them back in from Suspended."
+            )),
+            Known::Banned => Some(format!(
+                "{email} is banned. Lift the ban from Suspended first."
             )),
             Known::Invited => Some(format!(
                 "{email} already has an invitation. Send it again from Invited."
@@ -366,11 +382,7 @@ pub(super) fn render(
                 .bg(transparent_black())
                 .child(ui::icon(Icon::Cancel, 15., page.mu)),
         );
-    let fields = div()
-        .id("invite-fields")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let fields = Scroller::new("invite-fields", Role::Group, "Invitation", page.menu)
         .px(px(20.))
         .pt(px(16.))
         .pb(px(20.))
@@ -426,7 +438,7 @@ pub(super) fn render(
         label: "Invite people".into(),
         width: 540.,
         top: 0.1,
-        stays: !invite.emails.is_empty() || !invite.field.read(cx).value().is_empty(),
+        stays: invite.typed(cx),
     };
     Some(dialog.show(&invite.ends, body, page, window, cx))
 }
@@ -604,7 +616,7 @@ fn roles(invite: &Invite, offers: &[Offer], page: &PageColors, cx: &mut Context<
                 .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
                 .when(on, |row| row.bg(hov))
                 .hover(move |row| row.bg(hov))
-                .cursor_pointer()
+                .clickable()
                 .flex()
                 .items_center()
                 .gap(px(11.))

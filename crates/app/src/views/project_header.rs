@@ -1,6 +1,5 @@
-//! The top of a project's issues, as in the reference: where it sits, its name and people, its
-//! figures (progress, schedule, hours and, for finance members, money), then Board · List and
-//! New issue. Figures come from `domain` and the same model reads as Time & budget.
+//! The top of a project's pages: its name, the page's name and people. Over its board and list also its
+//! figures (progress, schedule, hours and, for finance members, money) and the view bar. Figures come from `domain` and the same model reads as Time & budget.
 use crate::components::segmented::{self, Size};
 use std::collections::HashMap;
 
@@ -10,7 +9,7 @@ use domain::{
     leaf_progress, nearest_percent, plan_at, progress_percent, progress_step, shown_health,
 };
 use gpui_kit::{
-    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful,
+    AnyElement, Div, FocusHandle, FontWeight, Rgba, Role, SharedString, Stateful, Window,
     component::{button::Button, menu::DropdownMenu as _},
     div,
     prelude::*,
@@ -28,17 +27,29 @@ use crate::{icons::Icon, spots, theme::Palette, ui, ui::tokens};
 pub(super) fn render(
     this: &mut Workspace,
     project: ProjectId,
-    name: SharedString,
     bar: impl IntoElement,
-    fit: Fit,
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
+    let new = this.list.can_create().then(|| {
+        let fit = Fit::of(this.page_width(window), 890.);
+        new_task("new-issue", &this.list.new_issue, fit, p)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .into_any_element()
+    });
+    let layouts = [Layout::Board, Layout::List].into_iter();
+    let layouts = layouts.zip(&this.layout_tabs).map(|(layout, focus)| {
+        layout_tab(layout, this.layout == layout, focus, p)
+            .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
+    });
+    let layouts = segmented::track("layout", "Layout", Size::Large, p.mode).children(layouts);
+    let row = div().flex().items_center().gap(px(10.)).child(layouts);
+    let fit = Fit::of(this.page_width(window), 740.);
     frame()
-        .child(title(this, project, name, &invite, p, cx))
+        .child(top(this, project, ("project-people", new), window, p, cx))
         .child(figures(this, project, p))
-        .child(toolbar(this, bar, fit, p, cx))
+        .child(tool_rows(row, bar, None, fit))
 }
 
 /// The top of a page of tasks: the title, the figures and the toolbar go in it.
@@ -92,20 +103,7 @@ pub(super) fn heading(
                         .flex_wrap()
                         .items_center()
                         .gap(px(10.))
-                        .child(
-                            div()
-                                .id("project-title")
-                                .role(Role::Heading)
-                                .aria_label(name.clone())
-                                .relative()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name)
-                                // The commands' popups open under it.
-                                .child(spots::name("project-name")),
-                        )
+                        .child(name_of(name))
                         .children(beside),
                 ),
         )
@@ -137,20 +135,29 @@ pub(super) fn end_button(
         .gap(px(7.))
 }
 
-/// Workspace › project, the name and its health, the people and Invite.
-fn title(
+/// The top of every page of a project: its name with its menu and health, its people, Invite and
+/// the page's own main button. A narrow page gives the names the room of the health and of Invite's
+/// word, which the board's top still shows.
+pub(super) fn top(
     this: &mut Workspace,
     project: ProjectId,
-    name: SharedString,
-    invite: &FocusHandle,
+    (people, main): (&'static str, Option<AnyElement>),
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let page = tokens::page(p.mode);
-    let model = this.engine.model();
-    let health = project_health(&model, project);
-    drop(model);
-    let stack = team::stack(this, project, "project-people", p, cx);
+    let (name, health) = {
+        let model = this.engine.model();
+        let name = model.project(project).map(|row| row.name.clone());
+        (
+            SharedString::from(name.unwrap_or_default()),
+            project_health(&model, project),
+        )
+    };
+    let tight = page_name(this).is_some() && this.page_width(window) < 980.;
+    let health = health.filter(|_| !tight);
+    let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
+    let stack = team::stack(this, project, people, p, cx);
     let menu = this.may_manage(project).then(|| {
         let focus = this.focus.clone();
         ui::icon_button_sized("project-menu", "Project menu", Icon::ChevronDown, 14., p)
@@ -158,30 +165,102 @@ fn title(
             .debug_selector(|| "project-menu".to_owned())
             .dropdown_menu(move |menu, _, _| project_menu(menu, focus.clone()))
     });
-    let invite = end_button("invite", "Invite people", invite, p)
+    let invite = end_button("invite", "Invite people", &invite, p)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
         .child(ui::icon(Icon::UserPlus, 15., p.text))
-        .child(ui::words("Invite"));
-    let beside = menu.map(IntoElement::into_any_element).into_iter();
-    let health = health.map(|health| health_pill(health, p).into_any_element());
-    heading(
-        this.title.clone(),
-        name,
-        beside.chain(health).collect(),
-        vec![stack.into_any_element(), invite.into_any_element()],
-        &page,
-    )
+        .when(!tight, |invite| invite.child(ui::words("Invite")));
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(240.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(name_of(name))
+                .children(page_name(this).map(|name| {
+                    let page = tokens::page(p.mode);
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(20.))
+                        .line_height(px(30.))
+                        .text_color(page.mu)
+                        .child(ui::icon(Icon::Chevron, 14., page.mu))
+                        .child(name)
+                }))
+                .children(menu)
+                .children(health.map(|health| health_pill(health, p))),
+        )
+        .child(
+            // As high as a main button, so what is under it stays in place on a page without one.
+            div()
+                .flex_none()
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(stack)
+                .child(invite)
+                .children(main),
+        )
 }
 
-/// Each member's avatar colours by join time: `UUIDv7` ids sort in the order people joined
-/// (UX-06 D10).
-pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, usize> {
+/// What stands beside the project's name on its pages that show no tasks.
+fn page_name(this: &Workspace) -> Option<&'static str> {
+    [
+        (this.timeline.is_some(), "Timeline"),
+        (this.backlog.is_some(), "Backlog"),
+        (this.sprints.is_some(), "Sprints"),
+        (this.milestones.is_some(), "Milestones & releases"),
+        (this.docs.is_some(), "Documents"),
+        (this.github.is_some(), "GitHub"),
+    ]
+    .into_iter()
+    .find_map(|(open, name)| open.then_some(name))
+}
+
+/// The page's name; the commands' popups open under it.
+fn name_of(name: SharedString) -> Stateful<Div> {
+    div()
+        .id("project-title")
+        .role(Role::Heading)
+        .aria_label(name.clone())
+        .relative()
+        .min_w_0()
+        .truncate()
+        .text_size(px(24.))
+        .line_height(px(30.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(name)
+        .child(spots::name("project-name"))
+}
+
+/// What each member's avatar shows: their colours by join time, as `UUIDv7` ids sort in the order
+/// people joined (UX-06 D10), and their status.
+pub(super) fn avatar_slots(model: &client::Model) -> HashMap<UserId, ui::Face> {
     let mut users: Vec<UserId> = model.members().map(|m| m.user).collect();
     users.sort_unstable();
     users
         .into_iter()
         .enumerate()
-        .map(|(at, user)| (user, at))
+        .map(|(slot, user)| {
+            let presence = model.presence(user);
+            let picture = model.member(user).and_then(|member| member.picture);
+            let face = ui::Face {
+                slot,
+                presence,
+                picture,
+            };
+            (user, face)
+        })
         .collect()
 }
 
@@ -451,44 +530,7 @@ fn hours(card: &Card, p: &Palette) -> Stateful<Div> {
     )
 }
 
-/// Board, List and Timeline, then the view bar (search and Filter) and New task
-/// (`Main.dc.html:84-106`).
-fn toolbar(
-    this: &Workspace,
-    bar: impl IntoElement,
-    fit: Fit,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let tab = |layout: Layout, focus: &FocusHandle| {
-        layout_tab(layout, this.layout == layout, focus, p)
-            .on_click(cx.listener(move |this, _, window, cx| this.set_layout(layout, window, cx)))
-    };
-    // Timeline is a page of its own: the tab opens it.
-    let timeline = segmented::tab(
-        "layout-Timeline".into(),
-        "Timeline",
-        false,
-        &this.layout_tabs[2],
-        Size::Large,
-        p.mode,
-    )
-    .min_w(px(92.))
-    .on_click(cx.listener(|this, _, window, cx| this.open_timeline(window, cx)))
-    .child("Timeline");
-    let tabs = segmented::track("layout", "Layout", Size::Large, p.mode)
-        .child(tab(Layout::Board, &this.layout_tabs[1]))
-        .child(tab(Layout::List, &this.layout_tabs[0]))
-        .child(timeline);
-    let new_issue = this.list.can_create().then(|| {
-        new_task("new-issue", &this.list.new_issue, fit, p)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-    });
-    let row = div().flex().items_center().gap(px(10.)).child(tabs);
-    tool_rows(row, bar, new_issue, fit)
-}
-
-/// The Board or List tab.
+/// The Board or List tab of My tasks.
 pub(super) fn layout_tab(
     layout: Layout,
     on: bool,

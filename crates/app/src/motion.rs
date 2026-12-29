@@ -13,8 +13,11 @@ use gpui_kit::{
     Transformation, Window, div, prelude::*, radians, size, svg,
 };
 
-/// A screen, section or card arriving: the design's `up` keyframe, .35 s.
-pub(crate) const ENTER: Duration = Duration::from_millis(350);
+/// A screen or section arriving. Shorter than the design's .35 s, which made every change of page
+/// feel slow.
+pub(crate) const ENTER: Duration = Duration::from_millis(220);
+/// How long a card of a page rises, in milliseconds, after its delay.
+pub(crate) const RISE: u16 = 200;
 /// Popovers, the palette and pickers.
 pub(crate) const POPOVER: Duration = Duration::from_millis(150);
 /// Chevrons turning and other small state changes: the reference's .15 s.
@@ -86,6 +89,14 @@ pub(crate) fn enter<E: IntoElement + 'static>(
     child.with_animation(id, Animation::new(ENTER).with_easing(ease_standard), style)
 }
 
+/// Fades in once, where nothing may move: a window that is no larger than what it shows.
+pub(crate) fn fade(
+    id: impl Into<ElementId>,
+    child: impl IntoElement + 'static,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    enter(id, div().child(child), Styled::opacity)
+}
+
 /// A screen arriving: fades in from 70 % while rising `rise` pixels.
 pub(crate) fn fade_rise(
     id: impl Into<ElementId>,
@@ -143,9 +154,18 @@ pub(crate) fn pop_in(
         .with_animation(
             id,
             Animation::new(POPOVER).with_easing(ease_standard),
-            |el, t| el.opacity(t).relative().top(px(4.0 * (1.0 - t))),
+            |el, t| el.opacity(t).relative().top(px(-6.0 * (1.0 - t))),
         )
         .child(child)
+}
+
+/// A dialog's panel, which rises a little while [`overlay_in`] fades its scrim in.
+pub(crate) fn panel_in(
+    child: impl IntoElement + 'static,
+) -> gpui_kit::AnimationElement<gpui_kit::Div> {
+    enter("panel-in", div().max_w_full().child(child), |panel, t| {
+        panel.relative().top(px(14.0 * (1.0 - t)))
+    })
 }
 
 /// A dialog with its scrim arriving: the whole window fades in, so nothing shifts under it.
@@ -368,6 +388,41 @@ pub(crate) fn pulse(dot: f32, color: Rgba, halo: Rgba) -> Div {
                 ),
         )
         .child(div().size(px(dot)).rounded_full().bg(color))
+}
+
+/// `face`, `size` px wide, in the middle of two soft rings that go out from it, one after the
+/// other; `still` keeps one of them around it. It takes the room of the face alone.
+pub(crate) fn ripples(face: impl IntoElement, size: f32, ink: Rgba, still: bool) -> Div {
+    let wave = |grown: f32, seen: f32, to: f32| {
+        let ring = svg()
+            .path(Icon::Dot.path())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(size))
+            .text_color(ink);
+        if still {
+            return ring
+                .with_transformation(Transformation::scale(gpui_kit::size(1.16, 1.16)))
+                .opacity(0.25)
+                .into_any_element();
+        }
+        ring.with_timed_transformation(
+            TimedTransformation::new(PULSE)
+                .from(Transformation::scale(gpui_kit::size(grown, grown)).with_alpha(seen))
+                .to(Transformation::scale(gpui_kit::size(to, to)).with_alpha(0.))
+                .with_easing(Easing::EaseInOut)
+                .with_max_fps(30.),
+        )
+        .into_any_element()
+    };
+    div()
+        .flex_none()
+        .relative()
+        .size(px(size))
+        .child(wave(1., 0.4, 1.42))
+        .when(!still, |rings| rings.child(wave(1., 0.3, 1.22)))
+        .child(div().absolute().top_0().left_0().child(face))
 }
 
 #[cfg(test)]

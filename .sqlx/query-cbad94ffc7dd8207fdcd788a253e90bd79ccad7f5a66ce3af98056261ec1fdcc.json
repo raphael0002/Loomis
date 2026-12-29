@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.how FROM rings r JOIN calls c ON c.id = r.call_id WHERE c.message_id = $1 AND r.user_id = $2 ORDER BY r.at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "how",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rings",
+            "name": "how"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cbad94ffc7dd8207fdcd788a253e90bd79ccad7f5a66ce3af98056261ec1fdcc"
+}

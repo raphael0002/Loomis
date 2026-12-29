@@ -1,5 +1,6 @@
 //! The Calendar tab: the week's time on its hours, a block per entry in its task's soft colour.
 //! `drag` moves, stretches and draws blocks, `editor` is the popover that changes one.
+use crate::ui::Clickable as _;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use client::now_ms;
@@ -636,7 +637,7 @@ fn grip(
     let open = scene.screen.menu.is_open(Open::Entry(id));
     face.track_focus(focus)
         .aria_expanded(open)
-        .cursor_pointer()
+        .clickable()
         .hover(move |face| face.shadow(shadow))
         .focus_visible(|face| face.border_color(tokens::FOCUS_RING))
         .on_mouse_down(
@@ -776,7 +777,7 @@ fn placed(start: u16, minutes: u16, (lane, of): (u8, u8)) -> (Div, f32) {
     (place, height)
 }
 
-/// "09:00 AM – 10:30 AM", or since when the timer runs.
+/// "9:00 am – 10:30 am", or since when the timer runs.
 fn times(block: &Block) -> String {
     match block.start {
         Some(start) if block.running => format!("{} – now", day_clock_text(start)),
@@ -817,17 +818,11 @@ fn title_line(block: &Block, tall: f32, wide: f32, page: &tokens::PageColors) ->
 /// Whose time a block is, and its project's name.
 fn foot(block: &Block, wide: f32, scene: &Scene<'_>) -> Div {
     let (name, slot) = &scene.sheet.me;
-    let (fill, ink) = tokens::avatar(*slot, scene.p.mode);
     div()
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(
-            ui::avatar(name, 20., false, scene.p)
-                .bg(fill)
-                .text_color(ink)
-                .text_size(px(8.5)),
-        )
+        .child(ui::avatar_plain(name, Some(*slot), 20., scene.p))
         .when(wide >= NARROW, |foot| {
             foot.child(
                 div()

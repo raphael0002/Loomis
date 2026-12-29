@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_members cm SET mailed_up_to = c.message_counter FROM channels c WHERE c.id = cm.channel_id AND c.kind = 'direct' AND c.workspace_id = $1 AND (cm.notify <> 'all' OR cm.muted_until > now()) AND cm.mailed_up_to < c.message_counter",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ea47efe5ef29bc908f69310e48db4142ce5d8f2f2deec0dd7cbcb703c1b01666"
+}

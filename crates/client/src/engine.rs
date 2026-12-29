@@ -5,8 +5,10 @@
 //! outbox, so they survive a restart and go out in order once Loomis reconnects (P2-M08).
 use std::{
     collections::{HashSet, VecDeque},
+    path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        TryLockError,
         atomic::{AtomicI64, Ordering},
     },
     thread::JoinHandle,
@@ -14,13 +16,14 @@ use std::{
 };
 
 use domain::{
-    AttachmentId, ChannelId, CommentId, IssueId, MessageId, RepoId, UserId, WorkspaceId,
-    attachment_mime, attachment_name,
+    AttachmentId, ChannelId, ChosenStatus, CommentId, FolderId, IssueId, MessageId, PictureId,
+    RepoId, UserId, WorkspaceId, attachment_mime, attachment_name,
 };
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    AttachTo, Change, ClientMessage, Envelope, MAX_FRAME, MessageFile, MessageRow, MessageScope,
-    Mutation, Op, PROTOCOL_VERSION, ProtocolError, RejectCode, Row, ServerMessage, decode, encode,
+    AnswerRing, AttachTo, Change, ClientMessage, Envelope, FileDetails, Here, MAX_FRAME,
+    MessageFile, MessageRow, MessageScope, Mutation, NotRung, Op, PROTOCOL_VERSION, ProtocolError,
+    RejectCode, RingPeople, Rings, Row, Rung, ServerMessage, StopRing, decode, encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -43,7 +46,10 @@ use uuid::Uuid;
 use crate::{
     auth::{Auth, AuthError, mime_for},
     cache::{Cache, CacheError},
-    model::{InsightsOf, Model, Page, touches},
+    device::{Device, Draft},
+    emoji::Tone,
+    files::{FileError, FilePart, Files, Going, Job, NewFile, Seen, Shelf, SoFar, UploadError},
+    model::{InsightsOf, Model, Moved, Page, RingKey, touches},
 };
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -56,6 +62,8 @@ const QUIET_MS: i64 = 45_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a change looks whether the frame reading the model is done.
 const WRITE_RETRY: Duration = Duration::from_micros(500);
+/// How often a lost connection looks whether the others are still to be shown as they were.
+const FADE_EVERY: Duration = Duration::from_secs(5);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const CLOSE_GOING_AWAY: u16 = 1001;
@@ -65,6 +73,8 @@ const CLOSE_TRY_AGAIN: u16 = 1013;
 const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// Most writes kept for the server while it cannot be reached.
 pub const OUTBOX_MAX: usize = 1_000;
+/// How often a file looks whether its new folder is on the server.
+const FOLDER_LOOK: Duration = Duration::from_millis(100);
 
 pub struct Config {
     /// Base URL of the Loomis server; https, or http for this machine only.
@@ -135,6 +145,7 @@ pub enum EngineError {
 }
 
 struct Shared {
+    device: Arc<Mutex<Device>>,
     /// Written only through `Shared::model`, which never queues for the lock.
     model: RwLock<Model>,
     status: watch::Sender<Status>,
@@ -158,6 +169,10 @@ impl Shared {
 
     fn read(&self) -> RwLockReadGuard<'_, Model> {
         self.model.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn device(&self) -> MutexGuard<'_, Device> {
+        self.device.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn changed(&self) {
@@ -226,8 +241,18 @@ enum Command {
     Messages(MessageScope, Option<i64>),
     /// Typing here. Dropped while offline.
     Typing(ChannelId, Option<MessageId>),
-    /// Away from this computer, or back.
-    Away(bool),
+    /// At this device, or not.
+    Here(Here),
+    /// This person's status is set to what `Model::asked_status` has.
+    Status,
+    /// Something of `Shared::device` changed, for the cache.
+    Keep,
+    /// In this voice channel, or in none.
+    Voice(Option<ChannelId>),
+    /// Muted there, and with the sound off.
+    CallState(bool, bool),
+    /// What a call is about. Dropped while offline.
+    CallAbout(ChannelId, String),
 }
 
 /// The conversation and the thread on screen.
@@ -308,6 +333,9 @@ impl Engine {
     pub fn start(config: Config, mut cache: Cache) -> Result<Self, EngineError> {
         let url = sync_url(&config.server, config.workspace)?;
         let auth = Auth::new(&config.server).map_err(|_| EngineError::BadUrl)?;
+        // The desktop app has two TLS libraries in it, and ends at the first secure connection
+        // when none is picked. An error means that one is.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         cache.claim(config.user)?;
         // A cache this build cannot read is refilled by a snapshot instead of blocking startup.
         let (rows, cursor) = if let Ok(loaded) = cache.load() {
@@ -316,7 +344,9 @@ impl Engine {
             cache.replace(&[], 0)?;
             (Vec::new(), 0)
         };
-        let mut model = Model::new(config.user, rows, cursor);
+        // As with the outbox: what cannot be read must not keep the app from opening.
+        let device = Arc::new(Mutex::new(cache.device().unwrap_or_default()));
+        let mut model = Model::on(Arc::clone(&device), config.user, rows, cursor);
         // A damaged outbox must not keep the app from opening; its writes are lost either way.
         let (queued, lost) = cache.queued().unwrap_or((Vec::new(), true));
         for mutation in queued {
@@ -330,6 +360,7 @@ impl Engine {
             version: 0,
         });
         let shared = Arc::new(Shared {
+            device,
             model: RwLock::new(model),
             status,
             heard_ms: AtomicI64::new(0),
@@ -342,15 +373,18 @@ impl Engine {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let files = Files {
-            auth: Arc::new(auth),
-            workspace: config.workspace,
-            token: Arc::new(Mutex::new(config.token.clone())),
-            runtime: runtime.handle().clone(),
-        };
+        let books = Shelf::beside(cache.path().as_deref());
+        let files = Files::new(
+            auth,
+            config.workspace,
+            config.token.clone(),
+            runtime.handle().clone(),
+            (shared.status.subscribe(), books.clone()),
+        );
         let mut task = SyncTask {
             shared: Arc::clone(&shared),
             cache,
+            books,
             url,
             token: config.token,
             inbox,
@@ -359,7 +393,9 @@ impl Engine {
             rang,
             watching: None,
             chat: OpenChat::default(),
-            away: false,
+            here: Here::ACTIVE,
+            voice: None,
+            call: None,
             typed: None,
             asked: HashSet::new(),
             paged: HashSet::new(),
@@ -519,9 +555,86 @@ impl Engine {
         self.tell(Command::Typing(channel, thread));
     }
 
-    /// Call when this user has not touched the computer for a while, and when they are back.
-    pub fn set_away(&self, away: bool) {
-        self.tell(Command::Away(away));
+    /// What this person began to write in a channel, or in a thread of it, on this device.
+    pub fn draft(&self, channel: ChannelId, thread: Option<MessageId>) -> Option<Draft> {
+        self.shared.device().draft((channel, thread))
+    }
+
+    /// Keeps what this person has written so far, for this device only; `None`, or a draft with
+    /// neither text nor a message it replies to, once it is sent or given up. Cheap enough for
+    /// every letter: the disk is written elsewhere.
+    pub fn save_draft(&self, channel: ChannelId, thread: Option<MessageId>, draft: Option<Draft>) {
+        let mark = self.on_device(|device| device.set_draft((channel, thread), draft));
+        if mark {
+            self.shared.changed();
+        }
+    }
+
+    /// The emoji this person uses most, most used first, filled up with common ones; in their
+    /// skin tone.
+    pub fn often_used(&self) -> Vec<String> {
+        self.shared.device().often_used()
+    }
+
+    /// Counts `glyph` for [`Engine::often_used`]: call when it is picked or reacted with.
+    pub fn used_emoji(&self, glyph: &str) {
+        // The workspace's own stand first in every list anyway.
+        if domain::custom_emoji(glyph).is_none() {
+            self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+        }
+    }
+
+    /// The skin tone this person picked on this device.
+    pub fn tone(&self) -> Tone {
+        self.shared.device().tone()
+    }
+
+    pub fn set_tone(&self, tone: Tone) {
+        self.on_device(|device| device.set_tone(tone));
+    }
+
+    /// Changes what this device keeps, and has the sync thread write it down.
+    fn on_device<T>(&self, change: impl FnOnce(&mut Device) -> T) -> T {
+        let (done, tell) = {
+            let mut device = self.shared.device();
+            (change(&mut device), device.tells())
+        };
+        if tell {
+            self.tell(Command::Keep);
+        }
+        done
+    }
+
+    /// Call when this person left this device, and when they are back.
+    pub fn set_here(&self, here: Here) {
+        self.tell(Command::Here(here));
+    }
+
+    /// Sets this person's status, checked by `ChosenStatus::checked`. It shows at once; made
+    /// offline it is told with the next connection.
+    pub fn set_status(&self, chosen: ChosenStatus) {
+        self.shared.model().ask_status(chosen);
+        self.shared.changed();
+        self.tell(Command::Status);
+    }
+
+    /// Call once this device is in the call of a voice channel, and when it left. While
+    /// disconnected it is kept, as the call goes on.
+    pub fn set_voice(&self, channel: Option<ChannelId>) {
+        self.tell(Command::Voice(channel));
+    }
+
+    /// Call right after [`Engine::set_voice`] and whenever this person turned their microphone or
+    /// their sound off or on. The server takes an app that says this for one that follows
+    /// [`Model::moved`].
+    pub fn set_call_state(&self, muted: bool, sound_off: bool) {
+        self.tell(Command::CallState(muted, sound_off));
+    }
+
+    /// Says what the call in a channel is about, one line of `domain::call_about`; empty takes it
+    /// away. Shown once the server took it.
+    pub fn set_call_about(&self, channel: ChannelId, about: String) {
+        self.tell(Command::CallAbout(channel, about));
     }
 
     /// A closed channel means the thread is gone; there is nothing left to tell.
@@ -560,14 +673,24 @@ impl Engine {
     }
 }
 
-/// What calls outside the sync socket need, on the engine's runtime.
-struct Files {
-    auth: Arc<Auth>,
-    workspace: WorkspaceId,
-    /// The newest access token.
-    token: Arc<Mutex<String>>,
-    runtime: tokio::runtime::Handle,
+/// A folder made a moment ago goes to the server apart from the files for it, which wait here.
+async fn folder_there(shared: &Shared, folder: FolderId) -> Result<(), UploadError> {
+    loop {
+        {
+            let model = shared.read();
+            if model.folder_arrived(folder) {
+                return Ok(());
+            }
+            if model.folder(folder).is_none() {
+                return Err(UploadError::NotAllowed);
+            }
+        }
+        tokio::time::sleep(FOLDER_LOOK).await;
+    }
 }
+
+/// The answer to a request outside the sync socket, once it is here.
+pub type Asked<T> = oneshot::Receiver<Result<T, AuthError>>;
 
 impl Engine {
     /// Uploads `bytes` as a file on an issue or as a project document: its row arrives through sync
@@ -589,16 +712,200 @@ impl Engine {
                     mime: attachment_mime(Some(mime_for(&name))),
                     name: attachment_name(&name),
                     size,
+                    voice: None,
                 });
             }
             Ok(id)
         })
     }
 
+    /// Sends `file` from where it lies: its row arrives through sync, as with `upload`.
+    pub fn send_file(&self, to: AttachTo, file: NewFile) -> Going {
+        let shared = Arc::clone(&self.shared);
+        let (tell, sent) = watch::channel(SoFar::default());
+        let done = self.files.job(async move |files| {
+            if let AttachTo::Folder(folder) = to {
+                folder_there(&shared, folder).await?;
+            }
+            let size = files.send(to, &file, &tell).await?;
+            if matches!(to, AttachTo::Channel(_)) {
+                shared.model().uploaded(&MessageFile {
+                    id: file.id,
+                    mime: attachment_mime(Some(mime_for(&file.name))),
+                    name: attachment_name(&file.name),
+                    size,
+                    voice: None,
+                });
+            }
+            Ok(())
+        });
+        Going { sent, done }
+    }
+
+    /// A part of a file to show: what this device kept of it when there is no connection.
+    pub fn file(&self, id: AttachmentId, part: FilePart) -> Job<Result<Seen, FileError>> {
+        self.files
+            .job(async move |files| files.part(id, part).await)
+    }
+
+    /// The picture of someone or of a workspace, from this device when it is here.
+    pub fn picture(&self, id: PictureId) -> Asked<Vec<u8>> {
+        let (done, result) = oneshot::channel();
+        let files = self.files.clone();
+        self.files.runtime.spawn(async move {
+            let _ = done.send(files.picture(id).await);
+        });
+        result
+    }
+
+    /// Where that picture lies on this device, once it is here.
+    pub fn picture_file(&self, id: PictureId) -> Asked<PathBuf> {
+        let (done, result) = oneshot::channel();
+        let files = self.files.clone();
+        self.files.runtime.spawn(async move {
+            let _ = done.send(files.picture_file(id).await);
+        });
+        result
+    }
+
+    pub fn file_details(&self, id: AttachmentId) -> Job<Result<FileDetails, FileError>> {
+        self.files.job(async move |files| files.details(id).await)
+    }
+
+    /// Writes the file as it was uploaded to `to`.
+    pub fn save_file(&self, id: AttachmentId, to: PathBuf) -> Job<Result<(), FileError>> {
+        self.files.job(async move |files| files.save(id, &to).await)
+    }
+
+    /// A copy of the file for the program that opens its kind; never of a program.
+    pub fn file_for_program(
+        &self,
+        id: AttachmentId,
+        name: String,
+    ) -> Job<Result<PathBuf, FileError>> {
+        self.files
+            .job(async move |files| files.for_program(id, &name).await)
+    }
+
     /// A browser link to the attachment, valid for a few minutes.
     pub fn attachment_link(&self, id: AttachmentId) -> oneshot::Receiver<Result<Url, AuthError>> {
         self.ask(async move |auth, token, workspace| {
             auth.attachment_link(&token, workspace, id).await
+        })
+    }
+
+    /// Rings `users` into the call of a channel; [`Model::rings_going`] then says how it goes. For
+    /// a conversation of two the channel is `domain::direct_channel`, which need not exist yet.
+    /// Gives back whom nothing was tried for, and why.
+    pub fn ring(&self, channel: ChannelId, users: Vec<UserId>) -> Asked<Vec<NotRung>> {
+        self.ring_into(channel, users, None)
+    }
+
+    /// Makes a private voice channel for this person and `users`, and rings them all into it.
+    pub fn call_people(
+        &self,
+        name: String,
+        users: Vec<UserId>,
+    ) -> (ChannelId, Asked<Vec<NotRung>>) {
+        let channel = ChannelId::from_uuid(Uuid::now_v7());
+        (channel, self.ring_into(channel, users, Some(name)))
+    }
+
+    fn ring_into(
+        &self,
+        channel: ChannelId,
+        users: Vec<UserId>,
+        name: Option<String>,
+    ) -> Asked<Vec<NotRung>> {
+        let (shared, runtime) = (Arc::clone(&self.shared), self.files.runtime.clone());
+        self.ask(async move |auth, token, workspace| {
+            let ask = RingPeople {
+                workspace,
+                channel,
+                users,
+                name,
+            };
+            let Rung { rings, refused } = auth.ring(&token, "ring", &ask).await?;
+            shared.model().wait_to_ring(&refused);
+            take_rings(&shared, rings, &runtime);
+            Ok(refused)
+        })
+    }
+
+    /// Stops ringing `user`, or everyone this person rings into that call. Gone here at once, and
+    /// back if the server cannot be told.
+    pub fn stop_ringing(&self, channel: ChannelId, user: Option<UserId>) -> Asked<()> {
+        let hidden = self.shared.model().hide_rings(channel, false, user);
+        self.end_ring(hidden, async move |auth, token, workspace| {
+            let ask = StopRing {
+                workspace,
+                channel,
+                user,
+            };
+            auth.ring(&token, "stop", &ask).await
+        })
+    }
+
+    /// Takes what rings for this person into a channel, on all their devices, or declines it.
+    /// `said` goes to the caller with a decline: `domain::short_answer`, empty for none. After
+    /// taking it, join the call as any other.
+    pub fn answer_ring(&self, channel: ChannelId, accept: bool, said: String) -> Asked<()> {
+        let hidden = self.shared.model().hide_rings(channel, true, None);
+        self.end_ring(hidden, async move |auth, token, workspace| {
+            let ask = AnswerRing {
+                workspace,
+                channel,
+                accept,
+                said,
+            };
+            auth.ring(&token, "answer", &ask).await
+        })
+    }
+
+    /// Declines what rings in a workspace that is not the open one: a phone rings for all of them.
+    pub fn decline_elsewhere(&self, workspace: WorkspaceId, channel: ChannelId) -> Asked<()> {
+        self.ask(async move |auth, token, _| {
+            let ask = AnswerRing {
+                workspace,
+                channel,
+                accept: false,
+                said: String::new(),
+            };
+            auth.ring::<Rings>(&token, "answer", &ask).await.map(drop)
+        })
+    }
+
+    /// Puts away how a ring went, on this device.
+    pub fn close_ring(&self, channel: ChannelId, user: UserId) {
+        self.shared.model().hide_rings(channel, false, Some(user));
+        self.shared.changed();
+    }
+
+    fn end_ring<F>(
+        &self,
+        hidden: Vec<RingKey>,
+        request: impl FnOnce(Arc<Auth>, String, WorkspaceId) -> F,
+    ) -> Asked<()>
+    where
+        F: Future<Output = Result<Rings, AuthError>> + Send + 'static,
+    {
+        self.shared.changed();
+        let (shared, runtime) = (Arc::clone(&self.shared), self.files.runtime.clone());
+        self.ask(|auth, token, workspace| {
+            let asked = request(auth, token, workspace);
+            async move {
+                match asked.await {
+                    Ok(rings) => {
+                        take_rings(&shared, rings, &runtime);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        shared.model().show_rings(&hidden);
+                        shared.changed();
+                        Err(error)
+                    }
+                }
+            }
         })
     }
 
@@ -613,23 +920,12 @@ impl Engine {
         F: Future<Output = Result<T, AuthError>> + Send + 'static,
     {
         let (done, result) = oneshot::channel();
-        let (auth, workspace, token) = self.files.call();
-        let asked = request(auth, token, workspace);
+        let files = &self.files;
+        let asked = request(Arc::clone(&files.auth), files.token(), files.workspace);
         self.files.runtime.spawn(async move {
             let _ = done.send(asked.await);
         });
         result
-    }
-}
-
-impl Files {
-    fn call(&self) -> (Arc<Auth>, WorkspaceId, String) {
-        let token = self
-            .token
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        (Arc::clone(&self.auth), self.workspace, token)
     }
 }
 
@@ -715,6 +1011,7 @@ fn random() -> u64 {
 struct SyncTask {
     shared: Arc<Shared>,
     cache: Cache,
+    books: Shelf,
     url: Url,
     token: String,
     inbox: mpsc::UnboundedReceiver<Command>,
@@ -725,7 +1022,11 @@ struct SyncTask {
     watching: Option<IssueId>,
     insights: Watch,
     chat: OpenChat,
-    away: bool,
+    here: Here,
+    /// The voice channel this device is in.
+    voice: Option<ChannelId>,
+    /// Whether they are muted there and have the sound off, once the app said it.
+    call: Option<(bool, bool)>,
     /// Where and when others last heard that this person types.
     typed: Option<(ChannelId, Option<MessageId>, Instant)>,
     /// Messages asked for by id on this connection.
@@ -823,6 +1124,18 @@ impl SyncTask {
         result
     }
 
+    /// Writes down what changed on this device. What the disk refuses goes along with the next.
+    fn keep_device(&mut self) {
+        let changes = self.shared.device().take_unkept();
+        if changes.is_empty() {
+            return;
+        }
+        let kept = self.cache.keep_device(&changes);
+        if self.saved(kept).is_err() {
+            self.shared.device().not_kept(&changes);
+        }
+    }
+
     /// Takes an answered write out of the outbox. Should the disk refuse, it is sent again on
     /// the next start and answered again: an applied one by its receipt, a refused one refused.
     fn answered(&mut self, mutation: Uuid) {
@@ -851,6 +1164,7 @@ impl SyncTask {
 
     /// On close: writes still in the channel go to the outbox, to be sent on the next start.
     fn keep_the_rest(&mut self) {
+        self.keep_device();
         while let Ok(command) = self.inbox.try_recv() {
             if let Command::Send(mutation) = command {
                 self.keep(&mutation);
@@ -869,8 +1183,7 @@ impl SyncTask {
             let tried = self.token.clone();
             let (ended, reached) = self.connect().await;
             // Whoever was looking at what is unknown until the next connection says.
-            self.shared.model().forget_presence();
-            self.shared.changed();
+            self.forget_presence();
             if reached {
                 attempt = 0;
             }
@@ -907,9 +1220,17 @@ impl SyncTask {
         }
     }
 
+    fn forget_presence(&self) -> bool {
+        let over = self.shared.model().forget_presence(crate::now_ms());
+        self.shared.changed();
+        over
+    }
+
     /// Sleeps for `delay`, or until a new token or a retry when `None`. False when the engine is dropped.
     async fn wait(&mut self, delay: Option<Duration>) -> bool {
         let deadline = delay.map(|delay| Instant::now() + delay);
+        let mut looks = tokio::time::interval(FADE_EVERY);
+        let mut faded = false;
         loop {
             let sleeping = async {
                 match deadline {
@@ -919,6 +1240,7 @@ impl SyncTask {
             };
             tokio::select! {
                 () = sleeping => return true,
+                _ = looks.tick(), if !faded => faded = self.forget_presence(),
                 command = self.inbox.recv() => match command {
                     None => return false,
                     Some(Command::Token(token)) => {
@@ -929,9 +1251,18 @@ impl SyncTask {
                         self.shared.connection(Connection::Connecting, None);
                         return true;
                     }
-                    Some(Command::Older(..) | Command::Messages(..) | Command::Typing(..)) => {}
+                    Some(
+                        Command::Older(..)
+                        | Command::Messages(..)
+                        | Command::Typing(..)
+                        | Command::CallAbout(..)
+                        | Command::Status,
+                    ) => {}
+                    Some(Command::Keep) => self.keep_device(),
                     Some(Command::Chat(chat)) => self.chat = chat,
-                    Some(Command::Away(away)) => self.away = away,
+                    Some(Command::Here(here)) => self.here = here,
+                    Some(Command::Voice(channel)) => self.moved_to(channel),
+                    Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                     Some(Command::Watch(issue)) => self.watching = issue,
                     Some(Command::Insights(scopes)) => self.insights.watch(scopes),
                     // Pending in the model; sent with the others once connected.
@@ -955,6 +1286,7 @@ impl SyncTask {
         };
         let hello = ClientMessage::Hello {
             last_sync_id: self.shared.read().cursor(),
+            here: Some(self.here),
         };
         let unacked: Vec<Mutation> = self.shared.read().unacked().cloned().collect();
         // Kept again in case the disk refused one earlier; a kept write is not added twice.
@@ -962,7 +1294,13 @@ impl SyncTask {
             self.keep(mutation);
         }
         self.greeted = unacked.iter().map(|mutation| mutation.id).collect();
-        let mut greeting = vec![hello];
+        // First what they chose meanwhile, or the others would see them for a moment as they were.
+        let mut greeting = Vec::from_iter(self.shared.read().asked_status());
+        greeting.push(hello);
+        // A server of version 0.2 does not read it in the greeting.
+        if self.here != Here::ACTIVE {
+            greeting.push(ClientMessage::Here(self.here));
+        }
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
             greeting.push(ClientMessage::LoadHistory {
@@ -974,8 +1312,15 @@ impl SyncTask {
             });
         }
         greeting.extend(self.chat.scopes(&self.shared.read()));
-        if self.away {
-            greeting.push(ClientMessage::Here { away: true });
+        // The call went on without this connection.
+        if self.voice.is_some() {
+            greeting.push(ClientMessage::Voice {
+                channel: self.voice,
+            });
+            greeting.extend(
+                self.call
+                    .map(|(muted, sound_off)| ClientMessage::CallState { muted, sound_off }),
+            );
         }
         (self.typed, self.look) = (None, false);
         self.asked.clear();
@@ -1000,6 +1345,7 @@ impl SyncTask {
             }
         }
         self.shared.heard();
+        self.shared.model().connected();
         self.shared.connection(Connection::Online, None);
         self.serve(&mut socket).await
     }
@@ -1043,10 +1389,15 @@ impl SyncTask {
                     | Command::Renew
                     | Command::Older(..)
                     | Command::Messages(..)
-                    | Command::Typing(..),
+                    | Command::Typing(..)
+                    | Command::CallAbout(..)
+                    | Command::Status,
                 ) => {}
+                Some(Command::Keep) => self.keep_device(),
                 Some(Command::Chat(chat)) => self.chat = chat,
-                Some(Command::Away(away)) => self.away = away,
+                Some(Command::Here(here)) => self.here = here,
+                Some(Command::Voice(channel)) => self.moved_to(channel),
+                Some(Command::CallState(muted, off)) => self.call = Some((muted, off)),
                 Some(Command::Send(mutation)) => self.keep(&mutation),
                 Some(Command::Watch(issue)) => self.watching = issue,
                 Some(Command::Insights(scopes)) => self.insights.watch(scopes),
@@ -1144,19 +1495,14 @@ impl SyncTask {
                             return why_closed(socket).await;
                         }
                     }
-                    Some(
-                        command @ (Command::Chat(_)
-                        | Command::Messages(..)
-                        | Command::Typing(..)
-                        | Command::Away(_)),
-                    ) => {
-                        if self.tell_chat(socket, command).await.is_err() {
-                            return why_closed(socket).await;
-                        }
-                    }
                     Some(Command::Insights(scopes)) => {
                         self.insights.watch(scopes);
                         if self.ask_insights(socket).await.is_err() {
+                            return why_closed(socket).await;
+                        }
+                    }
+                    Some(command) => {
+                        if self.tell_chat(socket, command).await.is_err() {
                             return why_closed(socket).await;
                         }
                     }
@@ -1166,9 +1512,31 @@ impl SyncTask {
         }
     }
 
+    /// Erases this device's copies of files that are gone for good.
+    fn forget_files(&self, fresh: &[Change]) {
+        for change in fresh {
+            match &change.row {
+                Row::FilePurged(file) => self.books.erase(file.id),
+                Row::Purged(task) => {
+                    for file in self.shared.read().files_of(task.issue) {
+                        self.books.erase(file);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Hands on notifications this device sees for the first time, or renewed, unread.
     fn announce(&self, fresh: &[Change]) {
         let model = self.shared.read();
+        let told: HashSet<MessageId> = fresh
+            .iter()
+            .filter_map(|change| match &change.row {
+                Row::ChatNotice(notice) => Some(notice.message),
+                _ => None,
+            })
+            .collect();
         for change in fresh {
             let known = match &change.row {
                 Row::Notification(row) if !row.read => {
@@ -1183,7 +1551,7 @@ impl SyncTask {
                 let _ = self.arrived.send(change.row.clone());
             }
             if let Row::Message(message) = &change.row
-                && model.rings(message)
+                && model.rings(message, told.contains(&message.id))
             {
                 let _ = self.rang.send(message.clone());
             }
@@ -1201,9 +1569,21 @@ impl SyncTask {
         }
     }
 
+    /// In the call of `channel` now, or in none; how they are in it is said anew in each.
+    fn moved_to(&mut self, channel: Option<ChannelId>) {
+        if channel.is_none() {
+            self.call = None;
+        }
+        self.voice = channel;
+    }
+
     /// Sends what a chat command asks for; none of it is kept for later.
     async fn tell_chat(&mut self, socket: &mut Socket, command: Command) -> Result<(), Unsent> {
         let message = match command {
+            Command::Keep => {
+                self.keep_device();
+                return Ok(());
+            }
             Command::Chat(chat) => {
                 let same = self.chat == chat;
                 self.chat = chat;
@@ -1225,10 +1605,23 @@ impl SyncTask {
                 self.typed = Some((channel, thread, now));
                 ClientMessage::Typing { channel, thread }
             }
-            Command::Away(away) if self.away != away => {
-                self.away = away;
-                ClientMessage::Here { away }
+            Command::Here(here) if self.here != here => {
+                self.here = here;
+                ClientMessage::Here(here)
             }
+            Command::Status => match self.shared.read().asked_status() {
+                Some(status) => status,
+                None => return Ok(()),
+            },
+            Command::Voice(channel) => {
+                self.moved_to(channel);
+                ClientMessage::Voice { channel }
+            }
+            Command::CallState(muted, sound_off) => {
+                self.call = Some((muted, sound_off));
+                ClientMessage::CallState { muted, sound_off }
+            }
+            Command::CallAbout(channel, about) => ClientMessage::CallAbout { channel, about },
             _ => return Ok(()),
         };
         send(socket, message).await
@@ -1273,6 +1666,23 @@ impl SyncTask {
         send(socket, ClientMessage::LoadInsights { project }).await
     }
 
+    /// Everything there is, in place of what was known.
+    fn start_over(&mut self, rows: Vec<Row>, up_to: i64) -> Result<(), CacheError> {
+        let replaced = self.cache.replace(&rows, up_to);
+        self.saved(replaced)?;
+        {
+            let mut model = self.shared.model();
+            model.replace(rows, up_to);
+            model.caught_up();
+        }
+        self.shared.current();
+        self.asked.clear();
+        self.paged.clear();
+        self.look = true;
+        self.shared.changed();
+        Ok(())
+    }
+
     fn receive(
         &mut self,
         message: ServerMessage,
@@ -1291,13 +1701,18 @@ impl SyncTask {
                 let cursor = self.shared.read().cursor();
                 let fresh: Vec<_> = changes.into_iter().filter(|c| c.sync_id > cursor).collect();
                 self.announce(&fresh);
+                self.forget_files(&fresh);
                 let applied = {
                     let model = self.shared.read();
                     let cached = fresh.iter().filter(|change| model.caches(&change.row));
                     self.cache.apply(cached, up_to)
                 };
                 self.saved(applied)?;
-                self.shared.model().apply(&fresh, up_to);
+                {
+                    let mut model = self.shared.model();
+                    model.apply(&fresh, up_to);
+                    model.caught_up();
+                }
                 self.shared.current();
                 self.look = true;
                 if self.insights.touch(&fresh) {
@@ -1310,15 +1725,7 @@ impl SyncTask {
                 if !last {
                     return Ok(Received::Other);
                 }
-                let rows = std::mem::take(snapshot);
-                let replaced = self.cache.replace(&rows, up_to);
-                self.saved(replaced)?;
-                self.shared.model().replace(rows, up_to);
-                self.shared.current();
-                self.asked.clear();
-                self.paged.clear();
-                self.look = true;
-                self.shared.changed();
+                self.start_over(std::mem::take(snapshot), up_to)?;
                 return Ok(Received::Snapshot);
             }
             ServerMessage::History {
@@ -1360,7 +1767,15 @@ impl SyncTask {
             ServerMessage::Presence { user, viewing } => self.shared.model().see(user, viewing),
             message @ (ServerMessage::Messages { .. }
             | ServerMessage::Typing { .. }
-            | ServerMessage::Online { .. }) => self.receive_chat(message)?,
+            | ServerMessage::Online { .. }
+            | ServerMessage::Statuses { .. }
+            | ServerMessage::Chosen { .. }
+            | ServerMessage::VoiceOffered
+            | ServerMessage::Voice { .. }
+            | ServerMessage::InCall(_)
+            | ServerMessage::Call(_)
+            | ServerMessage::Moved { .. }
+            | ServerMessage::Rings(_)) => self.receive_chat(message)?,
             ServerMessage::Unknown => return Ok(Received::Other),
         }
         self.shared.changed();
@@ -1394,10 +1809,56 @@ impl SyncTask {
                 self.shared.model().hear_typing(channel, thread, user, now);
             }
             ServerMessage::Online { user, online } => self.shared.model().see_online(user, online),
+            ServerMessage::Statuses { people, whole } => {
+                self.shared.model().see_statuses(people, whole);
+            }
+            ServerMessage::Chosen { status } => self.shared.model().see_chosen(status),
+            ServerMessage::VoiceOffered => self.shared.model().offer_voice(),
+            ServerMessage::Voice { user, channel } => self.shared.model().see_voice(user, channel),
+            ServerMessage::InCall(call) => self.shared.model().see_in_call(call),
+            ServerMessage::Call(call) => self.shared.model().see_call(call),
+            ServerMessage::Rings(told) => {
+                take_rings(&self.shared, told, &tokio::runtime::Handle::current());
+            }
+            ServerMessage::Moved { from, to, by } => {
+                self.shared.model().see_moved(Moved { from, to, by });
+            }
             _ => {}
         }
         Ok(())
     }
+}
+
+/// Shows how the rings stand, and shows it again whenever one ends by itself: that needs no word
+/// from the server.
+fn take_rings(shared: &Arc<Shared>, told: Rings, runtime: &tokio::runtime::Handle) {
+    let (ends, round) = {
+        let (mut model, now) = (shared.model(), crate::now_ms());
+        model.take_rings(told, now);
+        (model.ring_ends(now), model.ring_round())
+    };
+    shared.changed();
+    if ends.is_none() {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    runtime.spawn(async move {
+        loop {
+            let now = crate::now_ms();
+            let end = {
+                let model = shared.read();
+                // Newer rings have a timer of their own.
+                let current = model.ring_round() == round;
+                model.ring_ends(now).filter(|_| current)
+            };
+            let Some(end) = end else {
+                return;
+            };
+            let wait = u64::try_from(end - now).unwrap_or(0);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            shared.changed();
+        }
+    });
 }
 
 /// A loaded message as the cache takes it: no change of its own, so it moves no cursor.

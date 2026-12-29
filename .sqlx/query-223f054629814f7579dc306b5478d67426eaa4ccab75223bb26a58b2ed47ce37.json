@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, target_date - DATE '1970-01-01' AS \"target!\", dates_locked\n               FROM milestones\n               WHERE project_id = $1 AND archived_at IS NULL AND target_date IS NOT NULL\n                   AND kind = 'goal'\n               ORDER BY sort_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "target!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "dates_locked",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "dates_locked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "223f054629814f7579dc306b5478d67426eaa4ccab75223bb26a58b2ed47ce37"
+}

@@ -1,5 +1,6 @@
 //! Picking tasks on the Sprints and Backlog pages, and changing the picked ones or the focused
 //! one: the property keys, the timer, the tick boxes and the bar over the page's foot.
+use crate::ui::Clickable as _;
 use domain::{Action, IssueId, TimeEntryId};
 use gpui_kit::{
     Div, FontWeight, Role, SharedString, Stateful, Toggled, Window,
@@ -10,8 +11,8 @@ use uuid::Uuid;
 
 use super::{
     super::{
-        PickAssignee, PickCycle, PickDue, PickEstimate, PickPriority, PickStart, PickStatus,
-        ToggleChosen, ToggleTimer, Workspace,
+        PickAssignee, PickCycle, PickDue, PickEstimate, PickMilestone, PickPriority, PickRelease,
+        PickStart, PickStatus, ToggleChosen, ToggleTimer, Workspace,
         list::tick_box,
         panel::Property,
         planning::{issue_key, today},
@@ -51,6 +52,12 @@ pub(in crate::views) fn keys(root: Stateful<Div>, cx: &mut Context<Workspace>) -
     }))
     .on_action(cx.listener(|this, _: &PickCycle, window, cx| {
         this.pick_for_page(Property::Cycle, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PickMilestone, window, cx| {
+        this.pick_for_page(Property::Milestone, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PickRelease, window, cx| {
+        this.pick_for_page(Property::Release, window, cx);
     }))
     .on_action(cx.listener(
         |this, _: &ToggleTimer, window, cx| match this.page_row(window) {
@@ -117,7 +124,7 @@ impl Workspace {
             return;
         }
         if !self.may(issue, Action::EditIssue) {
-            return self.show_toast("You can view this issue but not log time on it.", cx);
+            return self.show_toast("You can view this task but not log time on it.", cx);
         }
         let op = Op::StartTimer {
             id: TimeEntryId::from_uuid(Uuid::now_v7()),
@@ -207,7 +214,7 @@ pub(in crate::views) fn check(
         .role(Role::CheckBox)
         .aria_label(format!("Select {key}"))
         .aria_toggled(Toggled::from(picked))
-        .cursor_pointer()
+        .clickable()
         .when(!picked && !focused, |check| {
             check
                 .opacity(0.55)
@@ -234,6 +241,11 @@ pub(in crate::views) fn bulk_bar(
         return None;
     }
     let page = tokens::page(p.mode);
+    let sprint = if this.backlog.is_some() {
+        "Move to\u{2026}"
+    } else {
+        "Sprint"
+    };
     let action = |id: &'static str, name: &'static str, icon: Icon, property: Property| {
         let button = ui::Button::new(id)
             .debug_selector(move || id.to_owned())
@@ -259,7 +271,7 @@ pub(in crate::views) fn bulk_bar(
         action("bulk-priority", "Priority", Icon::Bars, Property::Priority),
         action("bulk-assign", "Assign", Icon::User, Property::Assignee),
         action("bulk-due", "Due date", Icon::Calendar, Property::Due),
-        action("bulk-sprint", "Sprint", Icon::Bolt, Property::Cycle),
+        action("bulk-sprint", sprint, Icon::Bolt, Property::Cycle),
     ];
     let clear = glyph(
         "bulk-clear".into(),
@@ -271,6 +283,13 @@ pub(in crate::views) fn bulk_bar(
     .on_click(cx.listener(|this, _, window, cx| {
         this.clear_page_picks(window, cx);
     }));
-    let bar = ui::bulk_bar(("bulk", "picked"), count, actions, clear, &page).shadow(ui::lifted(p));
+    let bar = ui::bulk_bar(
+        ("bulk", "picked", "Selected tasks"),
+        count,
+        actions,
+        clear,
+        &page,
+    )
+    .shadow(ui::lifted(p));
     Some(ui::over_foot(motion::pop_in("bulk-in", bar)))
 }

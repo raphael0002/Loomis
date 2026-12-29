@@ -55,6 +55,7 @@ import com.loomis.mobile.ui.model.DueGroup
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.theme.Glide
+import com.loomis.mobile.ui.theme.DoneGreen
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -129,17 +130,27 @@ internal fun Task.dueWord(today: Int, done: Boolean): Pair<String, Color> {
         done -> "Done" to colors.quiet
         day == null -> "No date" to colors.quiet
         dueGroup == DueGroup.Overdue -> "Overdue" to colors.bad.text
-        day == today -> "Today" to colors.warn.text
+        day == today -> (dueMinute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Today") to colors.warn.text
         else -> dueDay(day, today) to colors.quiet
     }
 }
 
 /**
- * A task in a list. Swipe right to finish, left for tomorrow; the ring and the menu, held open by
- * a long press, do the same.
+ * A task in a list, and what else to say [about] it. Swipe right to finish, left for tomorrow; the
+ * ring and the menu, held open by a long press, do the same. While several are chosen the ring says
+ * whether this one is.
  */
 @Composable
-fun TaskRow(task: Task, today: Int, onOpen: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier) {
+fun TaskRow(
+    task: Task,
+    today: Int,
+    onOpen: () -> Unit,
+    onHold: () -> Unit,
+    modifier: Modifier = Modifier,
+    about: String = task.project.name,
+    chosen: Boolean? = null,
+    holdLabel: String = "More actions",
+) {
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
     val wasDone = task.state.category == StatusCategory.Done
@@ -148,29 +159,29 @@ fun TaskRow(task: Task, today: Int, onOpen: () -> Unit, onMenu: () -> Unit, modi
     val tomorrow = { actions.setDue(task, today + 1, today) }
     val (due, tint) = task.dueWord(today, done)
     Swiped(
-        right = if (task.canEdit) Swipe(if (done) "Reopen" else "Done", SwipeGreen, leaves = true, toggle) else null,
-        left = if (task.canEdit && !done) Swipe("Tomorrow", SwipeAmber, act = tomorrow) else null,
+        right = if (task.canEdit && chosen == null) Swipe(if (done) "Reopen" else "Done", SwipeGreen, leaves = true, toggle) else null,
+        left = if (task.canPlan && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, act = tomorrow) else null,
         modifier.shakes(actions.refused[task.id]),
     ) {
         Row(
-            Modifier.fillMaxWidth().background(colors.ground).height(IntrinsicSize.Min).semantics {
-                customActions = if (!task.canEdit) emptyList() else listOf(
+            Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).height(IntrinsicSize.Min).semantics {
+                customActions = if (!task.canEdit || chosen != null) emptyList() else listOfNotNull(
                     CustomAccessibilityAction(if (done) "Reopen" else "Finish") { toggle(); true },
-                    CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true },
+                    if (task.canPlan) CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true } else null,
                 )
             },
         ) {
             Box(
-                Modifier.press(toggle, enabled = task.canEdit, role = Role.Checkbox)
+                Modifier.press(if (chosen == null) toggle else onOpen, enabled = task.canEdit || chosen != null, role = Role.Checkbox)
                     .semantics {
-                        contentDescription = "Mark ${task.title} done"
-                        toggleableState = ToggleableState(done)
+                        contentDescription = if (chosen == null) "Mark ${task.title} done" else "Choose ${task.title}"
+                        toggleableState = ToggleableState(chosen ?: done)
                     }
                     .width(56.dp).fillMaxHeight().padding(start = 8.dp),
                 Alignment.Center,
-            ) { Tick(done) }
+            ) { Tick(chosen ?: done, color = if (chosen == null) DoneGreen else colors.ownBubble) }
             Column(
-                Modifier.weight(1f).tap(onOpen, label = "Open", holdLabel = "More actions", onHold = onMenu).underline()
+                Modifier.weight(1f).tap(onOpen, label = if (chosen == null) "Open" else "Choose", holdLabel = holdLabel, onHold = onHold).underline()
                     .heightIn(min = 65.dp).padding(start = 6.dp, top = 11.dp, end = 20.dp, bottom = 11.dp),
                 Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
             ) {
@@ -184,7 +195,7 @@ fun TaskRow(task: Task, today: Int, onOpen: () -> Unit, onMenu: () -> Unit, modi
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Square(colors.chosen(task.project.color), Modifier.padding(end = 7.dp))
-                    Text(task.project.name, Modifier.weight(1f), colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(about, Modifier.weight(1f), colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(due, Modifier.padding(start = 7.dp), tint, style = type(13f, Medium), maxLines = 1)
                 }
             }

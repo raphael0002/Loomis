@@ -1,13 +1,19 @@
 //! Configuration from environment variables. Never logged: it holds the database
-//! password, the sign-in client secrets and the Firebase key.
-use std::net::SocketAddr;
+//! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
+use std::{net::SocketAddr, path::PathBuf};
 
-use crate::{auth::OidcProvider, push::Firebase};
+use crate::{
+    auth::{AccountSheet, OidcProvider},
+    push::Firebase,
+    voice::LiveKit,
+};
 
 pub struct Config {
     pub database_url: String,
     pub listen: SocketAddr,
-    /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set.
+    /// Google sign-in; off unless both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set. Our
+    /// Android app shows Google's account sheet once `GOOGLE_APP_CLIENT_ID` and
+    /// `GOOGLE_ANDROID_CLIENT_ID` are set too, else the browser.
     pub google: Option<OidcProvider>,
     /// Microsoft sign-in; off unless `MICROSOFT_CLIENT_ID` is set. Without
     /// `MICROSOFT_CLIENT_SECRET` it is a public client (PKCE only). `MICROSOFT_TENANT` defaults
@@ -19,6 +25,12 @@ pub struct Config {
     /// Phone notifications; off unless `FIREBASE_SERVICE_ACCOUNT` holds the content of the
     /// project's key file, as it is or in base64.
     pub firebase: Option<Firebase>,
+    /// Voice channels; off unless `LIVEKIT_URL`, where the apps connect, `LIVEKIT_API_URL`, where
+    /// this server asks, `LIVEKIT_KEY` and `LIVEKIT_SECRET` are all set.
+    pub livekit: Option<LiveKit>,
+    /// The folder for what is in files, `LOOMIS_FILES_DIR`; without it they are kept in the
+    /// database.
+    pub files_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,12 +60,22 @@ impl Config {
             .unwrap_or(DEFAULT_LISTEN)
             .parse()
             .map_err(|_| ConfigError::Invalid("LOOMIS_LISTEN"))?;
-        let google = match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
+        let mut google = match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
             (Some(id), Some(secret)) => Some(OidcProvider::google(id, secret)),
             (None, None) => None,
             (Some(_), None) => return Err(ConfigError::Missing("GOOGLE_CLIENT_SECRET")),
             (None, Some(_)) => return Err(ConfigError::Missing("GOOGLE_CLIENT_ID")),
         };
+        let app = (get("GOOGLE_APP_CLIENT_ID"), get("GOOGLE_ANDROID_CLIENT_ID"));
+        match (app, &mut google) {
+            ((Some(app), Some(android)), Some(google)) => {
+                google.sheet = Some(AccountSheet::new(app, android));
+            }
+            ((None, None), _) => {}
+            _ => tracing::warn!(
+                "not every GOOGLE setting is set: phones sign in with Google in the browser"
+            ),
+        }
         let github = match (get("GITHUB_CLIENT_ID"), get("GITHUB_CLIENT_SECRET")) {
             (Some(id), secret) => {
                 Some(OidcProvider::github(id, secret, get("GITHUB_REDIRECT_URL")))
@@ -77,6 +99,24 @@ impl Config {
                 Firebase::from_key(&key).ok_or(ConfigError::Invalid("FIREBASE_SERVICE_ACCOUNT"))
             })
             .transpose()?;
+        let livekit = [
+            "LIVEKIT_URL",
+            "LIVEKIT_API_URL",
+            "LIVEKIT_KEY",
+            "LIVEKIT_SECRET",
+        ]
+        .map(get);
+        let livekit = match livekit {
+            [Some(url), Some(api), Some(key), Some(secret)] => Some(
+                LiveKit::new(&url, &api, key, secret)
+                    .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))?,
+            ),
+            [None, None, None, None] => None,
+            _ => {
+                tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
+                None
+            }
+        };
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -95,6 +135,8 @@ impl Config {
             microsoft,
             github,
             firebase,
+            livekit,
+            files_dir: get("LOOMIS_FILES_DIR").map(PathBuf::from),
         })
     }
 }

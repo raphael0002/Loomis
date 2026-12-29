@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM scheduled_messages\n                       WHERE user_id = $2 AND id <> $1) AS \"waiting!\",\n                   EXISTS (SELECT FROM messages WHERE id = $1)\n                       OR EXISTS (SELECT FROM scheduled_messages\n                                  WHERE id = $1 AND user_id <> $2) AS \"taken!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "taken!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "ad2a2c5e950a76747ed6e5ff9f2c3e55e674c7eb3844b77272253697bbd0737a"
+}

@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
       - name: Shell scripts
-        run: shellcheck deploy/*.sh installer/macos/*.sh
+        run: shellcheck deploy/*.sh installer/*.sh installer/macos/*.sh
       - name: No TODO markers
         run: |
           if git grep -nE '\b(TODO|FIXME|XXX|HACK)\b' -- '*.rs' '*.toml' '*.sql' '*.yml' ':!.github/workflows/ci.yml'; then
@@ -49,7 +49,8 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Read from stdin, a file is checked alone: cargo fmt would look for the test modules, which
-      # stay out of the repository. rustfmt then prints what differs, and ends well all the same.
+      # stay out of the repository. rustfmt then prints what differs, and ends well all the same. What
+      # is in vendor/ keeps the form LiveKit gave it.
       - name: Format
         shell: bash
         run: |
@@ -60,8 +61,13 @@ jobs:
               echo "::error file=$file::Not formatted"
               bad=1
             fi
-          done < <(git ls-files '*.rs')
+          done < <(git ls-files '*.rs' ':!vendor')
           exit "$bad"
+      - name: Sound library
+        shell: bash
+        run: |
+          library=$(bash installer/webrtc.sh win-x64)
+          echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
       - run: cargo clippy --workspace --lib --bins --locked -- -D warnings
       - run: cargo build --workspace --release --locked
 
@@ -73,9 +79,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install && rustup target add x86_64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Sound libraries
+        run: |
+          apple=$(bash installer/webrtc.sh mac-arm64)
+          intel=$(bash installer/webrtc.sh mac-x64)
+          printf 'LK_CUSTOM_WEBRTC=%s\nINTEL_WEBRTC=%s\n' "$apple" "$intel" >> "$GITHUB_ENV"
       - run: cargo clippy -p app --bins --locked -- -D warnings
       - run: cargo build -p app --release --locked
-      - run: cargo check -p app --target x86_64-apple-darwin --locked
+      - run: LK_CUSTOM_WEBRTC=$INTEL_WEBRTC cargo check -p app --target x86_64-apple-darwin --locked
 
   linux-arm64:
     name: Linux ARM64 (server, cross-built)

@@ -518,6 +518,11 @@ pub const EXPENSE_CATEGORY_MAX: usize = 40;
 /// Longest expense note, in characters.
 pub const EXPENSE_NOTE_MAX: usize = 200;
 
+/// Whether an expense can be of `day`: it was paid today or before.
+pub fn spent_on(day: Day, today: Day) -> bool {
+    day <= today
+}
+
 /// How a project charges for its work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Billing {

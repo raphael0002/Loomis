@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scheduled_messages (id, workspace_id, user_id, channel_id, thread_id, body, mentions, send_at) VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8::bigint::float8 / 1000)) ON CONFLICT (id) DO UPDATE SET channel_id = EXCLUDED.channel_id, thread_id = EXCLUDED.thread_id, body = EXCLUDED.body, mentions = EXCLUDED.mentions, send_at = EXCLUDED.send_at, failed = false",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31d5b4d71204f1a2feb0fc479b7db4fe5b37c3222e4e50fddd29602e6e71623a"
+}

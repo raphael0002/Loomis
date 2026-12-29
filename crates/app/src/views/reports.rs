@@ -1,12 +1,13 @@
 //! Reports (G then R): hours, cost and budgets across every project this person sees
 //! (`Reports.dc.html`). Money shows for finance members only. A project's row opens in place:
 //! its people, its burn against the budget, and the way to its Time & budget. D sets its dates.
+use crate::ui::Clickable as _;
 use std::{collections::HashSet, f32::consts::FRAC_PI_2};
 
 use crate::scale::px;
 use client::{Connection, Insights, InsightsOf};
 use domain::{
-    Currency, Day, Lasts, Money, Portfolio, ProjectId, Spend, burn_rate, grouped, lasts_until,
+    Currency, Day, Lasts, Money, Portfolio, ProjectId, Spend, burn_rate, lasts_until,
     nearest_percent, portfolio, weekly_totals,
 };
 use gpui_kit::{
@@ -14,12 +15,10 @@ use gpui_kit::{
     ScrollHandle, SharedString, Stateful, Transformation, Window, div, prelude::*, radians,
     relative, transparent_black,
 };
-use protocol::BudgetKind;
 
 use super::{
     OpenReports, Workspace,
     budget::hours_text,
-    conversation::initials,
     home::BudgetUsed,
     menu::{self, Menu},
     planning::{date_text, today},
@@ -43,6 +42,7 @@ mod burn;
 mod open;
 pub(super) mod weeks;
 
+pub(super) use client::report::{hours, spend};
 use open::Open;
 
 /// How far back the charts go.
@@ -190,30 +190,6 @@ struct Report {
     today: Day,
     /// Why the weeks are not there, when none are.
     missing: Option<&'static str>,
-}
-
-/// "409 h": whole hours, to the nearest (`Reports.dc.html:202`).
-pub(super) fn hours(minutes: i64) -> String {
-    let whole = (minutes.max(0) + 30) / 60;
-    format!("{} h", grouped(whole.unsigned_abs()))
-}
-
-/// `project`'s logged minutes, cost and budgets; money only with `currency`, which finance
-/// members have.
-pub(super) fn spend(
-    model: &client::Model,
-    project: ProjectId,
-    currency: Option<Currency>,
-) -> Spend {
-    let amount = |kind| model.budget(project, kind).map(|b| b.amount);
-    Spend {
-        minutes: i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX),
-        hours_budget: amount(BudgetKind::Hours),
-        cost: currency
-            .and(model.project_cost(project))
-            .map_or(0, |c| c.cost_minor),
-        money_budget: currency.and(amount(BudgetKind::Money)),
-    }
 }
 
 fn budget(spend: &Spend) -> Option<Budget> {
@@ -450,7 +426,7 @@ impl Workspace {
         }
         Self::save_export(
             &format!("loomis-time-{}", super::planning::today()),
-            vec![("csv", crate::export::time_csv(&rows).into_bytes())],
+            vec![("csv", client::report::time_csv(&rows).into_bytes())],
             cx,
         );
     }
@@ -488,10 +464,10 @@ impl Workspace {
     }
 
     /// The first four active members by join order, for the team pill, and how many more there are.
-    fn team(&self) -> (Vec<(String, Option<usize>)>, usize) {
+    fn team(&self) -> (Vec<(String, Option<ui::Face>)>, usize) {
         let model = self.engine.model();
         let slots = avatar_slots(&model);
-        let mut team: Vec<(String, Option<usize>)> = model
+        let mut team: Vec<(String, Option<ui::Face>)> = model
             .members()
             .filter(|m| m.status == domain::MembershipStatus::Active)
             .map(|m| (m.name.clone(), slots.get(&m.user).copied()))
@@ -574,14 +550,24 @@ pub(super) fn render(
             div()
                 .when(wide, |table| table.flex_grow(1.9).flex_basis(relative(0.)))
                 .min_w_0()
-                .child(motion::rise_over("reports-table-in", table, 50, 300)),
+                .child(motion::rise_over(
+                    "reports-table-in",
+                    table,
+                    50,
+                    motion::RISE,
+                )),
         )
         .child(
             div()
                 .when(wide, |donut| {
                     donut.flex_grow(1.).flex_basis(relative(0.)).min_w(px(300.))
                 })
-                .child(motion::rise_over("reports-donut-in", donut, 80, 300)),
+                .child(motion::rise_over(
+                    "reports-donut-in",
+                    donut,
+                    80,
+                    motion::RISE,
+                )),
         );
     Some(
         div()
@@ -608,10 +594,15 @@ pub(super) fn render(
                         "reports-totals-in",
                         totals(&report, width > THIN, &p),
                         0,
-                        300,
+                        motion::RISE,
                     ))
                     .child(toolbar)
-                    .child(motion::rise_over("reports-weeks-in", weeks, 0, 300))
+                    .child(motion::rise_over(
+                        "reports-weeks-in",
+                        weeks,
+                        0,
+                        motion::RISE,
+                    ))
                     .child(pair),
             )
             .into_any_element(),
@@ -621,13 +612,13 @@ pub(super) fn render(
 /// Workspace › Reports, the title with what it covers, and the team (`Reports.dc.html:95-101`).
 fn header(
     workspace: SharedString,
-    (team, more): &(Vec<(String, Option<usize>)>, usize),
+    (team, more): &(Vec<(String, Option<ui::Face>)>, usize),
     report: &Report,
     page: &tokens::PageColors,
     p: &theme::Palette,
 ) -> Div {
     let faces = team.iter().enumerate().map(|(at, (name, slot))| {
-        initials(name, *slot, 24., 9.1, p)
+        ui::avatar_plain(name, *slot, 24., p)
             .shadow(vec![
                 BoxShadow::new(px(0.), px(0.), page.seg.into()).spread_radius(px(2.)),
             ])
@@ -1063,7 +1054,7 @@ fn head(
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{name}, {state}")))
         .track_focus(focus)
-        .cursor_pointer()
+        .clickable()
         .h(px(26.))
         .rounded(px(6.))
         .border_1()
@@ -1210,7 +1201,7 @@ fn table_row(
         .rounded(px(8.))
         .border_2()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|style| style.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_report(project, cx)));
     let turn = if open { FRAC_PI_2 } else { 0. };

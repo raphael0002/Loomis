@@ -38,6 +38,7 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.among
+import com.loomis.mobile.ui.parts.clockTime
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.likelyDays
@@ -105,6 +106,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     val data by actions.loomis.compose.collectAsStateWithLifecycle()
     var more by rememberSaveable { mutableStateOf(false) }
     var field by rememberSaveable { mutableStateOf<Field?>(null) }
+    var making by rememberSaveable { mutableStateOf(false) }
     val offer = data ?: return Loading()
     val chosen = offer.projects.find { it.project.id == draft.project } ?: offer.projects.firstOrNull()
         ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), 15f)
@@ -128,7 +130,8 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             priority = fields.priority.takeIf { it != Priority.None },
             assignee = who,
             labels = fields.labels.toList(),
-            due = fields.due,
+            due = fields.due.takeIf { options.canPlan },
+            dueMinute = fields.dueMinute.takeIf { options.canPlan },
         )
         sending.send(call, "Task added") {
             haptics.confirm()
@@ -146,12 +149,14 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
                 ChipButton(project.name, project.id == chosen.project.id, { draft = draft.copy(project = chosen.project.id).into(project.id) }, color = LoomisTheme.colors.chosen(project.color))
             }
         }
-        Group("Due") {
+        if (options.canPlan) Group("Due") {
             val days = likelyDays(today).filter { it.second != today + 14 }
             days.forEach { (name, day) -> ChipButton(name, fields.due == day, { set(fields.copy(due = day)) }) }
             val other = fields.due?.takeIf { day -> days.none { it.second == day } }
             ChipButton(other?.let { shortDay(it, today) } ?: "Another date", other != null, { field = Field.Due })
-            ChipButton("No date", fields.due == null, { set(fields.copy(due = null)) })
+            ChipButton("No date", fields.due == null, { set(fields.copy(due = null, dueMinute = null)) })
+            val minute = fields.dueMinute
+            ChipButton(minute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Add a time", minute != null, { field = Field.Due })
         }
         Group("Who") {
             val me = session.me.id
@@ -181,7 +186,8 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             TextAction("Add urgency, labels or details", { more = true }, Modifier.offset(x = (-12).dp))
         }
     }
-    field?.let { FieldPicker(it, options, today, fields, ::set) { field = null } }
+    if (making) return NewLabelSheet(chosen.project.id, options.labels.size, { set(fields.copy(labels = fields.labels + it)) }) { making = false }
+    field?.let { FieldPicker(it, options, today, fields, ::set, { making = true }) { field = null } }
 }
 
 @Composable

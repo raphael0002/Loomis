@@ -34,6 +34,7 @@ pub(super) enum Place {
     Home,
     MyIssues,
     Inbox,
+    Chat,
     People,
     /// Everyone's work, or one person's.
     Work(Option<UserId>),
@@ -107,7 +108,9 @@ impl Workspace {
     pub(super) fn place(&self) -> Place {
         let project = self.selected;
         let on = |make: fn(ProjectId) -> Place| project.map_or(Place::Issues(None), make);
-        if self.inbox.is_some() {
+        if self.on_chat() {
+            Place::Chat
+        } else if self.inbox.is_some() {
             Place::Inbox
         } else if self.people.is_some() {
             Place::People
@@ -158,6 +161,7 @@ impl Workspace {
             | Place::Home
             | Place::MyIssues
             | Place::Inbox
+            | Place::Chat
             | Place::People
             | Place::Work(_) => false,
         });
@@ -176,6 +180,7 @@ impl Workspace {
             Place::Home => self.open_mine(Kind::Home, window, cx),
             Place::MyIssues => self.open_mine(Kind::MyIssues, window, cx),
             Place::Inbox => self.open_inbox(window, cx),
+            Place::Chat => self.open_chat(window, cx),
             Place::People => self.open_people(window, cx),
             Place::Work(person) => self.open_work(person, window, cx),
             Place::Insights(project) => {
@@ -205,6 +210,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);

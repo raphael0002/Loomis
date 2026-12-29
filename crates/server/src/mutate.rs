@@ -1,9 +1,11 @@
 //! Client mutations (ADR 0002): the domain decides who may do what; rows and `change_log` are
 //! written in one transaction; a mutation id is applied at most once.
+use std::collections::HashSet;
+
 use domain::{
     Action, Actor, DEFAULT_STATES, IssueId, IssueType, LinkedMoves, Priority, ProjectId,
-    ProjectRole, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
+    ProjectRole, Shout, SortKey, Stamp, StatusCategory, Target, UserId, VIEWS_MAX, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, can, can_create_project, label_color, view_name,
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
@@ -15,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     db::{self, DbError, Tx, ViewRecord},
     notices,
+    sync::Hub,
 };
 
 mod approval;
@@ -22,8 +25,11 @@ mod chat;
 mod comments;
 mod cycles;
 mod expense;
+mod folders;
 mod github;
 mod import;
+mod later;
+mod moderation;
 mod money;
 mod notifications;
 mod people;
@@ -35,7 +41,7 @@ mod time;
 mod webhook;
 mod workspace;
 
-pub(crate) use approval::ApprovalRecord;
+pub(crate) use approval::{ApprovalRecord, waiting_minutes};
 pub use import::Imported;
 pub(crate) use planning::NewAttachment;
 
@@ -81,8 +87,65 @@ const fn reject(code: RejectCode) -> MutationError {
 }
 
 /// Applies one client mutation as `user` in `workspace`; `session` is the sign-in it came from,
-/// for the audit log.
+/// for the audit log. Nobody counts as online.
 pub async fn apply(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    session: Option<Uuid>,
+    mutation: Mutation,
+) -> Result<Applied, MutationError> {
+    apply_among(Around::default(), pool, workspace, user, session, mutation).await
+}
+
+/// `apply` with whoever `hub` knows to be online.
+pub(crate) async fn apply_live(
+    hub: &Hub,
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    user: UserId,
+    session: Option<Uuid>,
+    mutation: Mutation,
+) -> Result<Applied, MutationError> {
+    let here = match mutation.op {
+        Op::PostMessage {
+            shout: Some(Shout::Here),
+            ..
+        } => hub.here(pool, workspace).await?,
+        _ => HashSet::new(),
+    };
+    let reads = matches!(mutation.op, Op::ReadChannel { .. } | Op::UnreadFrom { .. });
+    let around = Around {
+        here,
+        hidden: reads && hub.hides(workspace, user),
+    };
+    apply_among(around, pool, workspace, user, session, mutation).await
+}
+
+/// What a write asks of who is around at that moment.
+#[derive(Default)]
+struct Around {
+    /// Who is here, for a write that tells them.
+    here: HashSet<UserId>,
+    /// Whether whoever writes appears offline.
+    hidden: bool,
+}
+
+/// Runs one op inside a transaction that goes on, for a request that does more than that; what it
+/// changed.
+pub(crate) async fn within(
+    tx: Tx,
+    workspace: WorkspaceId,
+    (user, session): (UserId, Option<Uuid>),
+    op: Op,
+) -> Result<(Tx, Vec<Change>), MutationError> {
+    let mut write = Write::start(tx, workspace, user, session).await?;
+    write.run(op).await?;
+    Ok((write.tx, write.changes))
+}
+
+async fn apply_among(
+    around: Around,
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
@@ -110,6 +173,7 @@ pub async fn apply(
         };
     }
     let mut write = Write::start(tx, workspace, user, session).await?;
+    write.around = around;
     write.run(mutation.op).await?;
     let Write {
         mut tx,
@@ -152,7 +216,7 @@ pub(crate) async fn attach(
     file: NewAttachment,
 ) -> Result<Vec<Change>, MutationError> {
     let tx = match file.to {
-        protocol::AttachTo::Channel(_) => db::begin_job(pool, workspace).await?,
+        protocol::AttachTo::Channel(_) => db::begin_files(pool, workspace).await?,
         _ => db::begin_write(pool, workspace).await?,
     };
     let mut write = Write::start(tx, workspace, user, None).await?;
@@ -206,6 +270,32 @@ struct Write {
     already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
+    around: Around,
+}
+
+/// The writes to chat.
+macro_rules! chat_op {
+    () => {
+        Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::OpenDirect { .. }
+            | Op::SetChannelMember { .. }
+            | Op::ReadChannel { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::MuteChannel { .. }
+            | Op::SetChannelRings { .. }
+            | Op::SetRingsFrom { .. }
+            | Op::SetChannelWriters { .. }
+            | Op::UnreadFrom { .. }
+            | Op::PostMessage { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. }
+    };
 }
 
 impl Write {
@@ -227,8 +317,21 @@ impl Write {
                 renamed: false,
                 already: None,
                 quiet: false,
+                around: Around::default(),
             }),
             None => Err(reject(RejectCode::Forbidden)),
+        }
+    }
+
+    async fn workspace_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::SetTimeZone { name } => self.set_time_zone(&name).await,
+            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
+            Op::SetSecurity {
+                idle_days,
+                providers,
+            } => self.set_security(idle_days, providers).await,
+            _ => Err(reject(RejectCode::Invalid)),
         }
     }
 
@@ -236,12 +339,7 @@ impl Write {
         match op {
             Op::CreateProject { .. } => self.create_project_op(op).await,
             Op::CreateIssue { .. } => self.create_issue_op(op).await,
-            Op::UpdateIssue { id, patch } => self.update_issue(id, patch).await,
-            Op::MoveIssue {
-                id,
-                state,
-                sort_key,
-            } => self.move_issue(id, state, sort_key).await,
+            Op::UpdateIssue { .. } | Op::MoveIssue { .. } => self.issue_op(op).await,
             Op::SaveView { .. } | Op::ArchiveView { .. } => self.view_op(op).await,
             Op::InviteMember { .. }
             | Op::SetMemberRole { .. }
@@ -264,10 +362,18 @@ impl Write {
             Op::CreateLabel { .. }
             | Op::CreateMilestone { .. }
             | Op::SetMilestoneTarget { .. }
+            | Op::UpdateMilestone { .. }
             | Op::ArchiveAttachment { .. }
-            | Op::PurgeIssue { .. }
-            | Op::AddDependency { .. }
-            | Op::RemoveDependency { .. } => self.planning_op(op).await,
+            | Op::RenameAttachment { .. }
+            | Op::EraseAttachment { .. }
+            | Op::PurgeIssue { .. } => self.planning_op(op).await,
+            Op::MoveAttachment { .. }
+            | Op::CreateFolder { .. }
+            | Op::RenameFolder { .. }
+            | Op::MoveFolder { .. }
+            | Op::ArchiveFolder { .. }
+            | Op::EraseFolder { .. } => self.folder_op(op).await,
+            Op::AddDependency { .. } | Op::RemoveDependency { .. } => self.link_op(op).await,
             Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
@@ -283,17 +389,17 @@ impl Write {
             Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
                 self.project_op(op).await
             }
-            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.github_op(op).await,
+            Op::ConnectRepo { .. }
+            | Op::ArchiveRepo { .. }
+            | Op::LinkGit { .. }
+            | Op::ArchiveGitLink { .. } => self.github_op(op).await,
             Op::CreateCycle { .. }
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
-            Op::SetTimeZone { name } => self.set_time_zone(&name).await,
-            Op::RenameWorkspace { name } => self.rename_workspace(&name).await,
-            Op::SetSecurity {
-                idle_days,
-                providers,
-            } => self.set_security(idle_days, providers).await,
+            Op::SetTimeZone { .. } | Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => {
+                self.workspace_op(op).await
+            }
             Op::Reschedule { .. }
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
@@ -307,25 +413,37 @@ impl Write {
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
             | Op::CreateIssueFromTemplate { .. }
-            | Op::TriageIssue { .. }
-            | Op::CreateRecurring { .. }
-            | Op::ArchiveRecurring { .. } => self.template_op(op).await,
+            | Op::TriageIssue { .. } => self.template_op(op).await,
+            Op::CreateRecurring { .. } | Op::ArchiveRecurring { .. } => self.repeat_op(op).await,
             Op::ConnectWebhook { .. } | Op::ArchiveWebhook { .. } => self.webhook_op(op).await,
-            Op::CreateChannel { .. }
-            | Op::UpdateChannel { .. }
-            | Op::OpenDirect { .. }
-            | Op::SetChannelMember { .. }
-            | Op::ReadChannel { .. }
-            | Op::SetChannelNotify { .. }
-            | Op::PostMessage { .. }
-            | Op::EditMessage { .. }
-            | Op::DeleteMessage { .. }
-            | Op::PinMessage { .. }
-            | Op::DecideMessage { .. }
-            | Op::SetMessageCard { .. }
-            | Op::ReactToMessage { .. }
-            | Op::SaveMessage { .. } => self.chat_op(op).await,
+            chat_op!() => self.chat_op(op).await,
+            Op::PostVoice { .. }
+            | Op::PostPoll { .. }
+            | Op::Vote { .. }
+            | Op::ClosePoll { .. }
+            | Op::ScheduleMessage { .. }
+            | Op::UnscheduleMessage { .. }
+            | Op::RemindOfMessage { .. }
+            | Op::SortChannels { .. } => self.later_op(op).await,
+            Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::WipeMessages { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. } => self.moderation_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
+        }
+    }
+
+    async fn issue_op(&mut self, op: Op) -> Result<(), MutationError> {
+        match op {
+            Op::UpdateIssue { id, patch } => self.update_issue(id, patch).await,
+            Op::MoveIssue {
+                id,
+                state,
+                sort_key,
+            } => self.move_issue(id, state, sort_key).await,
+            _ => Err(reject(RejectCode::Invalid)),
         }
     }
 
@@ -669,7 +787,7 @@ impl Write {
         }
         let (before, visibility) = self.editable(id).await?;
         let project = before.project;
-        if patch.due.is_some() || patch.start.is_some() {
+        if patch.due.is_some() || patch.due_minute.is_some() || patch.start.is_some() {
             let (actor, _) = self.in_project(project).await?;
             if !can(&actor, Action::PlanTimeline, &visibility_only(visibility)) {
                 return Err(reject(RejectCode::Forbidden));
@@ -701,6 +819,8 @@ impl Write {
                    milestone_id = CASE WHEN $11 THEN $12 ELSE milestone_id END,
                    due_date = CASE WHEN $13 THEN DATE '1970-01-01' + $14::integer
                                    ELSE due_date END,
+                   due_minute = CASE WHEN $13 AND $14::integer IS NULL THEN NULL
+                                     WHEN $23 THEN $24 ELSE due_minute END,
                    estimate_points = CASE WHEN $15 THEN $16 ELSE estimate_points END,
                    cycle_id = CASE WHEN $17 THEN $18 ELSE cycle_id END,
                    start_date = CASE WHEN $19 THEN DATE '1970-01-01' + $20::integer
@@ -711,7 +831,8 @@ impl Write {
                    first_due_date = CASE WHEN ($13 OR $19) AND first_start_date IS NULL
                                          THEN COALESCE(first_due_date, due_date)
                                          ELSE first_due_date END,
-                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END
+                   bar_color = CASE WHEN $21 THEN $22 ELSE bar_color END,
+                   release_id = CASE WHEN $25 THEN $26 ELSE release_id END
                WHERE id = $1"#,
             id.as_uuid(),
             patch.title,
@@ -735,6 +856,10 @@ impl Write {
             plan.start.and_then(Set::into_option),
             color.is_some(),
             color.and_then(Set::into_option),
+            plan.due_minute.is_some(),
+            plan.due_minute.and_then(Set::into_option),
+            plan.release.is_some(),
+            plan.release.and_then(Set::into_option),
         )
         .execute(&mut *self.tx)
         .await?;

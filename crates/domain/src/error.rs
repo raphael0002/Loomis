@@ -33,6 +33,10 @@ pub enum DomainError {
     EmptyMessage,
     #[error("message is too long")]
     MessageTooLong,
+    #[error("a poll cannot offer the same thing twice")]
+    SameOptionTwice,
+    #[error("small letters, digits and _, and not the name of a known emoji")]
+    EmojiName,
     #[error("a view needs a name")]
     EmptyViewName,
     #[error("the view name is too long")]
@@ -69,4 +73,18 @@ pub enum DomainError {
     InvalidExport,
     #[error("not an https address")]
     InvalidUrl,
+    #[error("not rules for files")]
+    InvalidFileRules,
+    #[error("not a name for this file")]
+    InvalidFileName,
+    #[error("not a name for a folder")]
+    InvalidFolderName,
+    #[error("a folder cannot be moved into itself")]
+    FolderInItself,
+    #[error("folders can be at most 8 deep")]
+    FolderTooDeep,
+    #[error("the folder is in the trash")]
+    FolderGone,
+    #[error("invalid version")]
+    InvalidVersion,
 }

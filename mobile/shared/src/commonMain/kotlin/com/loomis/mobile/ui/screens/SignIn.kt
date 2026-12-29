@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,12 +71,15 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
+/** The Loomis tile, the same in both themes, as the launcher icon has it. */
+private val BRAND = Brush.linearGradient(listOf(Color(0xFF8B7BFF), Color(0xFF4632D9)))
+
 private enum class Step { Ways, Address, Waiting }
 
 /** An address as people say it. The core completes and checks what was typed. */
 private fun serverName(address: String) = address.substringAfter("://").trimEnd('/')
 
-/** The ways in at the hosted server, or at the team's own; then the browser. */
+/** The ways in at the hosted server, or at the team's own; then Google's sheet or a page of the browser. */
 @Composable
 internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
     val scope = rememberCoroutineScope()
@@ -132,8 +137,8 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
     val colors = LoomisTheme.colors
     Box(Modifier.fillMaxSize().background(colors.ground).safeDrawingPadding().imePadding(), Alignment.Center) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp)) {
-            Box(Modifier.size(72.dp).background(colors.main, Corners.Card), Alignment.Center) {
-                Icon(Icons.Symbol, null, Modifier.size(42.dp).landing(colors.onMain), tint = colors.onMain)
+            Box(Modifier.size(72.dp).background(BRAND, Corners.Card), Alignment.Center) {
+                Icon(Icons.Symbol, null, Modifier.size(53.dp).landing(Color.White), tint = Color.White)
             }
             Title("Sign in to Loomis", Modifier.padding(top = 26.dp, bottom = 6.dp))
             val out = moving.fastEffectsSpec<Float>()
@@ -175,7 +180,7 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
                             TextAction("Back", { step = Step.Ways }, Modifier.align(Alignment.CenterHorizontally))
                         }
                         Step.Waiting -> {
-                            Lead("Finish signing in in your browser, then come back here.")
+                            Lead("Finish signing in on the page that opened. Loomis goes on by itself.")
                             Waiting(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 28.dp))
                             TextAction("Cancel", ::cancel, Modifier.align(Alignment.CenterHorizontally))
                         }
@@ -198,7 +203,7 @@ private fun Ways(ways: List<Provider>?, onPick: (Provider) -> Unit) {
 @Composable
 private fun Lead(text: String) = Text(text, Modifier.padding(bottom = 14.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
 
-private val Provider.icon: ImageVector
+internal val Provider.icon: ImageVector
     get() = when (this) {
         Provider.Google -> Icons.Google
         Provider.Microsoft -> Icons.Microsoft

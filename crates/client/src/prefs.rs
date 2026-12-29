@@ -4,9 +4,14 @@ use std::path::Path;
 
 use domain::{IssueId, ProjectId, ViewId};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cache::CacheError;
+
+mod calls;
+
+pub use calls::{CallPrefs, LOUDEST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PinTarget {
@@ -38,6 +43,18 @@ pub struct TimerCarry {
     pub paused: bool,
 }
 
+/// A microphone or loudspeaker picked for calls. Its name is kept to show it while it is not
+/// plugged in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "switches that have nothing to do with each other"
+)]
 pub struct Prefs {
     conn: Connection,
     timer_carry: Option<TimerCarry>,
@@ -45,12 +62,20 @@ pub struct Prefs {
     hidden: bool,
     /// Moving your issue into or out of a started status starts or stops your timer.
     auto_timer: bool,
+    /// Closing the window leaves Loomis in the tray.
+    stays: bool,
+    /// Whether someone was told so.
+    told_stays: bool,
     /// How much larger than its fit the interface is drawn; 1 by default.
     zoom: f64,
     /// The theme picked, dark or light; `None` follows the computer.
     dark: Option<bool>,
     /// `None` until it is switched here.
     reduce_motion: Option<bool>,
+    /// `None` leaves it to the computer.
+    microphone: Option<SoundDevice>,
+    speaker: Option<SoundDevice>,
+    calls: CallPrefs,
     /// In pinning order, with pinning time. Folders from older builds are ignored.
     pins: Vec<(Pin, i64)>,
 }
@@ -67,6 +92,8 @@ impl Prefs {
              CREATE TABLE IF NOT EXISTS pins (kind TEXT NOT NULL, target BLOB NOT NULL,
                  project BLOB NOT NULL, folder TEXT NOT NULL, at INTEGER NOT NULL,
                  PRIMARY KEY (kind, target)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS sound (kind TEXT PRIMARY KEY, id TEXT NOT NULL,
+                 name TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS timer_carry (one INTEGER PRIMARY KEY CHECK (one = 1),
                  issue BLOB NOT NULL, seconds INTEGER NOT NULL, paused INTEGER NOT NULL);",
         )?;
@@ -98,19 +125,39 @@ impl Prefs {
             .filter(|width| width.is_finite());
         let hidden = setting("hidden")?.is_some_and(|hidden| hidden != 0.0);
         let auto_timer = setting("auto_timer")?.is_some_and(|on| on != 0.0);
+        let stays = setting("stays")?.is_none_or(|on| on != 0.0);
+        let told_stays = setting("told_stays")?.is_some();
         let zoom = setting("zoom")?
             .filter(|zoom| zoom.is_finite() && (0.5..=2.0).contains(zoom))
             .unwrap_or(1.0);
         let dark = setting("dark")?.filter(|dark| *dark >= 0.0);
         let reduce_motion = setting("reduce_motion")?;
+        let sound = |kind: &str| {
+            conn.query_row(
+                "SELECT id, name FROM sound WHERE kind = ?1",
+                [kind],
+                |row| {
+                    Ok(SoundDevice {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+        };
         let mut prefs = Self {
             timer_carry,
             width,
             hidden,
             auto_timer,
+            stays,
+            told_stays,
             zoom,
             dark: dark.map(|dark| dark != 0.0),
             reduce_motion: reduce_motion.map(|on| on != 0.0),
+            microphone: sound("microphone")?,
+            speaker: sound("speaker")?,
+            calls: calls::load(&conn)?,
             pins: load_pins(&conn)?,
             conn,
         };
@@ -141,6 +188,27 @@ impl Prefs {
     /// Whether moving your issue into or out of a started status starts or stops your timer.
     pub fn auto_timer(&self) -> bool {
         self.auto_timer
+    }
+
+    /// Whether Loomis goes on in the tray when its window is closed.
+    pub fn stays(&self) -> bool {
+        self.stays
+    }
+
+    pub fn set_stays(&mut self, on: bool) -> Result<(), CacheError> {
+        self.set("stays", f64::from(u8::from(on)))?;
+        self.stays = on;
+        Ok(())
+    }
+
+    /// Whether to say that Loomis goes on; only the first time.
+    pub fn tell_stays(&mut self) -> Result<bool, CacheError> {
+        if self.told_stays {
+            return Ok(false);
+        }
+        self.set("told_stays", 1.0)?;
+        self.told_stays = true;
+        Ok(true)
     }
 
     pub fn zoom(&self) -> f64 {
@@ -177,6 +245,28 @@ impl Prefs {
         Ok(())
     }
 
+    /// The microphone picked for calls; `None` leaves it to the computer.
+    pub fn microphone(&self) -> Option<&SoundDevice> {
+        self.microphone.as_ref()
+    }
+
+    pub fn set_microphone(&mut self, device: Option<SoundDevice>) -> Result<(), CacheError> {
+        self.set_sound("microphone", device.as_ref())?;
+        self.microphone = device;
+        Ok(())
+    }
+
+    /// The loudspeaker picked for calls; `None` leaves it to the computer.
+    pub fn speaker(&self) -> Option<&SoundDevice> {
+        self.speaker.as_ref()
+    }
+
+    pub fn set_speaker(&mut self, device: Option<SoundDevice>) -> Result<(), CacheError> {
+        self.set_sound("speaker", device.as_ref())?;
+        self.speaker = device;
+        Ok(())
+    }
+
     /// Turns the auto timer on or off, for this and later runs.
     pub fn set_auto_timer(&mut self, on: bool) -> Result<(), CacheError> {
         self.set("auto_timer", f64::from(u8::from(on)))?;
@@ -191,6 +281,13 @@ impl Prefs {
         self.set_zoom(other.zoom)?;
         self.set_hidden(other.hidden)?;
         self.set_auto_timer(other.auto_timer)?;
+        self.set_stays(other.stays)?;
+        if other.told_stays {
+            self.tell_stays()?;
+        }
+        self.set_microphone(other.microphone.clone())?;
+        self.set_speaker(other.speaker.clone())?;
+        self.change_calls(|calls| *calls = other.calls.clone())?;
         if let Some(width) = other.width {
             self.set_width(width)?;
         }
@@ -271,11 +368,46 @@ impl Prefs {
         Ok(())
     }
 
+    /// How this person last looked at the documents of a project: a number of the app's own.
+    pub fn docs_look(&self, project: ProjectId) -> Option<u8> {
+        let kept = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [docs_key(project)],
+                |row| row.get::<_, f64>(0),
+            )
+            .ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "it was stored from a u8, and anything else comes out as some other look"
+        )]
+        Some(kept as u8)
+    }
+
+    pub fn set_docs_look(&mut self, project: ProjectId, look: u8) -> Result<(), CacheError> {
+        self.set(&docs_key(project), f64::from(look))
+    }
+
     fn set(&self, key: &str, value: f64) -> Result<(), CacheError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    fn set_sound(&self, kind: &str, device: Option<&SoundDevice>) -> Result<(), CacheError> {
+        match device {
+            Some(device) => self.conn.execute(
+                "INSERT OR REPLACE INTO sound (kind, id, name) VALUES (?1, ?2, ?3)",
+                params![kind, device.id, device.name],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM sound WHERE kind = ?1", [kind])?,
+        };
         Ok(())
     }
 
@@ -304,6 +436,10 @@ fn load_pins(conn: &Connection) -> Result<Vec<(Pin, i64)>, CacheError> {
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     Ok(pins)
+}
+
+fn docs_key(project: ProjectId) -> String {
+    format!("docs-{project}")
 }
 
 #[cfg(test)]

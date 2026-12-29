@@ -1,4 +1,6 @@
 import groovy.json.JsonSlurper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 plugins {
     alias(libs.plugins.android.application)
@@ -62,6 +64,14 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.compose.foundation)
     implementation(libs.firebase.messaging)
+    implementation(libs.credentials)
+    implementation(libs.credentials.play)
+    implementation(libs.googleid)
+    implementation(libs.livekit) {
+        // It chooses where the sound goes, which core-telecom does here, and no repository in use has it.
+        exclude("com.github.davidliu", "audioswitch")
+    }
+    implementation(libs.telecom)
     constraints {
         implementation(libs.fragment) {
             because("Firebase brings one from before permission questions worked with it")
@@ -87,6 +97,45 @@ fun firebase(): Map<String, String>? {
         "gcm_defaultSenderId" to project["project_number"],
         "project_id" to project["project_id"],
     ).mapValues { it.value as String }
+}
+
+/** The sounds the desktop has too, under names Android allows. The ringtone gets the silence that stands before it rings again. */
+abstract class Sounds : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val from: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val into: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val raw = into.get().asFile.apply { deleteRecursively() }.resolve("raw").apply { mkdirs() }
+        from.get().asFile.listFiles().orEmpty().filter { it.nameWithoutExtension !in UNUSED }.forEach { file ->
+            val sound = file.readBytes()
+            raw.resolve(file.name.replace('-', '_')).writeBytes(if (file.name == "ringtone.wav") paused(sound) else sound)
+        }
+    }
+
+    private fun paused(sound: ByteArray): ByteArray = (sound + ByteArray(SECOND)).also {
+        val sizes = ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+        sizes.putInt(4, it.size - 8)
+        sizes.putInt(40, it.size - HEAD)
+    }
+
+    private companion object {
+        val UNUSED = setOf("mention", "talk", "talk-end")
+        const val HEAD = 44
+
+        /** 24 000 samples of two bytes. */
+        const val SECOND = 48_000
+    }
+}
+
+val sounds = tasks.register<Sounds>("sounds") { from = layout.projectDirectory.dir("../../crates/app/assets/sounds") }
+
+androidComponents {
+    onVariants { it.sources.res?.addGeneratedSourceDirectory(sounds, Sounds::into) }
 }
 
 tasks.register<Exec>("core") {

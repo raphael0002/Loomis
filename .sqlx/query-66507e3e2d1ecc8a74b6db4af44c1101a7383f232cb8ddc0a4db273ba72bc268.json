@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM messages WHERE id = ANY($1) OR shared_id = ANY($1)\n               UNION SELECT thread_id FROM messages\n                     WHERE id = ANY($1) AND thread_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "66507e3e2d1ecc8a74b6db4af44c1101a7383f232cb8ddc0a4db273ba72bc268"
+}

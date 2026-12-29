@@ -1,6 +1,6 @@
-//! The top of the Timeline: the project's name and people, then the tabs, zoom, search and menus
+//! The top of the Timeline: the project's name and tabs, then zoom, search and menus
 //! (`Timeline.dc.html:121-134`).
-use domain::{Layout, ProjectId};
+use domain::ProjectId;
 use gpui_kit::{
     Div, SharedString, Window,
     base::A11yDisabledExt as _,
@@ -12,12 +12,11 @@ use gpui_kit::{
 use super::{
     super::{
         CreateIssue, Workspace,
-        project_header::{health_pill, project_health},
+        project_header::{self, Fit},
         sprints::{
             kit,
             menu::{self, Look, Row},
         },
-        team,
     },
     ZOOMS, menus,
     plan::{Plan, Show},
@@ -38,6 +37,11 @@ pub(super) fn render(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let new_task = this.list.can_create().then(|| {
+        project_header::new_task("new-issue", &this.list.new_issue, Fit::Row, p)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
+            .into_any_element()
+    });
     div()
         .flex_none()
         .flex()
@@ -46,68 +50,15 @@ pub(super) fn render(
         .px(px(28.))
         .pt(px(22.))
         .pb(px(16.))
-        .child(title(this, project, p, cx))
+        .child(project_header::top(
+            this,
+            project,
+            ("timeline-team", new_task),
+            window,
+            p,
+            cx,
+        ))
         .child(toolbar(this, plan, window, p, cx))
-}
-
-fn title(
-    this: &mut Workspace,
-    project: ProjectId,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let page = tokens::page(p.mode);
-    let stack = team::stack(this, project, "timeline-team", p, cx);
-    let (name, health) = {
-        let model = this.engine.model();
-        let name = model.project(project).map(|row| row.name.clone());
-        (name.unwrap_or_default(), project_health(&model, project))
-    };
-    let new_task = this.list.can_create().then(|| {
-        ui::primary("new-issue", "New task", &this.list.new_issue, p)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(CreateIssue), cx))
-            .child(ui::icon(Icon::Plus, 14., p.on_primary))
-            .child(ui::words("New task"))
-    });
-    div()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .gap_x(px(16.))
-        .gap_y(px(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(ui::breadcrumb(
-                    "timeline-crumbs",
-                    [this.title.clone()],
-                    name.clone(),
-                    &page,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(10.))
-                        .gap_y(px(8.))
-                        .child(kit::title("timeline-title", name, &page))
-                        .children(health.map(|health| health_pill(health, p))),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.))
-                .child(stack)
-                .children(new_task),
-        )
 }
 
 fn toolbar(
@@ -150,7 +101,6 @@ fn toolbar(
         .flex_wrap()
         .items_center()
         .gap(px(10.))
-        .child(tabs(this, p, cx))
         .child(zoom(this, p, cx))
         .children(conflicts(this, plan, p, cx))
         .child(space)
@@ -183,28 +133,6 @@ fn toolbar(
             p,
             cx,
         ))
-}
-
-/// Board and List are the project's own page; Timeline is this one.
-fn tabs(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> gpui_kit::Stateful<Div> {
-    let tab = |name: &'static str, at: usize| {
-        let id = SharedString::from(format!("layout-{name}"));
-        let focus = &this.layout_tabs[at];
-        segmented::tab(id, name, name == "Timeline", focus, Size::Large, p.mode)
-            .min_w(px(84.))
-            .child(name)
-    };
-    let to = |layout: Layout| {
-        cx.listener(move |this, _, window, cx| {
-            this.close_timeline(window, cx);
-            this.set_layout(layout, window, cx);
-            cx.notify();
-        })
-    };
-    segmented::track("layout", "Layout", Size::Large, p.mode)
-        .child(tab("Board", 1).on_click(to(Layout::Board)))
-        .child(tab("List", 0).on_click(to(Layout::List)))
-        .child(tab("Timeline", 2))
 }
 
 fn zoom(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> gpui_kit::Stateful<Div> {

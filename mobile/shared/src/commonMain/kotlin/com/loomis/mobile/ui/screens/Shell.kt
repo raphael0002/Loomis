@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -81,22 +83,35 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Calling
 import com.loomis.mobile.core.Loomis
+import com.loomis.mobile.core.LoomisJson
+import com.loomis.mobile.core.Ringer
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Session
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.core.Target
+import com.loomis.mobile.ui.model.File
+import com.loomis.mobile.ui.model.Invitee
+import com.loomis.mobile.ui.model.Link
+import com.loomis.mobile.ui.model.Listing
+import com.loomis.mobile.ui.model.Person
+import com.loomis.mobile.ui.model.Presence
+import com.loomis.mobile.ui.model.Status
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ClockText
 import com.loomis.mobile.ui.parts.Dot
@@ -105,10 +120,14 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.LocalOwnEmoji
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.LocalPictures
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.LocalWatching
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
+import com.loomis.mobile.ui.parts.Pictures
 import com.loomis.mobile.ui.parts.Prefs
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Toasts
@@ -136,11 +155,14 @@ import com.loomis.mobile.ui.theme.type
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 
@@ -151,18 +173,123 @@ private data object MainRoute
 private data class TaskRoute(val id: String)
 
 @Serializable
-private data class ChatRoute(val channel: String, val thread: String? = null)
+private data class PlansRoute(val project: String)
+
+@Serializable
+private data class TriageRoute(val project: String)
+
+@Serializable
+private data class TemplatesRoute(val project: String)
+
+@Serializable
+private data class GitHubRoute(val project: String)
+
+@Serializable
+private data class TimelineRoute(val project: String)
+
+@Serializable
+private data class SprintsRoute(val project: String)
+
+@Serializable
+private data class BudgetRoute(val project: String)
+
+@Serializable
+private data object RatesRoute
+
+@Serializable
+private data class InsightsRoute(val project: String?)
+
+@Serializable
+private data object ProjectsRoute
+
+@Serializable
+private data class SettingsRoute(val project: String)
+
+@Serializable
+private data object PeopleRoute
+
+@Serializable
+private data class MemberRoute(val user: String)
+
+@Serializable
+private data object RolesRoute
+
+@Serializable
+private data class RoleRoute(val id: String?, val from: String?)
+
+@Serializable
+private data object ProfileRoute
+
+@Serializable
+private data object DevicesRoute
+
+@Serializable
+private data object WorkspaceRoute
+
+@Serializable
+private data object SecurityRoute
+
+@Serializable
+private data object AuditRoute
+
+@Serializable
+private data object ConnectionsRoute
+
+@Serializable
+private data class ChannelRoute(val id: String)
+
+@Serializable
+private data object DecisionsRoute
+
+@Serializable
+private data class ChatRoute(val channel: String, val thread: String? = null, val at: String? = null)
 
 @Serializable
 private data object SearchRoute
 
 @Serializable
+private data class HuntRoute(val channel: String?)
+
+@Serializable
 private data object TimerRoute
+
+@Serializable
+private data object CallRoute
+
+@Serializable
+private data class WatchRoute(val user: String)
+
+/** Those next to the file with the id [at]. All of a very full folder would be more than Android keeps for a page. */
+private fun List<File>.around(at: String): List<File> {
+    val from = (indexOfFirst { it.id == at } - NEAR).coerceAtLeast(0)
+    return subList(from, (from + 2 * NEAR).coerceAtMost(size))
+}
+
+private const val NEAR = 150
+
+/** [files] as JSON: a page can only be asked for with plain words. */
+@Serializable
+private data class FilesRoute(val files: String, val at: String, val task: String?, val project: String?, val page: Int)
+
+@Serializable
+private data class DocumentsRoute(val project: String)
+
+@Serializable
+private data object StorageRoute
+
+/** [listing] is a [Listing] as JSON: a place in the app is made of plain values. */
+@Serializable
+private data class StoredRoute(val listing: String)
+
+/** The call, or a screen that is shared in it. */
+private val NavDestination.ofCall: Boolean get() = hasRoute<CallRoute>() || hasRoute<WatchRoute>()
 
 /** The whole app. The platform gives where data comes from, its small store, its clock, what only it can do, the page a notification was [tapped] for, and on a cold start the [opening]. */
 @Composable
 fun LoomisApp(
     loomis: Loomis,
+    calling: Calling,
+    ringer: Ringer,
     prefs: Prefs,
     phone: Phone,
     tapped: MutableStateFlow<Target?>,
@@ -178,6 +305,8 @@ fun LoomisApp(
         // Above the switch between sessions, so what is on its way when one ends is still said.
         val actions = remember(loomis, haptics) { Actions(loomis, scope, haptics) }
         LaunchedEffect(actions) { loomis.notices.collect(actions::refuse) }
+        val pictures = remember(loomis, phone) { Pictures(loomis, phone) }
+        LaunchedEffect(pictures) { pictures.follow() }
         val session by loomis.session.collectAsStateWithLifecycle()
         var clock by remember { mutableStateOf(here()) }
         // Days are the workspace's: near midnight the phone may already be a day ahead of it.
@@ -196,7 +325,10 @@ fun LoomisApp(
             LocalActions provides actions,
             LocalOpening provides opening,
             LocalPhone provides phone,
+            LocalPictures provides pictures,
+            LocalPrefs provides prefs,
             LocalHere provides now,
+            LocalCalling provides calling,
         ) {
             Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
                 Opened(opening, firstScreenReady(loomis, session), onShown) {
@@ -206,7 +338,7 @@ fun LoomisApp(
                         session?.takeIf { (it is Session.SignedIn) == signedIn }?.let { last[0] = it }
                         when (val shown = last[0]) {
                             // Another workspace or person starts over at Today.
-                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown, tapped) }
+                            is Session.SignedIn -> key(shown.workspace, shown.me.id) { Shell(prefs, shown, ringer, tapped) }
                             is Session.SignedOut -> SignInScreen(loomis, shown)
                             null -> Unit
                         }
@@ -241,7 +373,7 @@ private const val LOOKS = 20
 private const val LOOK_MS = 500L
 
 @Composable
-private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateFlow<Target?>) {
+private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tapped: MutableStateFlow<Target?>) {
     val nav = rememberNavController()
     val actions = LocalActions.current
     val loomis = actions.loomis
@@ -250,11 +382,21 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
     val sheets = remember { Sheets<Over>() }
     val recent = remember { mutableStateListOf<Task>() }
     val entered = remember { arrayOfNulls<Any>(1) }
+    val unsent = remember { mutableMapOf<String, Unsent>() }
     val here by rememberUpdatedState(LocalHere.current)
     val me = session.me.id
     val taskDraft = rememberSaveable(stateSaver = jsonSaver(TaskDraft.serializer())) { mutableStateOf(TaskDraft()) }
     val timeDraft = rememberSaveable(stateSaver = jsonSaver(TimeDraft.serializer())) { mutableStateOf(TimeDraft()) }
     val projectDraft = rememberSaveable(stateSaver = jsonSaver(ProjectDraft.serializer())) { mutableStateOf(ProjectDraft()) }
+
+    val calling = LocalCalling.current
+    val phone = LocalPhone.current
+    val scope = rememberCoroutineScope()
+    val ringing = remember { arrayOfNulls<Job>(1) }
+    /** One after the other: a double tap calls once. */
+    fun ring(what: suspend () -> Unit) {
+        if (ringing[0]?.isActive != true) phone.speak(calling) { ringing[0] = scope.launch { what() } }
+    }
 
     val go = remember(nav) {
         object : Go {
@@ -262,10 +404,16 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             override fun task(id: String) {
                 if (nav.currentBackStackEntry?.taskId != id) nav.navigate(TaskRoute(id))
             }
-            override fun chat(channel: String, thread: String?) {
-                if (nav.currentBackStackEntry?.chat != Screen.Chat(channel, thread)) nav.navigate(ChatRoute(channel, thread))
+            override fun chat(channel: String, thread: String?, at: String?) {
+                val top = nav.currentBackStackEntry
+                when (wayTo(Screen.Chat(channel, thread), at, top?.chat)) {
+                    Way.Page -> nav.navigate(ChatRoute(channel, thread, at))
+                    Way.Jump -> top?.savedStateHandle?.set(JUMP, at)
+                    Way.Stay -> Unit
+                }
             }
             override fun search() = nav.navigate(SearchRoute) { launchSingleTop = true }
+            override fun hunt(channel: String?) = nav.navigate(HuntRoute(channel)) { launchSingleTop = true }
             override fun timer() = nav.navigate(TimerRoute) { launchSingleTop = true }
             override fun tab(tab: Tab) {
                 place.tab = tab
@@ -274,8 +422,32 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             override fun project(id: String, view: TaskView) {
                 place.project = id
                 place.view = view
+                place.mine = false
                 tab(Tab.Tasks)
             }
+            override fun timeline(project: String) = nav.navigate(TimelineRoute(project)) { launchSingleTop = true }
+            override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
+            override fun triage(project: String) = nav.navigate(TriageRoute(project)) { launchSingleTop = true }
+            override fun templates(project: String) = nav.navigate(TemplatesRoute(project)) { launchSingleTop = true }
+            override fun github(project: String) = nav.navigate(GitHubRoute(project)) { launchSingleTop = true }
+            override fun sprints(project: String) = nav.navigate(SprintsRoute(project)) { launchSingleTop = true }
+            override fun budget(project: String) = nav.navigate(BudgetRoute(project)) { launchSingleTop = true }
+            override fun rates() = nav.navigate(RatesRoute) { launchSingleTop = true }
+            override fun insights(project: String?) = nav.navigate(InsightsRoute(project)) { launchSingleTop = true }
+            override fun projects() = nav.navigate(ProjectsRoute) { launchSingleTop = true }
+            override fun settings(project: String) = nav.navigate(SettingsRoute(project)) { launchSingleTop = true }
+            override fun people() = nav.navigate(PeopleRoute) { launchSingleTop = true }
+            override fun member(user: String) = nav.navigate(MemberRoute(user)) { launchSingleTop = true }
+            override fun roles() = nav.navigate(RolesRoute) { launchSingleTop = true }
+            override fun role(id: String?, from: String?) = nav.navigate(RoleRoute(id, from)) { launchSingleTop = true }
+            override fun profile() = nav.navigate(ProfileRoute) { launchSingleTop = true }
+            override fun devices() = nav.navigate(DevicesRoute) { launchSingleTop = true }
+            override fun workspace() = nav.navigate(WorkspaceRoute) { launchSingleTop = true }
+            override fun security() = nav.navigate(SecurityRoute) { launchSingleTop = true }
+            override fun auditLog() = nav.navigate(AuditRoute) { launchSingleTop = true }
+            override fun connections() = nav.navigate(ConnectionsRoute) { launchSingleTop = true }
+            override fun channel(id: String) = nav.navigate(ChannelRoute(id)) { launchSingleTop = true }
+            override fun decisions() = nav.navigate(DecisionsRoute) { launchSingleTop = true }
             override fun spot(spot: Spot, day: Int?) {
                 when (spot) {
                     Spot.Inbox, Spot.Chat -> {
@@ -287,6 +459,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                         place.day = day?.takeIf { here.today !in it..it + 6 }
                     }
                     Spot.Approvals -> tab(Tab.Reports)
+                    Spot.Call -> if (calling.own.value != null) call()
                 }
             }
             override fun open(over: Over) = openSheet(over)
@@ -296,7 +469,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             }
 
             private fun openSheet(asked: Over) {
-                if (asked is Over.Make) taskDraft.value = taskDraft.value.opened(place.project.takeIf { place.view != TaskView.Mine }, me, here.today)
+                if (asked is Over.Make) taskDraft.value = taskDraft.value.opened(place.project.takeIf { !place.mine }, me, here.today)
                 sheets.show(asked)
             }
 
@@ -311,6 +484,26 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             override fun leaveTimer() {
                 nav.popBackStack(TimerRoute, true)
             }
+            override fun call() {
+                if (!nav.popBackStack(CallRoute, false)) nav.navigate(CallRoute) { launchSingleTop = true }
+            }
+            override fun leaveCall() {
+                if (nav.currentBackStackEntry?.destination?.ofCall == true) nav.popBackStack(CallRoute, true)
+            }
+            override fun watch(user: String) = nav.navigate(WatchRoute(user)) { launchSingleTop = true }
+            override fun leaveWatch() {
+                if (nav.currentBackStackEntry?.destination?.hasRoute<WatchRoute>() == true) nav.popBackStack()
+            }
+            override fun files(files: List<File>, at: String, task: String?, project: String?, page: Int) =
+                nav.navigate(FilesRoute(LoomisJson.encodeToString(FileList, files.around(at)), at, task, project, page)) { launchSingleTop = true }
+            override fun documents(project: String) = nav.navigate(DocumentsRoute(project)) { launchSingleTop = true }
+            override fun storage() = nav.navigate(StorageRoute) { launchSingleTop = true }
+            override fun stored(listing: Listing) = nav.navigate(StoredRoute(LoomisJson.encodeToString(listing))) { launchSingleTop = true }
+            override fun dial(person: Person, status: Status) =
+                if (status.doubtful) openSheet(Over.Doubt(person, status)) else ring { calling.call(person.id, person.name) }
+            override fun invite(channel: String, one: Invitee) =
+                if (one.status.doubtful) openSheet(Over.Doubt(one.person, one.status, channel to one)) else ring { calling.invite(channel, one) }
+            override fun callPeople(name: String, users: List<String>) = ring { calling.callPeople(name, users) }
         }
     }
     LaunchedEffect(loomis) { snapshotFlow { watching.screens.distinct() }.distinctUntilChanged().collect(loomis::watch) }
@@ -320,14 +513,25 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             val gone = when (screen) {
                 is Screen.Task -> "That task is no longer here".takeIf { entry.taskId == screen.id }
                 is Screen.Chat -> "That chat is no longer here".takeIf { entry.chat == screen }
-                is Screen.Project, is Screen.Timeline -> {
-                    val id = (screen as? Screen.Project)?.id ?: (screen as Screen.Timeline).id
-                    if (place.project == id) place.project = null
+                is Screen.Channel -> "That channel is no longer here".takeIf { entry.channel == screen.id }
+                is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
+                is Screen.Triage -> "That project is no longer here".takeIf { entry.triage == screen.id }
+                is Screen.GitHub -> "That project is no longer here".takeIf { entry.github == screen.id }
+                is Screen.Sprints -> "That project is no longer here".takeIf { entry.sprints == screen.id }
+                is Screen.Budget -> "You can no longer see that budget".takeIf { entry.budget == screen.id }
+                Screen.Rates -> "You can no longer see the rates".takeIf { entry.destination.hasRoute<RatesRoute>() }
+                is Screen.Settings -> "That project is no longer here".takeIf { entry.settings == screen.id }
+                is Screen.Documents -> "That project is no longer here".takeIf { screen.id == entry.documents || screen.id == entry.filesOf }
+                is Screen.Timeline -> "That project is no longer here".takeIf { entry.timeline == screen.id }
+                is Screen.Project -> {
+                    if (place.project == screen.id) place.project = null
                     null
                 }
                 else -> null
             } ?: return@collect
             nav.popBackStack()
+            // A file of the project lies over its documents.
+            if (screen is Screen.Documents && nav.currentBackStackEntry?.documents == screen.id) nav.popBackStack()
             actions.say(gone)
         }
     }
@@ -336,8 +540,10 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
     LaunchedEffect(target, session.workspaces) {
         val to = target ?: return@LaunchedEffect
         if (to.workspace != session.workspace) {
-            // Opened there, this starts over. Right after a start the other workspaces are not known yet.
-            if (session.workspaces.none { it.id == to.workspace }) delay(WORKSPACES_MS)
+            // Opened there, this starts over. One that was just joined is asked for, which needs a connection.
+            if (session.workspaces.none { it.id == to.workspace }) {
+                withTimeoutOrNull(WORKSPACES_MS) { loomis.session.first { it is Session.SignedIn && it.link == Link.Online } }
+            }
             val refused = loomis.call(Call.SwitchWorkspace(to.workspace)).error ?: return@LaunchedEffect
             if (!tapped.compareAndSet(to, null)) return@LaunchedEffect
             return@LaunchedEffect actions.refuse(refused)
@@ -366,7 +572,22 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             task != null -> go.task(task)
         }
     }
-    val alerts = LocalPhone.current.alerts
+    // A call that was just joined, made or answered is shown.
+    val taken by calling.taken.collectAsStateWithLifecycle()
+    LaunchedEffect(taken) { if (calling.own.value != null) go.call() }
+    val own by calling.own.collectAsStateWithLifecycle()
+    val onCall = nav.currentBackStackEntryAsState().value?.destination?.ofCall == true
+    val seesCall by rememberUpdatedState(onCall)
+    LaunchedEffect(calling) { calling.news.collect { if (!it.shows || !seesCall) actions.say(it.text) } }
+    // Under a sheet the card would not be seen, so Android shows its own then.
+    LifecycleStartEffect(ringer) {
+        val looks = scope.launch { snapshotFlow { actions.sheets.isEmpty() }.collect { ringer.inApp.value = it } }
+        onStopOrDispose {
+            looks.cancel()
+            ringer.inApp.value = false
+        }
+    }
+    val alerts = phone.alerts
     LaunchedEffect(session.loaded) {
         if (!session.loaded || alerts?.unasked != true) return@LaunchedEffect
         // After the first look around.
@@ -374,8 +595,21 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
         snapshotFlow { sheets.open }.first { it == null }
         if (alerts.unasked) sheets.show(Over.Alerts)
     }
+    val update by loomis.update.collectAsStateWithLifecycle()
+    val wantsQuiet by rememberUpdatedState(session.me.presence == Presence.DoNotDisturb)
+    var askedAbout by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(update, session.loaded) {
+        val found = update?.takeIf { session.loaded && it.asks && it.version != askedAbout } ?: return@LaunchedEffect
+        delay(ASK_MS)
+        // Not over a call or one that rings, nor to someone who wants quiet: it stays on Today until then.
+        combine(snapshotFlow { sheets.open == null && !wantsQuiet }, calling.own, ringer.rings) { free, call, rings ->
+            free && call == null && rings.isEmpty()
+        }.first { it }
+        askedAbout = found.version
+        sheets.show(Over.Update(found))
+    }
 
-    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalEntered provides entered) {
+    CompositionLocalProvider(LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices(me), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
         // What sheets and tabs open with is there before they do, so none of them starts empty and jumps.
@@ -384,7 +618,17 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
             Watch(Screen.Tasks)
             Watch(Screen.Chats)
         }
-        Pages(nav, place)
+        val bar = own.takeIf { !onCall }
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                CallBar(bar)
+                Box(Modifier.weight(1f).then(if (bar != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                    CompositionLocalProvider(LocalCovered provides (bar != null)) { Pages(nav, place) }
+                }
+            }
+            if (bar != null) SmallCall(bar)
+            IncomingCards(ringer, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp))
+        }
         val closed = sheets::closed
         // Another sheet of the same kind is a new one.
         key(sheets.open) {
@@ -392,16 +636,41 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
                 null -> Unit
                 Over.Account -> AccountSheet(prefs, closed)
                 Over.Email -> EmailSheet(closed)
+                is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
+                Over.OwnEmoji -> OwnEmojiSheet(closed)
+                Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
-                is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, closed)
+                is Over.Dates -> DatesSheet(sheet.project, sheet.id, closed)
+                is Over.TaskGit -> TaskGitSheet(sheet.task, closed)
+                is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, sheet.parent, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
                 is Over.Share -> ShareSheet(sheet.task, closed)
+                is Over.Link -> TieSheet(sheet.task, sheet.parent, closed)
                 is Over.Facts -> ProjectFacts(sheet.project, closed)
+                is Over.PlanOf -> PlanPicker(sheet.task, sheet.kind, closed)
+                is Over.SprintOf -> SprintPicker(sheet.task, closed)
+                is Over.Plan -> PlanSheet(sheet.project, sheet.id, closed)
+                is Over.NewPlan -> NewPlanSheet(sheet.project, sheet.kind, sheet.into, closed)
                 Over.People -> PeopleSheet(closed)
+                Over.Saved -> KeptSheet(null, null, closed)
                 Over.NewChannel -> ChannelSheet(closed)
+                Over.CallPeople -> CallPeopleSheet(closed)
                 Over.NewProject -> ProjectSheet(projectDraft, closed)
+                Over.InvitePeople -> InvitePeopleSheet(closed)
+                Over.InviteLink -> InviteLinkSheet(closed)
+                Over.NewWorkspace -> NewWorkspaceSheet(closed)
                 Over.Switch -> SwitchSheet(closed)
+                is Over.Update -> UpdateSheet(sheet.found, closed)
                 Over.Alerts -> if (alerts != null) AlertsSheet(alerts, closed)
+                is Over.Join -> JoinSheet(sheet.channel, closed)
+                is Over.Invite -> InviteSheet(sheet.channel, closed)
+                is Over.Someone -> PersonSheet(sheet.user, sheet.channel, closed)
+                Over.Outputs -> OutputsSheet(closed)
+                Over.Camera -> CameraSheet(closed)
+                Over.RingsFrom -> RingsFromSheet(closed)
+                is Over.Doubt -> DoubtSheet(sheet.person, sheet.status, {
+                    ring { if (sheet.into == null) calling.call(sheet.person.id, sheet.person.name) else calling.invite(sheet.into.first, sheet.into.second) }
+                }, closed)
             }
         }
     }
@@ -409,7 +678,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, tapped: MutableStateF
 
 /** Where a person is among the tabs. */
 @Stable
-internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, project: String? = null, activity: Boolean = false) {
+internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, project: String? = null, activity: Boolean = false, mine: Boolean = true) {
     private var shown by mutableStateOf(tab)
     var tab: Tab
         get() = shown
@@ -418,23 +687,57 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Mine, proje
             shown = next
         }
     var view by mutableStateOf(view)
+
+    /** Tasks shows your own ones instead of a project. */
+    var mine by mutableStateOf(mine)
     var project by mutableStateOf(project)
 
     /** Chat shows what happened instead of the chats. */
     var activity by mutableStateOf(activity)
+
+    /** What the page in view puts in the place of the button that adds something, while it has other things to do. */
+    var instead by mutableStateOf<(@Composable () -> Unit)?>(null)
 
     /** The day in view on Time, where time is logged from there. */
     var day by mutableStateOf<Int?>(null)
 
     companion object {
         val Saver = listSaver<Place, String>(
-            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString()) },
-            { (tab, view, project, activity) -> Place(Tab.valueOf(tab), TaskView.valueOf(view), project.ifEmpty { null }, activity.toBoolean()) },
+            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString(), it.mine.toString()) },
+            { saved ->
+                // An earlier version may have kept it, with a view that is gone and without the last part.
+                val (tab, view, project, activity) = saved
+                Place(Tab.valueOf(tab), TaskView.entries.find { it.name == view } ?: TaskView.Board, project.ifEmpty { null }, activity.toBoolean(), saved.getOrNull(4) != "false")
+            },
         )
     }
 }
 
+/** Under this name an open chat finds the message it is to show next. */
+private const val JUMP = "jump"
+
+/** How to get to a chat: on a page of its own, to a message on the page that is open, or not at all. */
+internal enum class Way { Page, Jump, Stay }
+
+/** The way to [chat], and to the message [at] in it, while [top] is open. */
+internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat != top) Way.Page else if (at != null) Way.Jump else Way.Stay
+
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
+private val NavBackStackEntry.timeline: String? get() = if (destination.hasRoute<TimelineRoute>()) toRoute<TimelineRoute>().project else null
+private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
+private val NavBackStackEntry.github: String? get() = if (destination.hasRoute<GitHubRoute>()) toRoute<GitHubRoute>().project else null
+private val NavBackStackEntry.triage: String?
+    get() = when {
+        destination.hasRoute<TriageRoute>() -> toRoute<TriageRoute>().project
+        destination.hasRoute<TemplatesRoute>() -> toRoute<TemplatesRoute>().project
+        else -> null
+    }
+private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
+private val NavBackStackEntry.filesOf: String? get() = if (destination.hasRoute<FilesRoute>()) toRoute<FilesRoute>().project else null
+private val NavBackStackEntry.sprints: String? get() = if (destination.hasRoute<SprintsRoute>()) toRoute<SprintsRoute>().project else null
+private val NavBackStackEntry.budget: String? get() = if (destination.hasRoute<BudgetRoute>()) toRoute<BudgetRoute>().project else null
+private val NavBackStackEntry.settings: String? get() = if (destination.hasRoute<SettingsRoute>()) toRoute<SettingsRoute>().project else null
+private val NavBackStackEntry.channel: String? get() = if (destination.hasRoute<ChannelRoute>()) toRoute<ChannelRoute>().id else null
 private val NavBackStackEntry.chat: Screen.Chat? get() = if (destination.hasRoute<ChatRoute>()) toRoute<ChatRoute>().let { Screen.Chat(it.channel, it.thread) } else null
 
 /** Pages slide over the tabs from the side and back out. The timer opens out of its place above the bar. */
@@ -448,6 +751,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         Modifier.fillMaxSize(),
         enterTransition = {
             if (targetState.destination.hasRoute<TimerRoute>()) EnterTransition.None
+            else if (targetState.destination.hasRoute<CallRoute>()) slideInVertically(tween(200, easing = Glide)) { far } + fadeIn(tween(200, easing = Glide))
             else slideInHorizontally(tween(280, easing = Glide)) { far } + fadeIn(tween(280, easing = Glide))
         },
         exitTransition = { ExitTransition.KeepUntilTransitionsFinished },
@@ -458,9 +762,42 @@ private fun Pages(nav: NavHostController, place: Place) {
     ) {
         composable<MainRoute> { Main(place) }
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
-        composable<ChatRoute> { entry -> entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread) } }
+        composable<TimelineRoute> { TimelinePage(it.toRoute<TimelineRoute>().project) }
+        composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
+        composable<TriageRoute> { TriagePage(it.toRoute<TriageRoute>().project) }
+        composable<TemplatesRoute> { TemplatesPage(it.toRoute<TemplatesRoute>().project) }
+        composable<GitHubRoute> { GitHubPage(it.toRoute<GitHubRoute>().project) }
+        composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
+        composable<StorageRoute> { StoragePage() }
+        composable<StoredRoute> { StoredPage(LoomisJson.decodeFromString(it.toRoute<StoredRoute>().listing)) }
+        composable<SprintsRoute> { SprintsPage(it.toRoute<SprintsRoute>().project) }
+        composable<BudgetRoute> { BudgetPage(it.toRoute<BudgetRoute>().project) }
+        composable<RatesRoute> { RatesPage() }
+        composable<InsightsRoute> { InsightsPage(it.toRoute<InsightsRoute>().project) }
+        composable<ProjectsRoute> { ProjectsPage() }
+        composable<SettingsRoute> { SettingsPage(it.toRoute<SettingsRoute>().project) }
+        composable<PeopleRoute> { PeoplePage() }
+        composable<MemberRoute> { MemberPage(it.toRoute<MemberRoute>().user) }
+        composable<RolesRoute> { RolesPage() }
+        composable<RoleRoute> { entry -> entry.toRoute<RoleRoute>().let { RolePage(it.id, it.from) } }
+        composable<ProfileRoute> { ProfilePage() }
+        composable<DevicesRoute> { DevicesPage() }
+        composable<WorkspaceRoute> { WorkspacePage() }
+        composable<SecurityRoute> { SecurityPage() }
+        composable<AuditRoute> { AuditPage() }
+        composable<ConnectionsRoute> { ConnectionsPage() }
+        composable<ChatRoute> { entry ->
+            val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
+            entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }
+        }
+        composable<ChannelRoute> { ChannelPage(it.toRoute<ChannelRoute>().id) }
+        composable<DecisionsRoute> { DecisionsPage() }
         composable<SearchRoute> { SearchPage() }
+        composable<HuntRoute> { HuntPage(it.toRoute<HuntRoute>().channel) }
         composable<TimerRoute> { TimerPage(transition) }
+        composable<CallRoute> { CallPage() }
+        composable<WatchRoute> { WatchPage(it.toRoute<WatchRoute>().user) }
+        composable<FilesRoute> { entry -> entry.toRoute<FilesRoute>().let { FilesPage(LoomisJson.decodeFromString(FileList, it.files), it.at, it.task, it.project, it.page) } }
     }
 }
 
@@ -501,7 +838,7 @@ private fun Main(place: Place) {
             Modifier.align(Alignment.BottomCenter).onSizeChanged { bars = it.height }
                 .background(Brush.verticalGradient(0f to ground.copy(alpha = 0f), 0.3f to ground)),
         ) {
-            Dock(place.tab)
+            place.instead?.invoke() ?: Dock(place.tab)
             Bar(place.tab) {
                 haptics.tick()
                 if (it == place.tab) top++ else place.tab = it
@@ -579,7 +916,7 @@ private fun Bar(tab: Tab, onPick: (Tab) -> Unit) {
                 val from = min(front.value, back.value)
                 val far = max(front.value, back.value)
                 drawRoundRect(
-                    colors.info.fill,
+                    colors.ownBubble,
                     Offset(each * from, 0f),
                     Size(each * (far - from + 1f), size.height),
                     CornerRadius(size.height / 2),
@@ -598,7 +935,7 @@ private fun Bar(tab: Tab, onPick: (Tab) -> Unit) {
                 Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 Alignment.CenterHorizontally,
             ) {
-                val tint by animateColorAsState(if (on) colors.info.text else colors.quiet, moving.defaultEffectsSpec())
+                val tint by animateColorAsState(if (on) Color.White else colors.quiet, moving.defaultEffectsSpec())
                 val size by animateFloatAsState(if (on) 1.08f else 1f, moving.bouncySpec())
                 Box(Modifier.size(40.dp, 26.dp), Alignment.Center) {
                     Icon(

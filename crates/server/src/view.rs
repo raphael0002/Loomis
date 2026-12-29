@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use domain::{
     Action, Actor, ChannelId, ChannelKind, Level, Permission, ProjectId, ProjectRole, Rights,
     RoleId, RoleKind, Room, Target, UserId, Visibility, allowed, can, can_approve_week, can_invite,
-    can_post, can_read_channel, can_see_online, can_view_emails, can_view_members, reaches,
+    can_moderate_channel, can_post, can_read_channel, can_see_online, can_time_out,
+    can_view_emails, can_view_members, reaches,
 };
 use protocol::{Change, Row, usual_week};
 use uuid::Uuid;
@@ -97,7 +98,8 @@ impl View {
     }
 
     /// `row` as this member may read it, or `None`: guests get colleagues' rows without email and
-    /// hours, and a message from elsewhere does not say where to who does not read there.
+    /// hours, a message from elsewhere does not say where to who does not read there, and a secret
+    /// poll names nobody else.
     pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
         if !self.sees(&row) {
             return None;
@@ -115,6 +117,14 @@ impl View {
             && !self.sees_channel(shared.channel)
         {
             shared.channel = ChannelId::from_uuid(Uuid::nil());
+        }
+        if let Row::Message(message) = &mut row
+            && let Some(poll) = &mut message.poll
+            && poll.secret
+        {
+            for option in &mut poll.options {
+                option.users.retain(|user| *user == self.actor.user);
+            }
         }
         Some(row)
     }
@@ -134,6 +144,9 @@ impl View {
             Row::Milestone(milestone) => self.sees_project(milestone.project),
             Row::Attachment(attachment) => self.sees_project(attachment.project),
             Row::Purged(purged) => self.sees_project(purged.project),
+            Row::FilePurged(file) => self.sees_project(file.project),
+            Row::Folder(folder) => self.sees_project(folder.project),
+            Row::FolderPurged(folder) => self.sees_project(folder.project),
             Row::Repo(repo) => self.sees_project(repo.project),
             Row::GitLink(link) => self.sees_project(link.project),
             Row::Cycle(cycle) => self.sees_project(cycle.project),
@@ -168,19 +181,29 @@ impl View {
             Row::Channel(channel) => self.sees_channel(channel.id),
             Row::ChannelMember(member) => self.sees_channel(member.channel),
             Row::Message(message) => self.sees_channel(message.channel),
-            // Private to its person; in a direct channel the other one sees what was read.
+            // Private to its person; in a direct channel the other one sees what was read, but not
+            // that it was marked unread.
             Row::ChannelRead(read) => {
                 let other = self
                     .channels
                     .get(&read.channel)
                     .and_then(|&(_, other)| other);
-                (read.user == self.actor.user || other == Some(read.user))
+                (read.user == self.actor.user || (other == Some(read.user) && !read.back))
                     && self.sees_channel(read.channel)
             }
             Row::ChannelNotify(row) => self.owns_in(row.user, row.channel),
             Row::SavedMessage(saved) => self.owns_in(saved.user, saved.channel),
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
             Row::WeekNotice(notice) => notice.user == self.actor.user,
+            Row::RingsFrom(row) => row.user == self.actor.user,
+            // Their own words, also when they left the channel since.
+            Row::ScheduledMessage(row) => row.user == self.actor.user,
+            Row::Reminder(row) => self.owns_in(row.user, row.channel),
+            Row::ChannelLayout(row) => row.user == self.actor.user,
+            // The person it is about, and whoever can end it.
+            Row::TimeOut(out) => out.user == self.actor.user || can_time_out(&self.actor),
+            Row::ChannelBan(ban) => ban.user == self.actor.user || self.moderates(ban.channel),
+            Row::WorkspaceBan(_) => allowed(&self.actor, Permission::ManageMembers),
             Row::Unknown => false,
         }
     }
@@ -199,6 +222,23 @@ impl View {
         self.channels
             .get(&channel)
             .is_some_and(|&(room, _)| can_read_channel(&self.actor, room))
+    }
+
+    /// Whether this member moderates `channel`, also while they are timed out themselves.
+    fn moderates(&self, channel: ChannelId) -> bool {
+        let actor = Actor {
+            timed_out: false,
+            ..self.actor
+        };
+        self.channels
+            .get(&channel)
+            .is_some_and(|&(room, _)| can_moderate_channel(&actor, room))
+    }
+
+    /// The channels whose bans this member gets.
+    pub(crate) fn moderated(&self) -> HashSet<ChannelId> {
+        let channels = self.channels.keys().copied();
+        channels.filter(|&id| self.moderates(id)).collect()
     }
 
     pub(crate) fn posts_in(&self, channel: ChannelId) -> bool {
@@ -244,6 +284,8 @@ impl View {
                 member.user == self.actor.user
                     || (self.actor.kind.guest() && self.sees_channel(member.channel))
             }
+            Row::TimeOut(out) => out.user == self.actor.user,
+            Row::ChannelBan(ban) => ban.user == self.actor.user,
             Row::State(_)
             | Row::Issue(_)
             | Row::View(_)
@@ -254,6 +296,9 @@ impl View {
             | Row::Milestone(_)
             | Row::Attachment(_)
             | Row::Purged(_)
+            | Row::FilePurged(_)
+            | Row::Folder(_)
+            | Row::FolderPurged(_)
             | Row::TimeEntry(_)
             | Row::Rate(_)
             | Row::Budget(_)
@@ -280,6 +325,11 @@ impl View {
             | Row::SavedMessage(_)
             | Row::ChatNotice(_)
             | Row::WeekNotice(_)
+            | Row::RingsFrom(_)
+            | Row::ScheduledMessage(_)
+            | Row::Reminder(_)
+            | Row::ChannelLayout(_)
+            | Row::WorkspaceBan(_)
             | Row::Unknown => false,
         })
     }
@@ -292,6 +342,9 @@ impl View {
             Row::Member(member) => leads || member.user == self.actor.user,
             Row::Role(role) => role.id == self.role,
             Row::ProjectMember(member) => member.user == self.actor.user,
+            // A public channel closes and opens with it, and a manager gets who is banned.
+            Row::ChannelBan(ban) => ban.user == self.actor.user,
+            Row::ChannelMember(member) => member.user == self.actor.user && member.manager,
             _ => false,
         }
     }
@@ -392,7 +445,11 @@ async fn channels(
     user: UserId,
 ) -> Result<HashMap<ChannelId, (Room, Option<UserId>)>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT c.id, c.kind, cm.user_id IS NOT NULL AS "member!",
+        r#"SELECT c.id, c.kind, c.writers, cm.user_id IS NOT NULL AS "member!",
+               c.creator_id = $1 AS "made!", coalesce(cm.writes, false) AS "writes!",
+               coalesce(cm.manager, false) AS "manager!",
+               EXISTS (SELECT 1 FROM channel_bans b
+                       WHERE b.channel_id = c.id AND b.user_id = $1) AS "banned!",
                CASE c.first_id WHEN $1 THEN c.second_id ELSE c.first_id END AS other
            FROM channels c
            LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
@@ -402,10 +459,13 @@ async fn channels(
     .fetch_all(&mut **tx)
     .await?;
     let channels = found.into_iter().map(|channel| {
-        let room = Room {
-            kind: chat::channel_kind(&channel.kind)?,
-            member: channel.member,
-        };
+        let room = Room::new(chat::channel_kind(&channel.kind)?, channel.member)
+            .written_by(
+                chat::writers(&channel.writers)?,
+                channel.writes || channel.made,
+            )
+            .managed(channel.manager || channel.made)
+            .banned(channel.banned);
         let other = channel.other.map(UserId::from_uuid);
         Ok((ChannelId::from_uuid(channel.id), (room, other)))
     });

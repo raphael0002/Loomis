@@ -1,10 +1,14 @@
-//! The forms of money: a person's rate, a project's budget and how it bills, and an expense. They
-//! open over Time & budget and over Settings alike, one at a time.
+//! The forms of money: a person's rate, a project's budget and how it bills, and an expense; and
+//! the one that keeps a person out. They open over every page, one at a time.
+mod about;
 mod budget;
 mod expense;
+mod moderate;
 mod rate;
 
-use domain::{Currency, Money, ProjectId};
+use std::rc::Rc;
+
+use domain::{ChannelId, Currency, ProjectId, spent_on};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, MouseDownEvent, Rgba,
     Role, SharedString, Stateful, Subscription, Window,
@@ -15,16 +19,23 @@ use gpui_kit::{
 };
 
 pub(in crate::views) use budget::Start;
-pub(in crate::views) use rate::rates_of;
+pub(in crate::views) use client::report::{rates_of, typed_amount};
+pub(in crate::views) use moderate::Step;
 
 use super::{
     super::{
         Workspace,
         menu::{self, Menu, Side},
+        picker::{
+            field::{DayEvent, DayField},
+            month::Allowed,
+        },
+        planning::today,
     },
     kit,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme,
@@ -41,6 +52,9 @@ pub(in crate::views) const RATE_GONE: &str =
 /// Why a rate stays.
 pub(in crate::views) const RATES_WHY: &str = "Only admins with finance access remove rates.";
 
+/// What a date field says about text that is no day.
+const PICK_A_DAY: &str = "Pick a day, or type one such as Dec 31.";
+
 /// What can be typed in a form.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Name {
@@ -54,6 +68,8 @@ enum Name {
     Category,
     Day,
     Note,
+    Reason,
+    About,
 }
 
 impl Name {
@@ -62,21 +78,44 @@ impl Name {
         match self {
             Self::Cost => ("form-cost", "Cost an hour", "60"),
             Self::Bill => ("form-bill", "Billed an hour", "Optional"),
-            Self::From => ("form-from", "Starts on", "2026-12-31"),
+            Self::From => ("form-from", "Starts on", "Pick a day"),
             Self::Hours => ("form-hours", "Hours budget", "No hours budget"),
             Self::Money => ("form-money", "Money budget", "No money budget"),
             Self::Fee => ("form-fee", "Fee", "12,000"),
             Self::Amount => ("form-amount", "Amount", "125.50"),
             Self::Category => ("form-category", "Category", "Software, travel, printing"),
-            Self::Day => ("form-day", "Day", "2026-12-31"),
+            Self::Day => ("form-day", "Day", "Pick a day"),
             Self::Note => ("form-note", "Note", "Optional"),
+            Self::Reason => ("form-reason", "Reason", "Optional"),
+            Self::About => (
+                "form-about",
+                "What\u{2019}s this call about?",
+                "Sprint review",
+            ),
         }
     }
+
+    /// Which days it takes, if it is a date.
+    fn days(self) -> Option<Allowed> {
+        match self {
+            Self::From => Some(Rc::new(|_| true)),
+            Self::Day => Some(Rc::new(|day| spent_on(day, today()))),
+            _ => None,
+        }
+    }
+}
+
+/// The date field around a form's input, and what listens to it.
+struct Dated {
+    field: Entity<DayField>,
+    _picked: Subscription,
 }
 
 struct Field {
     name: Name,
     input: Entity<InputState>,
+    /// The month under it, for a date.
+    dated: Option<Dated>,
     /// What stood in it when it was filled.
     was: String,
     /// Why it cannot be saved, and the text that is about.
@@ -94,6 +133,8 @@ enum Kind {
     Rate(rate::Rate),
     Budget(budget::Budget),
     Expense(expense::Expense),
+    Moderate(moderate::Moderate),
+    About(ChannelId),
 }
 
 /// The choices a form lists under a button.
@@ -101,6 +142,8 @@ enum Kind {
 enum Pop {
     Person,
     Scope,
+    Length,
+    Wipe,
 }
 
 pub(in crate::views) struct Form {
@@ -119,6 +162,36 @@ pub(in crate::views) struct Form {
 /// What is wrong, field by field.
 type Wrong = Vec<(Name, &'static str)>;
 
+impl Dated {
+    fn new(
+        name: Name,
+        input: Entity<InputState>,
+        days: Allowed,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let (id, label, _) = name.look();
+        let field = cx.new(|cx| DayField::new((id, label), input, days, window, cx));
+        let picked = cx.subscribe_in(
+            &field,
+            window,
+            move |this: &mut Workspace, _, event: &DayEvent, window, cx| match event {
+                DayEvent::Picked => {
+                    if let Some(field) = this.form.as_mut().and_then(|form| form.field(name)) {
+                        field.error = None;
+                    }
+                    cx.notify();
+                }
+                DayEvent::Enter => this.save_form(window, cx),
+            },
+        );
+        Self {
+            field,
+            _picked: picked,
+        }
+    }
+}
+
 impl Form {
     fn new(kind: Kind, names: &[Name], window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let mut fields = Vec::with_capacity(names.len());
@@ -136,13 +209,22 @@ impl Form {
                         }
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.save_form(window, cx),
-                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    // A date field says itself what Enter means.
+                    InputEvent::PressEnter { .. } if name.days().is_none() => {
+                        this.save_form(window, cx);
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {
+                        cx.notify();
+                    }
                 },
             );
+            let dated = name
+                .days()
+                .map(|days| Dated::new(name, input.clone(), days, window, cx));
             fields.push(Field {
                 name,
                 input,
+                dated,
                 was: String::new(),
                 error: None,
                 _typed: typed,
@@ -182,6 +264,9 @@ impl Form {
     fn put(&mut self, name: Name, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(field) = self.field(name) {
             field.error = None;
+            if let Some(dated) = &field.dated {
+                dated.field.update(cx, |day, cx| day.mark_wrong(false, cx));
+            }
             let input = field.input.clone();
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -197,26 +282,32 @@ impl Form {
         self.fields.iter().any(|field| field.typed(cx))
     }
 
+    /// Whether a date field shows its month.
+    fn month_open(&self, cx: &App) -> bool {
+        let mut dates = self.fields.iter().filter_map(|field| field.dated.as_ref());
+        dates.any(|dated| dated.field.read(cx).is_open())
+    }
+
     /// Whether closing it would lose something.
     fn touched(&self, cx: &App) -> bool {
         self.changed || self.typed_in(cx)
+    }
+
+    /// What closing it now would lose. An open menu of it closes first.
+    pub(in crate::views) fn unsaved(&self, cx: &App) -> Option<&'static str> {
+        let lost = self.touched(cx) && self.menu.kind().is_none();
+        lost.then_some(match self.kind {
+            Kind::Rate(_) => "this rate",
+            Kind::Budget(_) => "this budget",
+            Kind::Expense(_) => "this expense",
+            Kind::Moderate(_) | Kind::About(_) => "what you wrote",
+        })
     }
 
     fn focus(&self, name: Name, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(field) = self.fields.iter().find(|field| field.name == name) {
             field.input.update(cx, |input, cx| input.focus(window, cx));
         }
-    }
-}
-
-/// An amount as someone would type it: `1,250` or `75.50`.
-fn typed_amount(money: Money) -> String {
-    let text = money.to_string();
-    let amount = text.split_once(' ').map_or(text.as_str(), |(at, _)| at);
-    match amount.split_once('.') {
-        // Whole units need no minor digits.
-        Some((whole, minor)) if minor.bytes().all(|digit| digit == b'0') => whole.to_owned(),
-        _ => amount.to_owned(),
     }
 }
 
@@ -261,6 +352,11 @@ impl Workspace {
             Kind::Rate(_) => self.save_rate(cx),
             Kind::Budget(_) => self.save_budget(window, cx),
             Kind::Expense(_) => self.save_expense(cx),
+            Kind::Moderate(_) => self.save_moderation(cx),
+            Kind::About(channel) => {
+                let channel = *channel;
+                self.save_about(channel, cx)
+            }
         };
         match saved {
             Ok(true) => {
@@ -278,6 +374,9 @@ impl Workspace {
         for (name, why) in wrong {
             if let Some(field) = form.field(*name) {
                 field.error = Some(((*why).into(), field.input.read(cx).value()));
+                if let Some(dated) = &field.dated {
+                    dated.field.update(cx, |day, cx| day.mark_wrong(true, cx));
+                }
             }
         }
         if let Some((first, _)) = wrong.first() {
@@ -327,6 +426,8 @@ pub(in crate::views) fn layer(
         Kind::Rate(_) => this.may_rates(),
         Kind::Budget(budget) => budget.may(this),
         Kind::Expense(expense) => expense.may(this),
+        Kind::Moderate(moderate) => moderate.may(this),
+        Kind::About(channel) => this.may_speak(*channel),
     };
     if !may {
         return None;
@@ -336,6 +437,8 @@ pub(in crate::views) fn layer(
         Kind::Rate(rate) => rate::render(this, (form, rate), &page, window, cx),
         Kind::Budget(budget) => budget::render(this, (form, budget), &page, window, cx),
         Kind::Expense(expense) => expense::render(this, (form, expense), &page, window, cx),
+        Kind::Moderate(it) => moderate::render(this, (form, it), &page, window, cx),
+        Kind::About(_) => about::render(form, &page, window, cx),
     })
 }
 
@@ -348,11 +451,22 @@ struct Frame {
     save: &'static str,
 }
 
+/// A form's fields, under one another, for [`frame`].
+fn fields(page: &PageColors) -> Scroller {
+    Scroller::new("form-fields", Role::Group, "Fields", page.menu)
+        .px(px(20.))
+        .pt(px(16.))
+        .pb(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+}
+
 /// The dialog of a form: its title, `body`, then `extra`, Cancel and the main button.
 fn frame(
     form: &Form,
     about: Frame,
-    body: Div,
+    fields: Scroller,
     extra: Option<AnyElement>,
     page: &PageColors,
     window: &Window,
@@ -389,15 +503,6 @@ fn frame(
                 .bg(transparent_black())
                 .child(ui::icon(Icon::Cancel, 15., page.mu)),
         );
-    let fields = div()
-        .id("form-fields")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px(px(20.))
-        .pt(px(16.))
-        .pb(px(20.))
-        .child(body.flex().flex_col().gap(px(16.)));
     let foot = div()
         .flex()
         .items_center()
@@ -426,7 +531,7 @@ fn frame(
         width: 520.,
         top: 0.08,
         // A menu may reach past the dialog; a press on it is not a press beside the dialog.
-        stays: form.touched(cx) || form.menu.kind().is_some(),
+        stays: form.touched(cx) || form.menu.kind().is_some() || form.month_open(cx),
     };
     dialog.show(&form.ends, body, page, window, cx)
 }
@@ -469,12 +574,29 @@ fn field(
     } else {
         page.b2
     };
-    let input = Input::new(&field.input)
-        .aria_label(title)
-        .appearance(false)
-        .px_0()
-        .py_0()
-        .text_size(px(13.5));
+    let shown = if let Some(dated) = &field.dated {
+        dated.field.clone().into_any_element()
+    } else {
+        let input = Input::new(&field.input)
+            .aria_label(title)
+            .appearance(false)
+            .px_0()
+            .py_0()
+            .text_size(px(13.5));
+        let unit = unit.map(|unit| {
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(page.mu)
+                .child(unit)
+        });
+        kit::field_box(page)
+            .debug_selector(move || selector.to_owned())
+            .border_color(edge)
+            .child(div().flex_1().min_w_0().child(input))
+            .children(unit)
+            .into_any_element()
+    };
     let under = match (&field.error, help) {
         (Some((error, _)), _) => Some((error.clone(), page.bad_fg, Role::Alert)),
         (None, Some(help)) => Some((help, page.mu, Role::Label)),
@@ -487,19 +609,7 @@ fn field(
         .flex_col()
         .gap(px(6.))
         .child(label(title))
-        .child(
-            kit::field_box(page)
-                .debug_selector(move || selector.to_owned())
-                .border_color(edge)
-                .child(div().flex_1().min_w_0().child(input))
-                .children(unit.map(|unit| {
-                    div()
-                        .flex_none()
-                        .text_size(px(12.5))
-                        .text_color(page.mu)
-                        .child(unit)
-                })),
-        )
+        .child(shown)
         .children(under.map(|(text, ink, role)| {
             hint(text.clone(), ink)
                 .id(selector)
@@ -570,10 +680,8 @@ fn choice(
                 form.menu.step(forward, window, cx);
             }
         };
-        let list = div()
-            .id(id)
-            .max_h(px(300.))
-            .overflow_y_scroll()
+        let list = Scroller::new(format!("{id}-rows"), Role::Group, title, page.menu)
+            .most(px(300.))
             .children(rows);
         let panel = menu::panel(title, 240., page, walk, cx).child(list);
         let close = cx.listener(|this, _: &MouseDownEvent, window, cx| {

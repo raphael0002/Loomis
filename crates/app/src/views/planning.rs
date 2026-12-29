@@ -1,32 +1,25 @@
 //! Labels, parent, milestone, due date and estimate; archive, restore and purge; attachments.
 //! Views and view state only: the rules come from `domain`, every write goes through the engine.
-use crate::keys::hint;
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::scale::px;
-use client::AuthError;
 use domain::{
-    ATTACHMENT_MAX_BYTES, Action, AttachmentId, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId,
-    LabelId, MilestoneId, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, estimate,
-    issue_labels, label_name, milestone_name, parse_dates, phase,
+    Action, CYCLE_DAYS_MAX, CycleId, Day, IssueId, LabelId, MilestoneId, MilestoneKind, Reach,
+    SortKey, Target, can, can_purge, creates_cycle, cycle_dates, day_clock_text, due_as, estimate,
+    is_late, issue_labels, label_name, milestone_name, milestone_reach, parse_dates,
 };
-use gpui_kit::{
-    AnyElement, FocusHandle, FontWeight, PathPromptOptions, Role, SharedString, Window, div,
-    prelude::*,
-};
+use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
 
 use super::{
-    AttachFile, SetMilestoneTarget, Workspace,
+    SetMilestoneTarget, Workspace,
     confirm::{self, Question},
     panel::{Aim, Property},
     picker::{Choice, Picker, Typed, Value},
-    sidebar::control,
     sprints::sprint_name,
 };
-use crate::{icons::Icon, shell, theme, ui, ui::tokens};
-use gpui_kit::component::button::ButtonVariants as _;
+use crate::{icons::Icon, keys::hint, theme};
 
 pub(super) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -117,26 +110,63 @@ pub(super) fn ms_at(day: Day, minute: u16) -> Option<i64> {
     Some(at.ok()?.timestamp().as_millisecond())
 }
 
+/// "Until tomorrow" is over at eight in the morning, in minutes.
+const MORNING: u16 = 8 * 60;
+
+/// When the morning after `now_ms` begins.
+pub(super) fn morning_after(now_ms: i64) -> i64 {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    ms_at(day_at(now_ms).plus(1), MORNING).unwrap_or(now_ms + DAY_MS)
+}
+
+/// The day of a time given alone: today, or tomorrow once it has passed.
+pub(super) fn next_day_at(minute: u16) -> Day {
+    let (today, now) = day_and_minute();
+    today.plus(i32::from(minute <= now))
+}
+
+/// The day a task's due date counts as right now, see [`due_as`].
+pub(super) fn due_now(issue: &IssueRow) -> Option<Day> {
+    due_as(issue.due, issue.due_minute, day_and_minute())
+}
+
 /// Now in the workspace's time zone; this computer's before the first sync.
 pub(super) fn now() -> jiff::ZonedDateTime {
     zoned(jiff::Timestamp::from_millisecond(client::now_ms()).unwrap_or_default())
 }
 
-/// "09:05": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
-pub(super) fn clock_at(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).map_or_else(
-        |_| String::new(),
-        |at| zoned(at).strftime("%H:%M").to_string(),
-    )
+/// Today and the minutes since its midnight, on the workspace's clock.
+pub(super) fn day_and_minute() -> (Day, u16) {
+    let now = now();
+    (day_of(&now).unwrap_or_else(today), minute_of(&now))
 }
 
-/// "4:10 pm": the workspace's wall clock at `ms`, as a conversation says it
-/// (`Inbox.dc.html:184`); empty if it can't be read.
-pub(super) fn chat_clock_at(ms: i64) -> String {
+/// "Jan 15", or "Jan 15, 5:00 pm" when it is due at a time.
+pub(super) fn due_text(due: (Day, Option<u16>), today: Day) -> String {
+    let (day, minute) = due;
+    let day = date_text(day, today);
+    match minute {
+        Some(minute) => format!("{day}, {}", day_clock_text(minute)),
+        None => day,
+    }
+}
+
+/// "9:05 am": the workspace's wall clock at `ms` (since 1970); empty if it can't be read.
+pub(super) fn clock_at(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(
         |_| String::new(),
         |at| zoned(at).strftime("%-I:%M %P").to_string(),
     )
+}
+
+/// "2:20 pm" today, and "2:20 pm on 4 Jan" on another day.
+pub(crate) fn moment(ms: i64) -> String {
+    let (day, today) = (day_at(ms), today());
+    if day == today {
+        clock_at(ms)
+    } else {
+        format!("{} on {}", clock_at(ms), date_text(day, today))
+    }
 }
 
 /// A conversation's day divider: "Today", "Yesterday", or "Wednesday, Dec 9".
@@ -172,9 +202,14 @@ pub(super) fn day_at(ms: i64) -> Day {
 
 /// Minutes after midnight on the workspace's clock at `ms`.
 pub(super) fn minute_of_day(ms: i64) -> Option<u16> {
-    let clock = clock_at(ms);
-    let (hours, minutes) = clock.split_once(':')?;
-    Some(hours.parse::<u16>().ok()? * 60 + minutes.parse::<u16>().ok()?)
+    let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(minute_of(&zoned(at)))
+}
+
+/// Minutes after midnight at `at`.
+fn minute_of(at: &jiff::ZonedDateTime) -> u16 {
+    let minute = i32::from(at.hour()) * 60 + i32::from(at.minute());
+    u16::try_from(minute).unwrap_or_default()
 }
 
 /// Today in the workspace's time zone; this computer's before the first sync.
@@ -195,9 +230,10 @@ pub(super) fn day_text(day: Day, today: Day) -> String {
 
 /// How far off a due date is, as the sheet says it beside the date, and whether that is late:
 /// "Completed" once the work is closed, else "Due today", "In 3 days" or "Overdue by 1 day"
-/// (`Main.dc.html:436`).
-pub(super) fn due_note(due: Day, today: Day, closed: bool) -> (String, bool) {
-    let left = due.days() - today.days();
+/// (`Main.dc.html:436`). Due at a time, it is overdue from that minute on.
+pub(super) fn due_note(due: (Day, Option<u16>), now: (Day, u16), closed: bool) -> (String, bool) {
+    let left = due.0.days() - now.0.days();
+    let late = is_late(due.0, due.1, now) && !closed;
     let days = |n: i32| {
         if n == 1 {
             "1 day".to_owned()
@@ -207,11 +243,12 @@ pub(super) fn due_note(due: Day, today: Day, closed: bool) -> (String, bool) {
     };
     let note = match left {
         _ if closed => "Completed".to_owned(),
+        0 if late => "Overdue".to_owned(),
         0 => "Due today".to_owned(),
         left if left < 0 => format!("Overdue by {}", days(-left)),
         left => format!("In {}", days(left)),
     };
-    (note, left < 0 && !closed)
+    (note, late)
 }
 
 /// A sprint as the sheet names it: "Sprint 14 · Dec 7 – 20", or "Sprint 15 · Dec 21 – Jan 3"
@@ -237,6 +274,26 @@ pub(super) fn long_date(day: Day) -> String {
     let (year, month, date) = day.ymd();
     let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
     format!("{} {date}, {year}", LONG_MONTHS[index.min(11)])
+}
+
+/// "Thursday, December 24", with the year when it is not this one.
+pub(super) fn full_date(day: Day) -> String {
+    let (year, month, date) = day.ymd();
+    let name = WEEKDAYS[usize::try_from(weekday(day)).unwrap_or(0).min(6)];
+    if year == today().ymd().0 {
+        let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+        format!("{name}, {} {date}", LONG_MONTHS[index.min(11)])
+    } else {
+        format!("{name}, {}", long_date(day))
+    }
+}
+
+/// "Thu, Dec 24, 2026", as a date field holds it; [`domain::parse_day`] reads it back.
+pub(super) fn field_date(day: Day) -> String {
+    let (year, month, date) = day.ymd();
+    let name = WEEKDAYS[usize::try_from(weekday(day)).unwrap_or(0).min(6)];
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+    format!("{}, {} {date}, {year}", &name[..3], MONTHS[index.min(11)])
 }
 
 /// "Jan 15", with the year when it is not this one.
@@ -286,18 +343,12 @@ fn offer_label(query: &str) -> Option<String> {
         .map(|name| format!("Create label “{name}”"))
 }
 
-fn offer_milestone(query: &str) -> Option<String> {
-    milestone_name(query)
-        .ok()
-        .map(|name| format!("Create milestone “{name}”"))
-}
-
-/// "Cycle 3, Jan 5 to Jan 18", or by its own name; "Cycle …" until the server numbers it.
+/// "Sprint 3, Jan 5 to Jan 18", or by its own name; "Sprint …" until the server numbers it.
 pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
     let name = match cycle.number {
         _ if !cycle.name.is_empty() => cycle.name.clone(),
-        0 => "Cycle …".to_owned(),
-        number => format!("Cycle {number}"),
+        0 => "Sprint …".to_owned(),
+        number => format!("Sprint {number}"),
     };
     format!(
         "{name}, {} to {}",
@@ -306,7 +357,7 @@ pub(super) fn cycle_text(cycle: &CycleRow, today: Day) -> String {
     )
 }
 
-/// A cycle's first and last day, typed as "today to 2027-01-10".
+/// A cycle's first and last day, typed as "today to Jan 10".
 fn typed_cycle(text: &str, today: Day) -> Option<(Day, Day)> {
     let dates = parse_dates(text, today).ok()?;
     let days = dates.start.zip(dates.target)?;
@@ -318,7 +369,7 @@ fn offer_cycle(query: &str) -> Option<String> {
     let today = today();
     let (starts, ends) = typed_cycle(query, today)?;
     Some(format!(
-        "Create a cycle from {} to {}",
+        "Create a sprint from {} to {}",
         day_text(starts, today),
         day_text(ends, today)
     ))
@@ -353,26 +404,6 @@ pub(super) fn plain(label: impl Into<SharedString>, value: Value) -> Choice {
     }
 }
 
-/// A picked file, read whole; refused when too big to send.
-fn read_attachment(path: &Path) -> Result<Vec<u8>, &'static str> {
-    let unreadable = "it could not be read";
-    let size = std::fs::metadata(path).map_err(|_| unreadable)?.len();
-    if size > u64::try_from(ATTACHMENT_MAX_BYTES).unwrap_or(u64::MAX) {
-        return Err("files can be at most 25 MB");
-    }
-    std::fs::read(path).map_err(|_| unreadable)
-}
-
-fn file_error(error: &AuthError) -> String {
-    match error {
-        AuthError::Server(413) => "files can be at most 25 MB".to_owned(),
-        AuthError::Server(403 | 404) => "you cannot add files to this issue".to_owned(),
-        AuthError::Server(401) => "your session is being renewed, try again".to_owned(),
-        AuthError::Http(_) => "the server could not be reached".to_owned(),
-        other => other.to_string(),
-    }
-}
-
 impl Workspace {
     /// True when the user may take `action` on `issue`, as far as this device knows. Nobody may
     /// in an archived project.
@@ -392,6 +423,83 @@ impl Workspace {
             assignee: issue.assignee,
         };
         can(&actor, action, &target)
+    }
+
+    /// The project's milestones, or its releases that have not gone out, for `issue`.
+    fn planned_options(&self, issue: &IssueRow, kind: MilestoneKind) -> Options {
+        let release = kind == MilestoneKind::Release;
+        let (title, none, current, hint) = if release {
+            let hint = "Type a name to create a release.";
+            ("Release", "No release", issue.release, hint)
+        } else {
+            let hint = "Type a name to create a milestone.";
+            ("Milestone", "No milestone", issue.milestone, hint)
+        };
+        let value = |id| match kind {
+            MilestoneKind::Goal => Value::Milestone(id),
+            MilestoneKind::Release => Value::Release(id),
+        };
+        let mut choices = vec![plain(none, value(None))];
+        choices.extend(
+            self.engine
+                .model()
+                .planned(issue.project, kind)
+                .into_iter()
+                .filter(|m| m.released.is_none() || current == Some(m.id))
+                .map(|m| plain(m.name.clone(), value(Some(m.id)))),
+        );
+        let page = if release {
+            "Open releases"
+        } else {
+            "Open milestones"
+        };
+        choices.push(plain(page, Value::OpenPlan(kind)));
+        // Only project managers create them, so only they are offered it.
+        let word = if release { "release" } else { "milestone" };
+        let offer = move |query: &str| {
+            let name = milestone_name(query).ok()?;
+            Some(format!("Create {word} “{name}”"))
+        };
+        let typed = Typed {
+            offer: std::rc::Rc::new(offer),
+            hint,
+        };
+        Options {
+            title,
+            choices,
+            current: Some(value(current)),
+            checked: None,
+            typed: self.may(issue.id, Action::ManageProject).then_some(typed),
+        }
+    }
+
+    /// The date each milestone or release of a project shows in its picker, and whether it is
+    /// late.
+    pub(super) fn plan_dates(
+        &self,
+        issue: IssueId,
+        kind: MilestoneKind,
+    ) -> HashMap<Value, (SharedString, bool)> {
+        let (model, today) = (self.engine.model(), today());
+        let Some(row) = model.issue(issue) else {
+            return HashMap::new();
+        };
+        let tasks = model.tasks_by(kind);
+        let dated = model.planned(row.project, kind).into_iter();
+        dated
+            .filter_map(|m| {
+                let target = m.target?;
+                let of = tasks.get(&m.id).map_or(&[][..], Vec::as_slice);
+                let (done, total) = model.progress_of(of);
+                let late = milestone_reach(kind, (Some(target), m.released), (done, total), today)
+                    == Reach::Late;
+                let value = match kind {
+                    MilestoneKind::Goal => Value::Milestone(Some(m.id)),
+                    MilestoneKind::Release => Value::Release(Some(m.id)),
+                };
+                Some((value, (date_text(target, today).into(), late)))
+            })
+            .collect()
     }
 
     /// The picker for labels, parent, milestone, due date or estimate of issue `id`.
@@ -414,47 +522,25 @@ impl Workspace {
                 }),
             },
             Property::Parent => parent_options(&model, issue),
-            Property::Milestone => {
-                let mut choices = vec![plain("No milestone", Value::Milestone(None))];
-                choices.extend(
-                    model
-                        .milestones(issue.project)
-                        .into_iter()
-                        .map(|m| plain(m.name.clone(), Value::Milestone(Some(m.id)))),
-                );
-                // Only project managers create milestones, so only they are offered it.
-                let typed = Typed {
-                    offer: std::rc::Rc::new(offer_milestone),
-                    hint: "Type a name to create a milestone.",
-                };
-                Options {
-                    title: "Milestone",
-                    choices,
-                    current: Some(Value::Milestone(issue.milestone)),
-                    checked: None,
-                    typed: self.may(id, Action::ManageProject).then_some(typed),
-                }
-            }
+            Property::Milestone => self.planned_options(issue, MilestoneKind::Goal),
+            Property::Release => self.planned_options(issue, MilestoneKind::Release),
             Property::Cycle => {
                 let today = today();
-                let mut choices = vec![plain("No cycle", Value::Cycle(None))];
+                let mut choices = vec![plain("No sprint", Value::Cycle(None))];
                 // Ended and completed cycles are history; only the issue's own stays listed.
                 choices.extend(
                     model
                         .cycles(issue.project)
                         .into_iter()
-                        .filter(|c| {
-                            phase(c.starts, c.ends, c.completed, today) != CyclePhase::Ended
-                                || issue.cycle == Some(c.id)
-                        })
+                        .filter(|c| c.completed.is_none() || issue.cycle == Some(c.id))
                         .map(|c| plain(cycle_text(c, today), Value::Cycle(Some(c.id)))),
                 );
                 let typed = Typed {
                     offer: std::rc::Rc::new(offer_cycle),
-                    hint: "Type its days, such as today to 2027-01-10, to create a cycle.",
+                    hint: "Type its days, such as today to Jan 10, to create a sprint.",
                 };
                 Options {
-                    title: "Cycle",
+                    title: "Sprint",
                     choices,
                     current: Some(Value::Cycle(issue.cycle)),
                     checked: None,
@@ -528,13 +614,13 @@ impl Workspace {
             (ops, full)
         };
         if full {
-            self.show_toast("An issue can have at most 20 labels.", cx);
+            self.show_toast("A task can have at most 20 labels.", cx);
         }
         let count = ops.len();
         if let Some(step) = self.edit(ops, cx)
             && count > 1
         {
-            self.show_undo(format!("Changed labels on {count} issues."), step, cx);
+            self.show_undo(format!("Changed labels on {count} tasks."), step, cx);
         }
     }
 
@@ -570,10 +656,16 @@ impl Workspace {
         self.edit(ops, cx);
     }
 
-    /// A new milestone named `name`, last in the project, set on `ids`.
-    pub(super) fn create_milestone(&mut self, ids: &[IssueId], name: &str, cx: &mut Context<Self>) {
+    /// A new milestone or release named `name`, last in the project, set on `ids`.
+    pub(super) fn create_milestone(
+        &mut self,
+        ids: &[IssueId],
+        kind: MilestoneKind,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(name) = milestone_name(name) else {
-            return self.show_toast("Milestone names are 1 to 80 characters.", cx);
+            return self.show_toast("Names are 1 to 80 characters.", cx);
         };
         let ops = {
             let model = self.engine.model();
@@ -581,7 +673,10 @@ impl Workspace {
                 return;
             };
             let project = first.project;
-            let last = model.milestones(project).last().map(|m| m.sort_key.clone());
+            let last = model
+                .planned(project, kind)
+                .last()
+                .map(|m| m.sort_key.clone());
             let Ok(sort_key) = SortKey::between(last.as_ref(), None) else {
                 return;
             };
@@ -592,11 +687,19 @@ impl Workspace {
                 name: name.to_owned(),
                 target: None,
                 sort_key,
+                description: String::new(),
+                kind,
             }];
+            let inside = Some(Set::To(id));
+            let (milestone, release) = match kind {
+                MilestoneKind::Goal => (inside, None),
+                MilestoneKind::Release => (None, inside),
+            };
             ops.extend(ids.iter().map(|issue| Op::UpdateIssue {
                 id: *issue,
                 patch: IssuePatch {
-                    milestone: Some(Set::To(id)),
+                    milestone,
+                    release,
                     ..IssuePatch::default()
                 },
             }));
@@ -611,9 +714,7 @@ impl Workspace {
         let today = today();
         let Some((starts, ends)) = typed_cycle(text, today) else {
             return self.show_toast(
-                format!(
-                    "A cycle runs 1 to {CYCLE_DAYS_MAX} days: type them as today to 2027-01-10."
-                ),
+                format!("A sprint runs 1 to {CYCLE_DAYS_MAX} days: type them as today to Jan 10."),
                 cx,
             );
         };
@@ -654,7 +755,7 @@ impl Workspace {
             Ok(ops) => {
                 if let Some(step) = self.edit(ops, cx) {
                     let text = format!(
-                        "Created a cycle from {} to {}.",
+                        "Created a sprint from {} to {}.",
                         day_text(starts, today),
                         day_text(ends, today)
                     );
@@ -818,105 +919,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_write(cx) {
-            return;
-        }
-        if !self.may(issue, Action::Comment) {
-            return self.show_toast("You can view this issue but not add files to it.", cx);
-        }
-        Self::pick_and_upload(AttachTo::Issue(issue), "Attach", window, cx);
-    }
-
-    /// Asks for files, then uploads each to `to`, saying how each went.
-    pub(super) fn pick_and_upload(
-        to: AttachTo,
-        prompt: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let _ = this.update(cx, |_, cx| Self::upload_paths(to, paths, cx));
-        })
-        .detach();
-    }
-
-    /// Reads and uploads each file to `to`, one after another, saying how each went.
-    pub(super) fn upload_paths(
-        to: AttachTo,
-        paths: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            for path in paths {
-                let name = path.file_name().map_or_else(
-                    || "file".to_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_attachment(&path) })
-                    .await;
-                let sent = this.update(cx, |this, cx| match read {
-                    Ok(bytes) => {
-                        this.show_toast(format!("Uploading {name}…"), cx);
-                        Some(this.engine.upload(to, name.clone(), bytes))
-                    }
-                    Err(reason) => {
-                        this.show_toast(format!("Could not upload {name}: {reason}."), cx);
-                        None
-                    }
-                });
-                let Ok(Some(sent)) = sent else {
-                    continue;
-                };
-                let outcome = sent.await;
-                // The window may have closed meanwhile; the upload still counts.
-                let _ = this.update(cx, |this, cx| {
-                    let text = match outcome {
-                        Ok(Ok(_)) => format!("Uploaded {name}."),
-                        Ok(Err(error)) => {
-                            format!("Could not upload {name}: {}.", file_error(&error))
-                        }
-                        Err(_) => return,
-                    };
-                    this.show_toast(text, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    /// Asks for a short-lived link to the file and opens it in the browser.
-    pub(super) fn open_attachment(
-        &mut self,
-        id: AttachmentId,
-        name: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let link = self.engine.attachment_link(id);
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = link.await;
-            let _ = this.update(cx, |this, cx| match outcome {
-                Ok(Ok(url)) if shell::browsable(url.as_str()) => cx.open_url(url.as_str()),
-                Ok(Ok(_)) => this.show_toast(format!("Could not open {name}."), cx),
-                Ok(Err(error)) => {
-                    let reason = file_error(&error);
-                    this.show_toast(format!("Could not open {name}: {reason}."), cx);
-                }
-                Err(_) => {}
-            });
-        })
-        .detach();
+        self.pick_files_for(AttachTo::Issue(issue), window, cx);
     }
 }
 
@@ -939,7 +942,7 @@ fn parent_options(model: &client::Model, issue: &IssueRow) -> Options {
         plain(label, Value::Parent(Some(other.id)))
     }));
     Options {
-        title: "Parent issue",
+        title: "Parent task",
         choices,
         current: Some(Value::Parent(issue.parent)),
         checked: None,
@@ -974,7 +977,7 @@ fn due_options(issue: &IssueRow) -> Options {
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_due),
-            hint: "Or type a date as YYYY-MM-DD.",
+            hint: "Or type a date, such as Jan 15.",
         }),
     }
 }
@@ -988,7 +991,7 @@ fn start_options(issue: &IssueRow) -> Options {
         checked: None,
         typed: Some(Typed {
             offer: std::rc::Rc::new(offer_start),
-            hint: "Or type a date as YYYY-MM-DD.",
+            hint: "Or type a date, such as Jan 15.",
         }),
     }
 }
@@ -1054,6 +1057,7 @@ impl Workspace {
                 offer: std::rc::Rc::new(offer_target),
                 hint: "Or type a date as YYYY-MM-DD.",
             })
+            .dated(target, Value::Due, cx)
         });
     }
 
@@ -1096,80 +1100,6 @@ fn labels_op(id: IssueId, labels: Vec<LabelId>) -> Op {
             ..IssuePatch::default()
         },
     }
-}
-
-/// The issue's attachments, as the sheet lists them under its subtasks.
-pub(super) struct Sections {
-    files: Vec<(AttachmentId, SharedString, String)>,
-}
-
-pub(super) fn sections(model: &client::Model, issue: &IssueRow) -> Sections {
-    Sections {
-        files: model
-            .attachments(issue.id)
-            .into_iter()
-            .map(|file| (file.id, file.name.clone().into(), size_text(file.size)))
-            .collect(),
-    }
-}
-
-/// Attachments, each a button, then Attach file; `focus` keeps their Tab stops across frames.
-pub(super) fn render_sections(
-    sections: Sections,
-    focus: &mut HashMap<Uuid, FocusHandle>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let mut handle = |id: Uuid, cx: &mut Context<Workspace>| {
-        focus
-            .entry(id)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone()
-    };
-    let files: Vec<_> = sections
-        .files
-        .into_iter()
-        .map(|(id, name, size)| {
-            let focus = handle(id.as_uuid(), cx);
-            let element = SharedString::from(format!("file-{id}"));
-            let opened = name.clone();
-            control(element, Role::Button, format!("{name}, {size}"), &focus, p)
-                .debug_selector({
-                    let name = name.clone();
-                    move || format!("file-{name}")
-                })
-                .h(px(28.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_attachment(id, opened.clone(), window, cx);
-                }))
-                .child(div().flex_1().truncate().child(name))
-                .child(div().text_color(p.text_muted).child(size))
-        })
-        .collect();
-    // The design has no attachments; they follow the subtasks, headed the same way.
-    div()
-        .id("attachments")
-        .role(Role::List)
-        .aria_label("Attachments")
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens::page(p.mode).tx)
-                .child("Attachments"),
-        )
-        .children(files)
-        .child(div().flex().child(
-            ui::action_button("attach-file", "Attach file", hint("Shift+A"), AttachFile).ghost(),
-        ))
-        .into_any_element()
 }
 
 /// The word "Archived" beside an archived issue in the list and on the board.

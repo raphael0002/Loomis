@@ -1,6 +1,7 @@
 //! Settings' Roles: every role with who holds it, and what the picked one allows. A change waits
 //! as a draft until it is saved, so that it can be read over first; drafts of other roles stay
 //! while moving between them.
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{
@@ -22,9 +23,9 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
-        conversation::initials,
         menu::{self, Mark, Side, Text},
         project_header::avatar_slots,
+        unsaved,
     },
     Open, Section, WALK, kit, menu_rows, people_count, with_menu,
 };
@@ -73,6 +74,20 @@ const GROUPS: [(&str, &[(Permission, &str)]); 5] = [
         &[
             (Permission::PostPublicly, "Post in public channels"),
             (Permission::CreateChannels, "Create channels"),
+            (
+                Permission::TellEveryone,
+                "Tell a whole channel with @everyone",
+            ),
+            (Permission::CallPeople, "Call people"),
+            (Permission::ShareScreen, "Share a screen or camera"),
+            (
+                Permission::ModerateCalls,
+                "Mute, move and disconnect others in calls",
+            ),
+            (
+                Permission::ModeratePeople,
+                "Time people out, ban them from channels and delete messages",
+            ),
         ],
     ),
     (
@@ -345,6 +360,17 @@ impl Workspace {
         }
     }
 
+    fn ask_discard_role(&mut self, id: RoleId, window: &mut Window, cx: &mut Context<Self>) {
+        let what = self.saved_role(id).map_or_else(
+            || "this new role".to_owned(),
+            |role| format!("the changes to \u{201c}{}\u{201d}", role.name),
+        );
+        let yes = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.discard_role(id, window, cx);
+        };
+        unsaved::ask(&what, yes, window, cx);
+    }
+
     fn discard_role(&mut self, id: RoleId, window: &mut Window, cx: &mut Context<Self>) {
         self.roles.drafts.remove(&id);
         self.roles.shown = None;
@@ -412,6 +438,7 @@ impl Workspace {
             name: draft.name.trim().to_owned(),
             description: draft.about.trim().to_owned(),
             rights: draft.rights,
+            known: Some(Permission::COUNT),
         };
         // Roles are never deleted, so a new one has no way back.
         let (sent, step) = self.apply(vec![op], cx);
@@ -543,7 +570,7 @@ fn list_row(
         .focus_visible(|row| row.border_color(FOCUS_RING))
         .when(on, |row| row.bg(hov))
         .hover(move |row| row.bg(hov))
-        .cursor_pointer()
+        .clickable()
         .flex()
         .items_center()
         .gap(px(8.))
@@ -615,7 +642,12 @@ fn new_role(
                         .on_click(pick)
                 })
                 .collect();
-            menu::panel("Start from", 230., page, WALK, cx).child(menu_rows("copy-rows", items))
+            menu::panel("Start from", 230., page, WALK, cx).child(menu_rows(
+                "copy-rows",
+                "Roles",
+                items,
+                page,
+            ))
         },
     )
 }
@@ -851,7 +883,7 @@ fn holders(this: &Workspace, id: RoleId, p: &theme::Palette) -> Option<Stateful<
     let more = holders.len().saturating_sub(SHOWN);
     let faces = holders.iter().take(SHOWN).enumerate();
     let faces = faces.map(|(at, (user, name))| {
-        initials(name, slots.get(user).copied(), 30., 10., p)
+        ui::avatar_plain(name, slots.get(user).copied(), 30., p)
             .border_2()
             .border_color(page.card)
             .when(at > 0, |face| face.ml(px(-7.)))
@@ -911,7 +943,7 @@ fn give(
             let items = takers.into_iter().zip(rows).enumerate();
             let items: Vec<_> = items
                 .map(|(at, ((user, name, has), focus))| {
-                    let slot = slots.get(&user).copied().unwrap_or(at);
+                    let slot = slots.get(&user).map_or(at, |face| face.slot);
                     let text = Text {
                         name,
                         hint: has,
@@ -927,7 +959,12 @@ fn give(
                 })
                 .collect();
             let title = "Their role changes at once";
-            menu::panel(title, 270., page, WALK, cx).child(menu_rows("give-rows", items))
+            menu::panel(title, 270., page, WALK, cx).child(menu_rows(
+                "give-rows",
+                "People",
+                items,
+                page,
+            ))
         },
     ))
 }
@@ -960,7 +997,7 @@ pub(super) fn foot(
         }
     };
     let discard = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-        this.discard_role(id, window, cx);
+        this.ask_discard_role(id, window, cx);
     };
     let save = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.ask_save_role(id, window, cx);

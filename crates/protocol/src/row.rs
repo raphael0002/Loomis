@@ -1,17 +1,18 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, GitLinkId,
-    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
-    LinkedMoves, MembershipStatus, MilestoneId, NotificationId, Order, PlanItem, Priority,
-    ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind,
-    SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
-    WorkflowStateId, WorkspaceRole,
+    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, Folder, FolderId,
+    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
+    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
+    RoleId, RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WebhookId, WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow, LinkState,
-    MessageRow, Provider, SavedMessageRow,
+    ChannelBanRow, ChannelLayoutRow, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow,
+    ChannelRow, ChatNoticeRow, LinkState, MessageRow, Provider, ReminderRow, RingsFromRow,
+    SavedMessageRow, ScheduledMessageRow, TimeOutRow, WorkspaceBanRow,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +94,19 @@ pub enum Row {
     SavedMessage(SavedMessageRow),
     ChatNotice(ChatNoticeRow),
     WeekNotice(WeekNoticeRow),
+    TimeOut(TimeOutRow),
+    ChannelBan(ChannelBanRow),
+    WorkspaceBan(WorkspaceBanRow),
+    RingsFrom(RingsFromRow),
+    ScheduledMessage(ScheduledMessageRow),
+    Reminder(ReminderRow),
+    ChannelLayout(ChannelLayoutRow),
+    /// A removed file that was erased for good; streamed with its project.
+    FilePurged(FilePurgedRow),
+    /// A folder of a project's documents; streamed with its project.
+    Folder(FolderRow),
+    /// A removed folder that was erased for good.
+    FolderPurged(FolderPurgedRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -173,6 +187,9 @@ pub struct IssueRow {
     pub parent: Option<IssueId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<MilestoneId>,
+    /// The milestone of kind release it ships in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<MilestoneId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cycle: Option<CycleId>,
     /// Sorted, each once.
@@ -180,6 +197,9 @@ pub struct IssueRow {
     pub labels: Vec<LabelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<Day>,
+    /// Minutes after midnight on `due`, on the workspace's clock; never without `due`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_minute: Option<u16>,
     /// When work starts; the timeline's bar runs from here to due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Day>,
@@ -236,6 +256,9 @@ pub struct MemberRow {
     /// The hours they agreed to work a week, in minutes.
     #[serde(default = "usual_week")]
     pub week_minutes: u16,
+    /// Their picture; without one they are shown by their initials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
 }
 
 /// The agreed week of someone nobody set another for: 40 hours.
@@ -408,6 +431,7 @@ pub enum ActivityField {
     Labels,
     Parent,
     Milestone,
+    Release,
     Due,
     Estimate,
     Cycle,
@@ -440,6 +464,11 @@ pub struct MilestoneRow {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "unset")]
     pub dates_locked: bool,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub kind: MilestoneKind,
+    /// The day a release went out; `None` while it is planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<Day>,
 }
 
 /// A time box in a project, from its first to its last day. `number` is 0 until the server numbers
@@ -477,11 +506,49 @@ pub struct AttachmentRow {
     pub created_ms: i64,
     #[serde(default)]
     pub archived: bool,
+    /// The folder a document lies in; `None` at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderId>,
+}
+
+/// When it was made is in its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRow {
+    pub id: FolderId,
+    pub project: ProjectId,
+    /// `None` at the top.
+    pub parent: Option<FolderId>,
+    pub name: String,
+    /// In the trash itself. What lies in it is not marked, though it is in the trash too.
+    pub archived: bool,
+}
+
+impl FolderRow {
+    pub fn folder(&self) -> Folder<'_> {
+        Folder {
+            id: self.id,
+            parent: self.parent,
+            name: &self.name,
+            archived: self.archived,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderPurgedRow {
+    pub id: FolderId,
+    pub project: ProjectId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgedRow {
     pub issue: IssueId,
+    pub project: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePurgedRow {
+    pub id: AttachmentId,
     pub project: ProjectId,
 }
 
@@ -519,7 +586,7 @@ pub struct TimeEntryRow {
     pub archived: bool,
 }
 
-fn unset<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn unset<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -594,6 +661,23 @@ pub struct GitLinkRow {
     pub state: GitState,
     /// Server time of the last event, milliseconds since 1970.
     pub updated_ms: i64,
+    /// Taken away from the issue by a person.
+    #[serde(default)]
+    pub archived: bool,
+    /// How the checks on a pull request's newest commit stand; `None` until one is heard of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<GitChecks>,
+}
+
+/// How the checks on a pull request stand, all taken together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GitChecks {
+    Running,
+    Passed,
+    Failed,
+    /// A state from a newer server.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a git link points at.
@@ -718,6 +802,22 @@ pub struct WorkspaceRow {
     pub idle_days: Option<u16>,
     /// The sign-in methods that open it; never empty.
     pub providers: Vec<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
+    /// The number of its look, which is shown when it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
+    /// Its own emoji, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emoji: Vec<WorkspaceEmoji>,
+}
+
+/// A small picture that messages and reactions carry as ":name:".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceEmoji {
+    pub name: String,
+    pub picture: PictureId,
+    pub by: UserId,
 }
 
 /// An IANA name such as `Asia/Karachi`.
@@ -867,6 +967,8 @@ pub struct WeekApprovalRow {
     pub note: String,
     /// Who decided it; absent while submitted or withdrawn.
     pub decided_by: Option<UserId>,
+    /// All its time, while it waits to be decided; absent then only from an older server.
+    pub minutes: Option<u32>,
 }
 
 /// How a week approval travels and is stored. The first desktop versions cannot read a row whose
@@ -883,6 +985,8 @@ struct WireWeek {
     decided_by: Option<UserId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minutes: Option<u32>,
 }
 
 impl From<WeekApprovalRow> for WireWeek {
@@ -899,6 +1003,7 @@ impl From<WeekApprovalRow> for WireWeek {
             note: row.note,
             decided_by: row.decided_by,
             withdrawn: row.status == Approval::Withdrawn,
+            minutes: row.minutes,
         }
     }
 }
@@ -918,6 +1023,7 @@ impl From<WireWeek> for WeekApprovalRow {
             status,
             note: wire.note,
             decided_by: wire.decided_by,
+            minutes: wire.minutes,
         }
     }
 }

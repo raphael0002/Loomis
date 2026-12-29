@@ -7,23 +7,30 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,10 +41,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -45,11 +54,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Bar
-import com.loomis.mobile.ui.model.ProjectRef
+import com.loomis.mobile.ui.model.PlanLine
+import com.loomis.mobile.ui.model.ScheduleData
 import com.loomis.mobile.ui.model.TimelineData
+import com.loomis.mobile.ui.parts.ChipButton
+import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.Watch
@@ -83,18 +96,25 @@ internal fun span(data: TimelineData): IntRange {
     return first..max(data.today + 33, (ends.maxOrNull() ?: data.today) + 10).coerceAtMost(data.today + 400)
 }
 
+/** How many of the days from [start] to [end] the timeline draws, at least one: a mistyped year is wider than a screen can hold. */
+internal fun shown(start: Int, end: Int, days: IntRange): Int = (min(end, days.last) - max(start, days.first) + 1).coerceAtLeast(1)
+
 /** A line down the timeline: today, or a milestone with its name. */
 private class Mark(val at: () -> Float, val color: Color, val name: String?)
 
 @Composable
-internal fun TimelineView(project: ProjectRef?, list: LazyListState, fresh: Any, head: LazyListScope.() -> Unit) {
-    if (project != null) Watch(Screen.Timeline(project.id))
+internal fun TimelinePage(project: String) {
+    Watch(Screen.Timeline(project))
+    Watch(Screen.Schedule(project))
     val open by LocalActions.current.loomis.openTimelines.collectAsStateWithLifecycle()
-    val data = open[project?.id]
+    val data = open[project]
+    val schedules by LocalActions.current.loomis.openSchedules.collectAsStateWithLifecycle()
+    val plan = schedules[project]
+    var first by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
     val wide = with(density) { DayWidth.toPx() }
     val days = data?.let(::span)
-    val scroll = rememberSaveable(fresh, days?.first, saver = ScrollState.Saver) {
+    val scroll = rememberSaveable(days?.first, saver = ScrollState.Saver) {
         // Today starts a little in from the left, with what is under way before it.
         ScrollState(if (days == null) 0 else ((data.today - days.first + 0.5f) * wide - with(density) { 62.dp.toPx() }).toInt().coerceAtLeast(0))
     }
@@ -109,22 +129,41 @@ internal fun TimelineView(project: ProjectRef?, list: LazyListState, fresh: Any,
             }
         } + today
     }
-    TabPage("Tasks", LocalSession.current.loaded, list, fresh) {
-        head()
-        if (data == null || days == null) {
-            item("wait") { Skeleton() }
-            return@TabPage
+    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Column(Modifier.fillMaxSize().background(colors.ground)) {
+        PageHead {
+            if (data == null) return@PageHead
+            Row(Modifier.weight(1f).padding(start = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                ProjectMark(data.project)
+                Text(data.project.name, color = colors.text2, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        item("risk") { RiskCard(data) }
-        if (data.bars.isEmpty()) {
-            item("none") { Message(Icons.Calendar, "No dates yet", "Give a task a due date and it shows up here.") }
-            return@TabPage
+        OfflineBanner()
+        if (data == null || days == null) return@Column Skeleton()
+        Entering {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
+                item("title") { Text("Timeline", Modifier.semantics { heading() }.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("risk") { RiskCard(data) }
+                if (plan != null) item("conflicts") { Conflicts(plan) }
+                if (plan?.items.orEmpty().any { it.first != null }) {
+                    item("first") { ChipButton("First plan", first, { first = !first }, Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp)) }
+                }
+                bars(data, days, scroll, marks, plan, first)
+            }
         }
-        item("weeks") { Weeks(data, days, scroll, marks) }
-        items(data.bars, key = { it.task.id }) { bar -> BarRow(bar, data.today, days, scroll, marks, moves()) }
-        item("hint") {
-            Quiet("Tap a task to change its dates. Linking tasks is on the desktop app.", Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), 13f)
-        }
+    }
+}
+
+private fun LazyListScope.bars(data: TimelineData, days: IntRange, scroll: ScrollState, marks: List<Mark>, plan: ScheduleData?, first: Boolean) {
+    val lines = plan?.items.orEmpty().associateBy { it.id }
+    if (data.bars.isEmpty()) {
+        item("none") { Message(Icons.Calendar, "No dates yet", "Give a task a due date and it shows up here.") }
+        return
+    }
+    item("weeks") { Weeks(data, days, scroll, marks) }
+    items(data.bars, key = { it.task.id }) { bar -> BarRow(bar, data.today, days, scroll, marks, moves(), lines[bar.task.id], first) }
+    item("hint") {
+        Quiet("Tap a task to open it. Hold it for its dates and links.", Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), 13f)
     }
 }
 
@@ -189,23 +228,27 @@ private fun Weeks(data: TimelineData, days: IntRange, scroll: ScrollState, marks
 
 /** A task as a bar from its first day to its last, its name always in view. */
 @Composable
-private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, marks: List<Mark>, modifier: Modifier) {
+private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, marks: List<Mark>, modifier: Modifier, line: PlanLine?, first: Boolean) {
     val go = LocalGo.current
     val colors = LoomisTheme.colors
     val tone = bar.task.state.tone()
     val start = max(bar.start, days.first)
     val end = shortDay(bar.end, today)
+    val locked = if (line?.locked == true) ", dates locked" else ""
+    val was = line?.first.takeIf { first }
+    val late = if (first) line?.lateWords()?.let { ", $it" }.orEmpty() else ""
+    val lateShort = if (late.isEmpty() || line == null) "" else if (line.late > 0) ", ${count(line.late, "day")} late" else ", ${count(-line.late, "day")} early"
     Box(modifier.arrives().fillMaxWidth().horizontalScroll(scroll)) {
         Column(
             Modifier.width(DayWidth * days.count()).drawBehind { lines(marks, 0f) }
-                .tap({ go.task(bar.task.id) }, label = "Open", onHold = { go.open(Over.Menu(bar.task)) })
-                .semantics(mergeDescendants = true) { contentDescription = "${bar.task.title}, ${shortDay(bar.start, today)} to $end" }
+                .tap({ go.task(bar.task.id) }, label = "Open", holdLabel = "Dates and links", onHold = { go.open(Over.Dates(bar.task.project.id, bar.task.id)) })
+                .semantics(mergeDescendants = true) { contentDescription = "${bar.task.title}, ${shortDay(bar.start, today)} to $end$late$locked" }
                 .heightIn(min = 62.dp).padding(bottom = 6.dp),
         ) {
             Text(
                 buildAnnotatedString {
                     append(bar.task.title)
-                    withStyle(SpanStyle(colors.quiet, fontWeight = FontWeight.Normal)) { append(" $end") }
+                    withStyle(SpanStyle(colors.quiet, fontWeight = FontWeight.Normal)) { append(" $end$lateShort$locked") }
                 },
                 Modifier.offset { IntOffset(scroll.value + 20.dp.roundToPx(), 0) }.background(colors.ground).padding(top = 1.dp, end = 8.dp, bottom = 1.dp),
                 style = type(14f, Medium),
@@ -213,9 +256,14 @@ private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, ma
                 softWrap = false,
             )
             Box(
-                Modifier.padding(top = 4.dp).offset(x = DayWidth * (start - days.first)).width(DayWidth * (bar.end - start + 1).coerceAtLeast(1))
+                Modifier.padding(top = 4.dp).offset(x = DayWidth * (start - days.first)).width(DayWidth * shown(bar.start, bar.end, days))
                     .height(18.dp).fills().clip(round(7)).background(colors.ground).background(tone.fill),
             ) { Box(Modifier.fillMaxHeight().fillMaxWidth(bar.percent / 100f).background(tone.mark)) }
+            // Where it was first planned, as a thin bar under it.
+            if (was != null && was.end >= days.first) {
+                val from = max(was.start, days.first)
+                Box(Modifier.padding(top = 3.dp).offset(x = DayWidth * (from - days.first)).width(DayWidth * shown(was.start, was.end, days)).height(4.dp).background(colors.quiet, round(2)))
+            }
         }
     }
 }

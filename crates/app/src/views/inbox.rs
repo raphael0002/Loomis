@@ -2,9 +2,10 @@
 //! the one in focus. Enter opens the issue and marks it read, U toggles read, Shift+U marks
 //! everything read. New ones also toast.
 use crate::components::segmented::{self, Size};
+use crate::ui::Clickable as _;
 use std::{collections::HashMap, time::Duration};
 
-use crate::scale::px;
+use crate::{front, scale::px};
 use client::now_ms;
 use domain::{
     Approval, CommentId, Day, DomainError, IssueId, MessageId, NotificationId, READ_BATCH_MAX,
@@ -26,12 +27,21 @@ use protocol::{
     ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op, Row, WeekNoticeKind,
     WeekNoticeRow,
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
+#[cfg(windows)]
+use {
+    notify_rust::NotificationResponse,
+    std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    },
+};
 
 use super::{
-    OpenInbox, ReadAll, ToggleRead, Workspace,
+    OpenChat, OpenInbox, ReadAll, ToggleRead, Workspace,
     board::summary,
-    chat,
+    chat::{self, Tab},
     conversation::{
         self,
         details::{self, Details},
@@ -41,7 +51,7 @@ use super::{
     project_header, scroll,
     thread::{NOT_IN_PROJECT, ago},
 };
-use crate::{icons::Icon, theme, ui, ui::tokens};
+use crate::{icons::Icon, sound::Sound, theme, ui, ui::tokens};
 
 /// The page's least width for the list, the conversation and the details side by side.
 const ROOMY: f32 = 980.;
@@ -124,7 +134,8 @@ pub(super) struct Inbox {
     /// Where the press beside the floating aside went down that closed it: on the toggle, that
     /// same press must not open it again.
     closed_at: Option<Point<Pixels>>,
-    pub(super) links: details::Links,
+    /// What the aside keeps between draws.
+    pub(super) aside: details::State,
     /// The issue whose thread was last asked for, so it is asked for once.
     watching: Option<IssueId>,
     /// The composer under the conversation, whether it holds only spaces, and who its
@@ -168,7 +179,7 @@ struct Entry {
     /// `None` for an integration.
     actor_id: Option<UserId>,
     /// The actor's avatar colours, by join order; set when the list groups the rows.
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
     created_ms: i64,
     /// "WEB-2", or nothing for a message or a week.
     key: String,
@@ -188,6 +199,7 @@ impl Entry {
 /// Opening the Inbox from anywhere, and its keys on the screen.
 pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenChat, window, cx| this.open_chat(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleRead, window, cx| this.toggle_read(window, cx)))
         .on_action(cx.listener(|this, _: &ReadAll, _, cx| this.read_everything(cx)))
 }
@@ -280,6 +292,9 @@ fn chat_entry(model: &client::Model, row: &ChatNoticeRow) -> Option<Entry> {
     let text = match row.kind {
         ChatNoticeKind::Mention => format!("{actor} mentioned you {place}"),
         ChatNoticeKind::Reply => format!("{actor} replied {place}"),
+        ChatNoticeKind::Shout => format!("{actor} told everyone {place}"),
+        ChatNoticeKind::Reminder => format!("You asked to be told of this {place}"),
+        ChatNoticeKind::MissedCall => format!("{actor} called you {place}"),
         ChatNoticeKind::Unknown => return None,
     };
     let message = model.message(row.message);
@@ -340,7 +355,17 @@ fn week_entry(model: &client::Model, row: &WeekNoticeRow) -> Option<Entry> {
 }
 
 impl Workspace {
+    /// The Inbox at Activity.
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_inbox_on(Tab::Activity, window, cx);
+    }
+
+    /// The channels and conversations.
+    pub(super) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_inbox_on(Tab::Messages, window, cx);
+    }
+
+    fn open_inbox_on(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         // It would keep its own thread loaded behind this page.
         self.close_panel(window, cx);
         self.close_people(window, cx);
@@ -350,6 +375,7 @@ impl Workspace {
         self.close_github(window, cx);
         self.close_docs(window, cx);
         self.close_sprints(window, cx);
+        self.close_milestones(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);
@@ -401,7 +427,7 @@ impl Workspace {
                 details: None,
                 leaving: None,
                 closed_at: None,
-                links: HashMap::new(),
+                aside: details::State::new(cx),
                 watching: None,
                 composer,
                 blank: true,
@@ -419,7 +445,7 @@ impl Workspace {
                 _search: events,
             });
         }
-        self.ready_chat(window, cx);
+        self.ready_chat(tab, window, cx);
         if self.chat_shown() {
             self.focus_chat(window, cx);
             return cx.notify();
@@ -639,17 +665,30 @@ impl Workspace {
         }
         let found = {
             let model = self.engine.model();
-            model.notification(id).and_then(|row| {
-                let project = model.issue(row.issue)?.project;
-                Some((row.issue, project, row.read))
-            })
+            let row = model.notification(id);
+            row.filter(|row| model.issue(row.issue).is_some())
+                .map(|row| (row.issue, row.read))
         };
-        let Some((issue, project, read)) = found else {
+        let Some((issue, read)) = found else {
             return;
         };
         if !read {
             self.mark(&[id], true, cx);
         }
+        self.leave_inbox_for(issue, window, cx);
+    }
+
+    /// Opens `issue` in its project, in place of the Inbox.
+    pub(super) fn leave_inbox_for(
+        &mut self,
+        issue: IssueId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.engine.model().issue(issue).map(|row| row.project);
+        let Some(project) = project else {
+            return;
+        };
         self.close_inbox(window, cx);
         self.select_project(project, window, cx);
         self.open_panel(issue, window, cx);
@@ -778,11 +817,16 @@ impl Workspace {
         if self.inbox.is_none() || !self.details_float(window) || !self.details_open(window) {
             return false;
         }
+        self.put_details_away(window, cx);
+        true
+    }
+
+    /// Closes the aside; focus goes back to its toggle.
+    pub(super) fn put_details_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_details(false, cx);
         if let Some(inbox) = &self.inbox {
             inbox.details_toggle.focus(window, cx);
         }
-        true
     }
 
     /// A click or Space on a row: it is chosen, shown beside the list, and read.
@@ -840,12 +884,27 @@ impl Workspace {
     /// with a Windows toast. Old ones (back from a night offline) only wait in the Inbox.
     pub(super) fn announce_arrivals(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = now_ms();
+        // One for all that came together.
+        let mut sound = None;
         while let Ok(row) = self.engine.arrivals().try_recv() {
             let told = describe(&self.engine.model(), &row);
             if let Some((text, at)) = told
                 && toast_worthy(at, now)
             {
-                self.tell(text, window, cx);
+                let about = match &row {
+                    Row::Notification(row) => Told::Notice(row.id),
+                    Row::WeekNotice(row) => Told::Notice(row.id),
+                    Row::ChatNotice(row) => Told::Notice(row.id),
+                    _ => Told::Loomis,
+                };
+                self.tell(text, about, window, cx);
+                let mention =
+                    matches!(row, Row::Notification(row) if row.kind == NotificationKind::Mention);
+                sound = sound.max(Some(if mention {
+                    Sound::Mention
+                } else {
+                    Sound::Message
+                }));
             }
         }
         while let Ok(row) = self.engine.rings().try_recv() {
@@ -853,39 +912,97 @@ impl Workspace {
             if !toast_worthy(row.created_ms, now) || self.sees(&row, window) {
                 continue;
             }
-            let text = {
+            let (text, mine) = {
                 let model = self.engine.model();
                 let author = model.member(row.author);
                 let author = author.map_or("Someone", |m| conversation::first_name(&m.name));
                 let place = chat::place_name(&model, row.channel);
-                format!("{author} {place}: {}", chat::summary(&model, &row))
+                let text = format!("{author} {place}: {}", chat::summary(&model, &row));
+                (text, row.mentions.contains(&model.me()))
             };
-            self.tell(text, window, cx);
+            self.tell(text, Told::Message(row.id), window, cx);
+            sound = sound.max(Some(if mine { Sound::Mention } else { Sound::Message }));
+        }
+        if let Some(sound) = sound {
+            self.hear(sound);
         }
     }
 
-    fn tell(&mut self, text: String, window: &Window, cx: &mut Context<Self>) {
+    fn tell(&mut self, text: String, about: Told, window: &Window, cx: &mut Context<Self>) {
+        // It is in the Inbox, and counted there.
+        if self.engine.model().is_not_disturbed() {
+            return;
+        }
+        // The others in the call would read it.
+        if self.screen_is_seen() {
+            return;
+        }
         let in_app = format!("{text}. G then I opens the Inbox.");
         if window.is_window_active() {
             return self.show_toast(in_app, cx);
         }
-        // Off the UI thread: Windows may take a moment to show it.
-        let shown = cx
-            .background_executor()
-            .spawn(async move { desktop_toast(&text) });
-        cx.spawn(async move |this, cx| {
-            if !shown.await {
-                // The window may be gone; nothing to tell then.
-                let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
+        notify((text, in_app), about, window, cx);
+    }
+
+    /// The system's notification was clicked: Loomis comes forward with what it told of.
+    pub(super) fn open_told(&mut self, about: Told, window: &mut Window, cx: &mut Context<Self>) {
+        front::bring(window, cx);
+        match about {
+            Told::Notice(id) => {
+                let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_notification(id, window, cx);
+                };
+                self.after_unsaved(open, window, cx);
             }
-        })
-        .detach();
+            Told::Message(id) => {
+                let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_chat(window, cx);
+                    this.go_to_message(id, window, cx);
+                };
+                self.after_unsaved(open, window, cx);
+            }
+            Told::Loomis => {}
+        }
     }
 }
 
-/// The system's own notification; `false` when it refuses it, so the window says it instead.
+/// What a notification of the system tells of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Told {
+    Notice(NotificationId),
+    Message(MessageId),
+    /// Something the window shows as it is.
+    Loomis,
+}
+
+/// The system says `text`, and a click on it opens what it is about; where the system refuses,
+/// the window says `in_app`.
+pub(super) fn notify(
+    (text, in_app): (String, String),
+    about: Told,
+    window: &Window,
+    cx: &Context<Workspace>,
+) {
+    let (press, pressed) = oneshot::channel();
+    // Off the UI thread: Windows may take a moment to show it.
+    let shown = cx
+        .background_executor()
+        .spawn(async move { desktop_toast(&text, press) });
+    cx.spawn_in(window, async move |this, cx| {
+        // The window may be gone; nothing to tell or open then.
+        if !shown.await {
+            let _ = this.update(cx, |this, cx| this.show_toast(in_app, cx));
+        } else if pressed.await.is_ok() {
+            let _ = this.update_in(cx, |this, window, cx| this.open_told(about, window, cx));
+        }
+    })
+    .detach();
+}
+
+/// The system's own notification; `false` when it refuses it, so the window says it instead. A
+/// click on it brings Loomis forward, which macOS does by itself.
 #[cfg(target_os = "macos")]
-fn desktop_toast(text: &str) -> bool {
+fn desktop_toast(text: &str, _: oneshot::Sender<()>) -> bool {
     // Names the sender (installer/macos/Info.plist). Outside its .app bundle macOS does not know
     // Loomis, and would drop the notification without a word.
     static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -896,22 +1013,45 @@ fn desktop_toast(text: &str) -> bool {
     toast.summary("Loomis").body(text).show().is_ok()
 }
 
-/// The system's own notification; `false` when it refuses it, so the window says it instead.
+/// Notifications a click is waited for at a time. One that Windows puts away unseen may never say
+/// that it is over, and each holds a thread.
 #[cfg(windows)]
-fn desktop_toast(text: &str) -> bool {
+const WAITING_MAX: usize = 8;
+
+/// The system's own notification; `false` when it refuses it, so the window says it instead.
+/// `press` hears of a click on it.
+#[cfg(windows)]
+fn desktop_toast(text: &str, press: oneshot::Sender<()>) -> bool {
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    let Some(id) = crate::sender::id() else {
+        return false;
+    };
     let mut toast = notify_rust::Notification::new();
-    toast.summary("Loomis").body(text);
-    // The installer tells Windows this name and its icon (installer/loomis.iss); without it
-    // Windows would show nothing.
-    let here = std::env::current_exe();
-    if here.is_ok_and(|exe| exe.with_file_name("unins000.exe").exists()) {
-        toast.app_id("Loomis.Desktop");
+    toast.summary("Loomis").body(text).app_id(id);
+    let Ok(shown) = toast.show() else {
+        return false;
+    };
+    if WAITING.fetch_add(1, Ordering::Relaxed) >= WAITING_MAX {
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+        return true;
     }
-    toast.show().is_ok()
+    thread::spawn(move || {
+        let mut clicked = false;
+        // An error means that nothing more is heard of it.
+        let _ = shown.wait_for_response(|answer: &NotificationResponse| {
+            clicked = matches!(answer, NotificationResponse::Default);
+        });
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+        if clicked {
+            // Loomis may be closing.
+            let _ = press.send(());
+        }
+    });
+    true
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn desktop_toast(_: &str) -> bool {
+fn desktop_toast(_: &str, _: oneshot::Sender<()>) -> bool {
     false
 }
 
@@ -1033,11 +1173,14 @@ fn conversation_of(
     let label = mention::label("Message", state.entity_id(), said.as_ref());
     let look = (blank, stacked);
     let footer = conversation::composer(&state, label, look, &send, window, p, cx);
-    let talk = conversation::pane(&conversation, id, (shown, &toggle), &open, footer, p, cx);
+    // The aside has an Open task of its own.
+    let open = (!shown || floating).then_some(&open);
+    let talk = conversation::pane(&conversation, id, (shown, &toggle), open, footer, p, cx);
     let details = (shown || leaving)
         .then(|| Details::read(this, issue, id, &conversation))
         .flatten();
-    let aside = details::aside(this, details, (shown, floating), p, cx);
+    let room = this.page_width(window);
+    let aside = details::aside(this, details, (shown, floating), room, p, cx);
     Some([talk.into_any_element(), aside.into_any_element()])
 }
 
@@ -1109,7 +1252,7 @@ impl Item {
 
 /// `shown` under `Today` and `Earlier`, each heading only when it has rows; earlier rows name
 /// their day (`Inbox.dc.html:56-75`).
-fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, usize>, today: Day) -> Vec<Item> {
+fn grouped(shown: Vec<Entry>, slots: &HashMap<UserId, ui::Face>, today: Day) -> Vec<Item> {
     let (mut recent, mut earlier): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
     for mut entry in shown {
         entry.slot = entry.actor_id.and_then(|user| slots.get(&user).copied());
@@ -1309,7 +1452,7 @@ fn row(
         .rounded(px(10.))
         .border_1()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .when(chosen, |row| row.bg(page.sel))
         .hover(move |row| row.bg(page.hov))
         .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
@@ -1338,31 +1481,20 @@ fn row(
         .into_any_element()
 }
 
-/// Who acted, in their join-order colours, with what kind of notification on a badge.
+/// Who acted, in their join-order colours. What kind of notification it is takes the corner that
+/// elsewhere has their status.
 fn avatar(entry: &Entry, page: &tokens::PageColors, p: &theme::Palette) -> Div {
-    let (fill, ink) = match (entry.actor_id, entry.slot) {
-        (None, _) => (page.seg, page.tx2),
-        (Some(_), Some(slot)) => tokens::avatar(slot, p.mode),
-        (Some(_), None) => (p.avatar, p.avatar_text),
-    };
+    let face = ui::avatar_plain(&entry.actor, entry.slot, 32., p);
     let (badge, colour) = entry.sort.badge();
     div()
         .relative()
         .flex_none()
         .size(px(32.))
-        .child(
-            div()
-                .size_full()
-                .rounded_full()
-                .bg(fill)
-                .text_color(ink)
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(theme::initials(&entry.actor)),
-        )
+        .child(if entry.actor_id.is_some() {
+            face
+        } else {
+            face.bg(page.seg).text_color(page.tx2)
+        })
         .child(
             div()
                 .absolute()

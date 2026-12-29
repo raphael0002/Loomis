@@ -110,8 +110,8 @@ pub(super) fn render(
             )
     };
     let cells = [
-        motion::rise_over("sheet-days-in", days, 60, 300).into_any_element(),
-        motion::rise_over("sheet-split-in", split, 90, 300).into_any_element(),
+        motion::rise_over("sheet-days-in", days, 60, motion::RISE).into_any_element(),
+        motion::rise_over("sheet-split-in", split, 90, motion::RISE).into_any_element(),
     ];
     row([1.45, 1.], width, cells)
 }

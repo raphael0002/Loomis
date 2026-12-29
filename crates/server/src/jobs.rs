@@ -1,16 +1,17 @@
 //! The job queue: due jobs are claimed with `FOR UPDATE SKIP LOCKED`, so any number of workers
 //! never run one twice, and each runs in a transaction scoped to its workspace. A failed job keeps
-//! its error and retries with backoff. The only job so far is each workspace's nightly run:
-//! project snapshots, then pruning old mutation receipts.
+//! its error and retries with backoff. Each workspace's nightly run takes project snapshots, then
+//! prunes old mutation receipts.
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     convert::Infallible,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use domain::{Online, UserId, WorkspaceId};
+use domain::WorkspaceId;
 use sqlx::PgPool;
+use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
 use crate::{
@@ -21,8 +22,10 @@ use crate::{
 
 mod replay;
 
-/// How often the worker looks for due jobs.
-const POLL: Duration = Duration::from_secs(30);
+/// How often each worker looks for due jobs: an email of now leaves at once.
+const POLL: Duration = Duration::from_secs(1);
+/// How long after a start the workers begin.
+const FIRST: Duration = Duration::from_secs(30);
 /// How long a mutation receipt is kept for deduplicating resends.
 const RECEIPT_DAYS: i32 = 90;
 /// How long a GitHub delivery id is kept: a repo admin can redeliver from GitHub's list of recent
@@ -33,15 +36,27 @@ const MAIL_DAYS: i32 = 30;
 /// How long after a start apps may take to come back online.
 const SETTLED: Duration = Duration::from_secs(120);
 
-/// Runs due jobs for as long as the server runs.
+/// Runs due jobs for as long as the server runs: three workers, so that a slow webhook or a long
+/// nightly run never holds up an email.
 pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     let started = Instant::now();
-    let mut ticks = tokio::time::interval(POLL);
+    let mailer = crate::mail::Mailer::from_env();
+    let worker = || worker(&pool, &hub, &mailer, started);
+    tokio::join!(worker(), worker(), worker()).0
+}
+
+async fn worker(
+    pool: &PgPool,
+    hub: &Hub,
+    mailer: &crate::mail::Mailer,
+    started: Instant,
+) -> Infallible {
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + FIRST, POLL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        let mailer = crate::mail::Mailer::from_env();
-        let online = |workspace| (started.elapsed() > SETTLED).then(|| hub.online(workspace));
-        if let Err(error) = run(&pool, mailer, HookReach::Public, online).await {
+        let live = Some((hub, started.elapsed() > SETTLED));
+        if let Err(error) = run(pool, mailer, HookReach::Public, live).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -60,30 +75,51 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, mailer, reach, |_| Some(HashMap::new())).await
+    run(pool, &mailer, reach, None).await
 }
 
-/// `online` says who is at a device in a workspace now, once that is known.
+/// `live` knows who is at a device now, and whether apps had the time to say so since the start;
+/// without it nobody is.
 async fn run(
     pool: &PgPool,
-    mailer: crate::mail::Mailer,
+    mailer: &crate::mail::Mailer,
     reach: HookReach,
-    online: impl Fn(WorkspaceId) -> Option<HashMap<UserId, Online>>,
+    live: Option<(&Hub, bool)>,
 ) -> Result<u32, DbError> {
     let mut ran = 0;
     while let Some(job) = claim(pool).await? {
         let outcome = match job.kind.as_str() {
-            "nightly" => nightly(pool, WorkspaceId::from_uuid(job.workspace_id)).await,
+            "nightly" => {
+                nightly(
+                    pool,
+                    WorkspaceId::from_uuid(job.workspace_id),
+                    live.map(|(hub, _)| hub),
+                )
+                .await
+            }
             "webhooks" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
                 crate::webhooks::deliver(pool, workspace, reach).await
             }
             "mail" => {
-                crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), &mailer).await
+                crate::mail::deliver(pool, WorkspaceId::from_uuid(job.workspace_id), mailer).await
             }
             "notices" => {
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
-                crate::notices::mail(pool, workspace, online(workspace).as_ref()).await
+                let unrung = match live {
+                    None => Some(HashSet::new()),
+                    Some((_, false)) => None,
+                    Some((hub, true)) => Some(hub.unrung(pool, workspace).await?),
+                };
+                crate::notices::mail(pool, workspace, unrung.as_ref()).await
+            }
+            "bans" => {
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::moderation::lift_ended(pool, live.map(|(hub, _)| hub), workspace).await
+            }
+            "later" => {
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::chat::later::run_due(pool, live.map(|(hub, _)| hub), workspace).await
             }
             _ => Err(DbError::Stored("job kind")),
         };
@@ -128,12 +164,25 @@ async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
     .await?)
 }
 
+/// Holds the job of `kind` in `tx`: whoever adds to its queue waits until it knows when to come
+/// back, so nothing just added is overlooked. `tx` must see what is committed while it waits.
+pub(crate) async fn hold(tx: &mut Tx, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
+    sqlx::query!(
+        "SELECT 1 AS held FROM jobs WHERE workspace_id = $1 AND kind = $2 FOR UPDATE",
+        workspace.as_uuid(),
+        kind
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// A recurring job comes back at the next 00:05 in the workspace's zone. It takes the writer
 /// lock, so a zone change made while the job ran is read here rather than overwritten.
 async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     // These set their own next time, like the earliest retry; they only have to let go.
-    if matches!(kind, "webhooks" | "mail" | "notices") {
+    if matches!(kind, "webhooks" | "mail" | "notices" | "bans" | "later") {
         sqlx::query!(
             "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
             id
@@ -191,7 +240,7 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// Then drops mutation receipts past `RECEIPT_DAYS`: they only stop a resent write from
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`, and deleted messages as `chat::purge` says.
-async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
     replay::snapshots(&mut tx, &zone).await?;
@@ -234,6 +283,7 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     .execute(&mut *tx)
     .await?;
     crate::chat::purge(&mut tx).await?;
+    crate::calls::purge(&mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    crate::files::erase_trash(pool, workspace, hub).await
 }

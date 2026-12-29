@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT substring(bytes FROM 1 FOR $2) AS \"head!\" FROM attachment_blobs\n               WHERE attachment_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "head!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d054c76edd5ea9b4ca267e16e6db569c1a48cd7eb4b5bbf9494329a1c6260cf6"
+}

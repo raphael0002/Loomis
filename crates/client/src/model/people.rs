@@ -99,6 +99,7 @@ impl Rows {
                     starts: None,
                     ends: None,
                     week_minutes: usual_week(),
+                    picture: None,
                 });
             }
             Op::SetMemberRole { user, role } => {
@@ -120,7 +121,7 @@ impl Rows {
                     member.lead = *lead;
                 }
             }
-            Op::ArchiveMember { user, archived } => {
+            Op::ArchiveMember { user, archived, .. } => {
                 if let Some(member) = self.members.get_mut(user) {
                     member.status = if *archived {
                         MembershipStatus::Archived
@@ -149,14 +150,15 @@ impl Rows {
             name,
             description,
             rights,
+            known,
         } = op
         else {
             return;
         };
-        let kind = match (self.roles.get(id), copy_of) {
-            (Some(row), _) => row.kind,
+        let (kind, old) = match (self.roles.get(id), copy_of) {
+            (Some(row), _) => (row.kind, row.rights),
             (None, Some(from)) => match self.roles.get(from) {
-                Some(from) => from.kind.copied(),
+                Some(from) => (from.kind.copied(), from.rights),
                 None => return,
             },
             (None, None) => return,
@@ -166,7 +168,7 @@ impl Rows {
             kind,
             name: name.trim().to_owned(),
             description: description.trim().to_owned(),
-            rights: *rights,
+            rights: rights.as_known(known.unwrap_or(Permission::FIRST), &old),
         };
         self.roles.insert(*id, row);
     }
@@ -323,6 +325,7 @@ impl Model {
             rights: held.rights.held(held.kind, member.finance),
             project_role: project.and_then(|project| self.project_role(project, member.user)),
             status: member.status,
+            timed_out: self.time_out(member.user).is_some(),
         }
     }
 
@@ -363,6 +366,7 @@ impl Model {
             Op::ArchiveMember { user, .. } => Some(Op::ArchiveMember {
                 user: *user,
                 archived: self.member(*user)?.status == MembershipStatus::Archived,
+                reason: String::new(),
             }),
             Op::SaveRole { id, .. } => {
                 let was = self.role(*id)?;
@@ -372,6 +376,7 @@ impl Model {
                     name: was.name.clone(),
                     description: was.description.clone(),
                     rights: was.rights,
+                    known: Some(Permission::COUNT),
                 })
             }
             Op::Invite { id, .. } => Some(Op::CancelInvitation {

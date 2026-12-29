@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT muted_by, sound_off_by FROM call_limits WHERE channel_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "muted_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "call_limits",
+            "name": "muted_by"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sound_off_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "call_limits",
+            "name": "sound_off_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "40b2c2572a4906dffdadb9fbf4c5145f3674037f6a93e56c6f6954b0138eea72"
+}

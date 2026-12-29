@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file_words (workspace_id, sha256, page, part, words) SELECT workspace_id, sha256, page, part, to_tsvector('simple', body) || to_tsvector('english', body) FROM file_texts WHERE sha256 = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "375da7c67544e7cd9823264272dcbd928434f51275b309e516b34010874cdf8f"
+}

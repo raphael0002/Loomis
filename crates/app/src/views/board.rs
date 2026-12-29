@@ -12,7 +12,8 @@ use std::{
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    Day, IssueId, Priority, ProjectId, SortKey, StatusCategory, UserId, WorkflowStateId, place,
+    Day, IssueId, MilestoneId, MilestoneKind, Priority, ProjectId, SortKey, StatusCategory, UserId,
+    WorkflowStateId, is_late, place,
 };
 use gpui_kit::{
     Along, AnimationExt, AnyElement, Axis, Div, DragMoveEvent, FocusHandle, FontWeight,
@@ -26,11 +27,12 @@ use gpui_kit::{
     prelude::*,
     relative, svg, uniform_list,
 };
-use protocol::{GitKind, IssueRow, Op};
+use protocol::{IssueRow, Op};
 
 use super::{
     Workspace,
-    list::{Built, Group, GroupKey, Projects, Tag},
+    github::Pulls,
+    list::{Built, Group, GroupKey, Projects, Tag, plan_names},
     mine::Kind,
     planning,
     sidebar::control,
@@ -68,13 +70,15 @@ struct Card {
     summary: Option<SharedString>,
     priority: Priority,
     /// The assignee's name and avatar slot (UX-06 D10).
-    assignee: Option<(SharedString, usize)>,
+    assignee: Option<(SharedString, ui::Face)>,
     /// "Jan 15", and whether it is overdue.
     due: Option<(SharedString, bool)>,
     /// Work done, 0 to 100 (UX-06 D9): its sub-issues, or the card itself when it has none.
     percent: u8,
-    /// Pull requests linked from GitHub.
-    pulls: usize,
+    milestone: Option<SharedString>,
+    release: Option<SharedString>,
+    /// Its pull requests on GitHub.
+    pulls: Option<Pulls>,
     archived: bool,
 }
 
@@ -82,10 +86,13 @@ struct Card {
 struct Lookup {
     projects: Projects,
     names: HashMap<UserId, SharedString>,
-    slots: HashMap<UserId, usize>,
+    slots: HashMap<UserId, ui::Face>,
     category: HashMap<WorkflowStateId, StatusCategory>,
     subs: HashMap<IssueId, (u32, u32)>,
-    today: Day,
+    milestones: HashMap<MilestoneId, SharedString>,
+    releases: HashMap<MilestoneId, SharedString>,
+    /// Today and the minutes since its midnight.
+    now: (Day, u16),
 }
 
 impl Lookup {
@@ -94,7 +101,7 @@ impl Lookup {
         model: &client::Model,
         projects: Projects,
         project: Option<ProjectId>,
-        today: Day,
+        now: (Day, u16),
     ) -> Self {
         let category = model
             .states()
@@ -109,14 +116,16 @@ impl Lookup {
                 .collect(),
             slots: super::project_header::avatar_slots(model),
             subs: sub_issues(model, project, &category),
+            milestones: plan_names(model, project, MilestoneKind::Goal),
+            releases: plan_names(model, project, MilestoneKind::Release),
             category,
-            today,
+            now,
         }
     }
 }
 
 /// One issue's card.
-fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
+fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Card {
     let (number, label, project) = lookup.projects.name(issue);
     let category = lookup.category.get(&issue.state).copied();
     let closed = matches!(
@@ -125,13 +134,13 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
     );
     let assignee = issue.assignee.map(|user| {
         let name = lookup.names.get(&user).cloned();
-        let slot = lookup.slots.get(&user).copied().unwrap_or(0);
+        let slot = lookup.slots.get(&user).copied().unwrap_or_default();
         (name.unwrap_or_else(|| "Former member".into()), slot)
     });
     let due = issue.due.map(|day| {
         (
-            planning::date_text(day, lookup.today).into(),
-            day < lookup.today && !closed,
+            planning::due_text((day, issue.due_minute), lookup.now.0).into(),
+            is_late(day, issue.due_minute, lookup.now) && !closed,
         )
     });
     let subs = lookup.subs.get(&issue.id).copied().unwrap_or_default();
@@ -146,6 +155,8 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: usize) -> Card {
         assignee,
         due,
         percent: domain::task_percent(subs, category),
+        milestone: (issue.milestone).and_then(|id| lookup.milestones.get(&id).cloned()),
+        release: (issue.release).and_then(|id| lookup.releases.get(&id).cloned()),
         pulls,
         archived: issue.archived,
     }
@@ -490,8 +501,8 @@ impl Board {
         view: &ViewState,
     ) {
         let version = engine.watch().borrow().version;
-        let today = planning::today();
-        let built = (version, Some(project), view.rev, today);
+        let clock = planning::day_and_minute();
+        let built = (version, Some(project), view.rev, clock);
         if self.built == Some(built) {
             return;
         }
@@ -507,14 +518,14 @@ impl Board {
                     && i.parent.is_none()
                     && (view.archived || !i.archived)
                     && !i.triage
-                    && view.filter.matches(&facets(i))
+                    && view.filter.matches(&facets(i, &model))
                     && view_bar::matches_query(&query, key, i)
             })
             .collect();
         // The board keeps the hand-made order whatever the view's order: dragging sets it.
         // Equal keys (two clients appending at once) fall back to the id, so every window agrees.
         issues.sort_by(|a, b| (&a.sort_key, a.id).cmp(&(&b.sort_key, b.id)));
-        let lookup = Lookup::new(&model, Projects::One(key.to_owned()), Some(project), today);
+        let lookup = Lookup::new(&model, Projects::One(key.to_owned()), Some(project), clock);
         let mut columns: Vec<Column> = states
             .iter()
             .map(|state| Column {
@@ -548,7 +559,12 @@ impl Board {
             return;
         }
         let model = engine.model();
-        let lookup = Lookup::new(&model, Projects::all(&model), None, built.3);
+        let lookup = Lookup::new(
+            &model,
+            Projects::all(&model),
+            None,
+            planning::day_and_minute(),
+        );
         let entry = |id: &IssueId| {
             Some(Entry {
                 id: *id,
@@ -812,8 +828,7 @@ impl Board {
     fn read_card(&self, engine: &Engine, column: usize, row: usize) -> Option<Card> {
         let id = self.columns.get(column)?.cards.get(row)?.id;
         let model = engine.model();
-        let links = model.git_links(id).into_iter();
-        let pulls = links.filter(|link| link.kind == GitKind::Pull).count();
+        let pulls = Pulls::of(&model, id);
         Some(card_of(model.issue(id)?, self.lookup.as_ref()?, pulls))
     }
 
@@ -1322,9 +1337,46 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                             .child(text),
                     )
                 })
-                .child(div().flex_1())
+                .child(plan_marks(card, row, p))
                 .child(done_pill(card.percent, row, p)),
         )
+}
+
+/// The card's milestone and release, with the room the date and the figure leave.
+fn plan_marks(card: &Card, row: usize, p: &theme::Palette) -> Div {
+    let goal = card.milestone.clone();
+    let release = card.release.clone();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .children(goal.map(|name| plan_mark(("milestone", row), Icon::Flag, name, p)))
+        .children(release.map(|name| plan_mark(("release", row), Icon::Release, name, p)))
+}
+
+/// The milestone or release a card is for: its icon and name, cut short where there is no room.
+fn plan_mark(
+    (kind, row): (&'static str, usize),
+    icon: Icon,
+    name: SharedString,
+    p: &theme::Palette,
+) -> Stateful<Div> {
+    let ink = tokens::page(p.mode).tx3;
+    let text = format!("In {kind} {name}");
+    div()
+        .id((kind, row))
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+        .min_w(px(18.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_color(ink)
+        .child(ui::icon(icon, 13., ink))
+        .child(div().min_w_0().truncate().child(name))
 }
 
 /// How much is done: a ring and the number, amber below 60 %, green from there
@@ -1379,12 +1431,7 @@ fn done_pill(percent: u8, row: usize, p: &theme::Palette) -> Stateful<Div> {
 fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
     let page = tokens::page(p.mode);
     let (person, name) = if let Some((name, slot)) = card.assignee.clone() {
-        let (fill, ink) = tokens::avatar(slot, p.mode);
-        let avatar = ui::avatar(&name, 24., false, p)
-            .bg(fill)
-            .text_color(ink)
-            .text_size(px(9.5))
-            .font_weight(FontWeight::SEMIBOLD);
+        let avatar = ui::avatar(&name, Some(slot), 24., p);
         let person = div()
             .id(("assignee", row))
             .role(Role::Image)
@@ -1403,12 +1450,6 @@ fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
             .border_dashed()
             .border_color(page.b4);
         (person, SharedString::from("Unassigned"))
-    };
-    let pulls = card.pulls;
-    let linked = if pulls == 1 {
-        "1 linked pull request".to_owned()
-    } else {
-        format!("{pulls} linked pull requests")
     };
     div()
         .flex_none()
@@ -1429,26 +1470,9 @@ fn card_footer(card: &Card, row: usize, p: &theme::Palette) -> Div {
                 .text_color(page.tx3)
                 .child(name),
         )
-        .child(
-            div()
-                .id(("card-pulls", row))
-                .role(Role::Label)
-                .aria_label(linked.clone())
-                .tooltip(move |window, cx| Tooltip::new(linked.clone()).build(window, cx))
-                .flex_none()
-                .h(px(22.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(page.b1)
-                .text_size(px(11.5))
-                .font_features(theme::tabular())
-                .text_color(page.tx3)
-                .child(ui::icon(Icon::PullRequest, 12., page.tx3))
-                .child(pulls.to_string()),
+        .children(
+            card.pulls
+                .map(|pulls| pulls.mark(("card-pulls", row), &page)),
         )
 }
 

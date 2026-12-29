@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc::UnboundedSender};
 use uuid::Uuid;
 
-use crate::{Auth, AuthError, Cache, CacheError, StoreError, TokenStore};
+use crate::{Auth, AuthError, Cache, CacheError, StoreError, TokenStore, files::forget_seen};
 
 /// Something of a session could not be removed.
 #[derive(Debug, thiserror::Error)]
@@ -144,7 +144,7 @@ pub async fn keep_fresh(
     }
 }
 
-/// Sign-out: the refresh token, the local cache and the sidebar settings go, so the next person
+/// Sign-out: the refresh token, the local cache, the files seen and the sidebar settings go, so the next person
 /// on this machine sees nothing. `keep_unsent` leaves the changes the server never got in the
 /// cache, for a session it ended. The engine must be dropped first. Each is tried even when
 /// another fails.
@@ -162,8 +162,10 @@ pub fn forget(
         }
     });
     let prefs = cache.map_or(Ok(()), |cache| Cache::remove(&prefs_path(cache)));
+    let seen = cache.map_or(Ok(()), forget_seen);
     cleared?;
     removed?;
+    seen?;
     prefs?;
     Ok(())
 }

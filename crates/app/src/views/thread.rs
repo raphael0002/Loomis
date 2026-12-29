@@ -2,6 +2,7 @@
 //! first, then a composer. Comments are list items: R replies, Shift+R reacts, E edits and
 //! Shift+Delete deletes the focused one; M writes a new one from anywhere.
 use crate::keys;
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use crate::scale::px;
@@ -11,7 +12,7 @@ use domain::{
     can_delete_comment, can_edit_comment, comment_body,
 };
 use gpui_kit::{
-    AnyElement, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    AnyElement, Bounds, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
     ImageSource, Pixels, Point, Resource, Role, SharedString, Stateful, StyledText, Subscription,
     Window,
     component::{
@@ -28,13 +29,15 @@ use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
-    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace,
+    CommentOnIssue, DeleteComment, EditComment, ReactToComment, ReplyToComment, Workspace, chat,
     confirm::{self, Question},
+    emoji::{self, Closed, EmojiPicker, Picked, ToneSet},
     mention,
     panel::{Aim, priority_label, type_label},
     picker::{Choice, Picker, Value},
     planning,
     sidebar::control,
+    unsaved,
 };
 use crate::{
     components::segmented::{self, Size},
@@ -61,7 +64,15 @@ pub(super) struct Thread {
     tabs: [FocusHandle; 2],
     /// Each comment's list item, kept so focus survives redraws.
     items: HashMap<CommentId, FocusHandle>,
+    emoji: Option<Emoji>,
     _events: Subscription,
+}
+
+/// The emoji for the comment being written, at the button that opened them.
+struct Emoji {
+    picker: Entity<EmojiPicker>,
+    at: Bounds<Pixels>,
+    _events: [Subscription; 3],
 }
 
 /// What Ctrl+Enter in the composer does.
@@ -71,6 +82,15 @@ enum Mode {
     /// Answers this top-level comment.
     Reply(CommentId),
     Edit(CommentId),
+}
+
+/// What is written for a task and not sent. It waits while the task is closed.
+#[derive(Clone, Default)]
+pub(super) struct Written {
+    /// A new comment, which also waits while a reply or an edit takes its place.
+    comment: SharedString,
+    /// The reply or the edit.
+    over: Option<(Mode, SharedString)>,
 }
 
 /// Which half of the conversation shows; Comments first (`Main.dc.html:339`).
@@ -90,11 +110,15 @@ impl Tab {
 }
 
 impl Thread {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    /// The thread of a task for which `written` waits.
+    pub(super) fn new(written: Written, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let (mode, draft) = written.over.unwrap_or((Mode::New, written.comment));
+        let blank = draft.trim().is_empty();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
                 .placeholder("Write a comment. Use @ to mention someone.")
+                .default_value(draft)
         });
         let events =
             cx.subscribe_in(
@@ -108,29 +132,24 @@ impl Thread {
                     InputEvent::Focus | InputEvent::Blur => cx.notify(),
                     InputEvent::Change => {
                         this.mention_typed(composer.entity_id(), cx);
-                        let blank = composer.read(cx).value().trim().is_empty();
-                        if let Some(panel) = &mut this.panel
-                            && panel.thread.blank != blank
-                        {
-                            panel.thread.blank = blank;
-                            cx.notify();
-                        }
+                        this.comment_typed(composer.read(cx).value(), cx);
                     }
                     InputEvent::PressEnter { .. } => {}
                 },
             );
         Self {
             composer,
-            mode: Mode::New,
+            mode,
             tab: Tab::Comments,
             loaded: false,
             left: None,
-            blank: true,
+            blank,
             tabs: [
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
             ],
             items: HashMap::new(),
+            emoji: None,
             _events: events,
         }
     }
@@ -172,7 +191,7 @@ impl Workspace {
     /// M: opens the target issue and puts the cursor in its composer.
     fn comment_on_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(issue) = self.target() else {
-            return self.show_toast("Pick an issue first: J and K move through the list.", cx);
+            return self.show_toast("Pick a task first: J and K move through the list.", cx);
         };
         self.open_panel(issue, window, cx);
         if self.may_comment(issue) {
@@ -199,6 +218,63 @@ impl Workspace {
                 .update(cx, |composer, cx| composer.focus(window, cx));
         }
         cx.notify();
+    }
+
+    fn open_comment_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = spots::pressed(window)
+            .or_else(|| spots::held(&window.focused(cx)?))
+            .unwrap_or_default();
+        let (often, tone) = (self.engine.often_used(), self.engine.tone());
+        let picker = cx.new(|cx| EmojiPicker::new(&often, tone, window, cx));
+        let events = [
+            cx.subscribe_in(&picker, window, |this, _, picked: &Picked, window, cx| {
+                this.write_emoji(picked, window, cx);
+            }),
+            cx.subscribe_in(&picker, window, |this, _, _: &Closed, window, cx| {
+                this.close_comment_emoji(window, cx);
+            }),
+            cx.subscribe(&picker, |this, _, tone: &ToneSet, _| {
+                this.engine.set_tone(tone.0);
+            }),
+        ];
+        if let Some(panel) = &mut self.panel {
+            panel.thread.emoji = Some(Emoji {
+                picker,
+                at,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Puts `picked` where the cursor is in the comment.
+    fn write_emoji(&mut self, picked: &Picked, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let glyph = picked.glyph.clone();
+        self.engine.used_emoji(&glyph);
+        panel
+            .thread
+            .composer
+            .update(cx, |composer, cx| composer.replace(glyph, window, cx));
+        if !picked.more {
+            self.close_comment_emoji(window, cx);
+        }
+    }
+
+    /// True if the comment's emoji picker was open; the comment gets the keyboard back.
+    pub(super) fn close_comment_emoji(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let panel = self.panel.as_mut();
+        let open = panel.is_some_and(|panel| panel.thread.emoji.take().is_some());
+        if open {
+            self.focus_composer(window, cx);
+        }
+        open
     }
 
     /// Shows the conversation's Comments or Activity.
@@ -250,11 +326,18 @@ impl Workspace {
                 body_md: body,
             },
             Mode::Edit(id) => {
-                let live = self
-                    .engine
-                    .model()
-                    .comment(id)
-                    .is_some_and(|comment| !comment.archived);
+                let (loading, live) = {
+                    let model = self.engine.model();
+                    let comment = model.comment(id);
+                    (
+                        model.history(issue).is_none(),
+                        comment.is_some_and(|comment| !comment.archived),
+                    )
+                };
+                if loading && !live {
+                    // Kept from before, the edit is open sooner than its comment.
+                    return self.show_toast("Comments are still loading. Try again shortly.", cx);
+                }
                 if !live {
                     // Keep the text: Ctrl+Enter now posts it as a new comment.
                     if let Some(panel) = &mut self.panel {
@@ -270,6 +353,9 @@ impl Workspace {
             }
         };
         if self.mutate(op, cx) {
+            if mode == Mode::New {
+                self.comments.remove(&issue);
+            }
             self.reset_composer(window, cx);
             // A new comment joins the list over the composer, which stays in view.
             if mode == Mode::New
@@ -280,16 +366,69 @@ impl Workspace {
         }
     }
 
+    /// Keeps what is written, for when its task is opened again.
+    fn comment_typed(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let blank = text.trim().is_empty();
+        if panel.thread.blank != blank {
+            panel.thread.blank = blank;
+            cx.notify();
+        }
+        let written = self.comments.entry(panel.issue).or_default();
+        match panel.thread.mode {
+            Mode::New => written.comment = text,
+            mode => written.over = (!blank).then_some((mode, text)),
+        }
+    }
+
+    /// Back to a new comment, as far as it was written.
     fn reset_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mention = None;
         if let Some(panel) = &mut self.panel {
+            let written = self.comments.entry(panel.issue).or_default();
+            written.over = None;
+            let draft = written.comment.clone();
             panel.thread.mode = Mode::New;
-            panel
-                .thread
-                .composer
-                .update(cx, |composer, cx| composer.set_value("", window, cx));
+            panel.thread.blank = draft.trim().is_empty();
+            (panel.thread.composer)
+                .update(cx, |composer, cx| composer.set_value(draft, window, cx));
         }
         cx.notify();
+    }
+
+    /// Whether the reply or the edit in the composer says something that is not sent.
+    fn comment_unsaved(&self, cx: &gpui_kit::App) -> Option<&'static str> {
+        let thread = &self.panel.as_ref()?.thread;
+        let text = thread.composer.read(cx).value();
+        match thread.mode {
+            Mode::New => None,
+            Mode::Reply(_) => (!text.trim().is_empty()).then_some("this reply"),
+            Mode::Edit(id) => {
+                let model = self.engine.model();
+                let same = model.comment(id).is_some_and(|c| *c.body_md == *text);
+                (!same).then_some("your changes to this comment")
+            }
+        }
+    }
+
+    /// Stops the reply or the edit; the focus goes back to its comment.
+    fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let thread = self.panel.as_ref().map(|panel| &panel.thread);
+        let back = thread.and_then(|thread| match thread.mode {
+            Mode::New => None,
+            Mode::Reply(id) | Mode::Edit(id) => thread.items.get(&id).cloned(),
+        });
+        self.reset_composer(window, cx);
+        if let Some(back) = back {
+            back.focus(window, cx);
+        }
+        if let Some(panel) = &mut self.panel
+            && let Some(left) = panel.thread.left.take()
+        {
+            panel.scroll.set_offset(left);
+        }
     }
 
     /// Esc: stops a reply or an edit (focus goes back to its comment), else leaves the composer.
@@ -298,16 +437,10 @@ impl Workspace {
             return false;
         };
         let thread = &panel.thread;
-        if let Mode::Reply(id) | Mode::Edit(id) = thread.mode {
-            let back = thread.items.get(&id).cloned();
-            self.reset_composer(window, cx);
-            if let Some(back) = back {
-                back.focus(window, cx);
-            }
-            if let Some(panel) = &mut self.panel
-                && let Some(left) = panel.thread.left.take()
-            {
-                panel.scroll.set_offset(left);
+        if thread.mode != Mode::New {
+            match self.comment_unsaved(cx) {
+                Some(what) => unsaved::ask(what, Self::drop_comment, window, cx),
+                None => self.drop_comment(window, cx),
             }
             return true;
         }
@@ -341,9 +474,12 @@ impl Workspace {
         else {
             return;
         };
-        self.reset_composer(window, cx);
+        self.mention = None;
         if let Some(panel) = &mut self.panel {
+            let composer = panel.thread.composer.clone();
             panel.thread.mode = Mode::Reply(parent);
+            panel.thread.blank = true;
+            composer.update(cx, |composer, cx| composer.set_value("", window, cx));
             panel.thread.left = Some(panel.scroll.offset());
         }
         self.focus_composer(window, cx);
@@ -367,6 +503,7 @@ impl Workspace {
         if let Some(panel) = &mut self.panel {
             self.mention = None;
             panel.thread.mode = Mode::Edit(id);
+            panel.thread.blank = false;
             panel.thread.left = Some(panel.scroll.offset());
             panel
                 .thread
@@ -524,7 +661,7 @@ struct Shown {
     label: String,
     author: String,
     /// The author's avatar colours, by join order (UX-06 D10).
-    slot: usize,
+    slot: ui::Face,
     when: String,
     /// `None` once deleted.
     body: Option<String>,
@@ -543,7 +680,7 @@ fn shown(
     model: &client::Model,
     comment: &CommentRow,
     reactions: Vec<(Reaction, usize, bool)>,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
 ) -> Shown {
     let actor = model.actor(Some(comment.project));
     let author = member_name(model, comment.author);
@@ -561,7 +698,7 @@ fn shown(
         reply,
         label,
         author,
-        slot: slots.get(&comment.author).copied().unwrap_or(0),
+        slot: slots.get(&comment.author).copied().unwrap_or_default(),
         when,
         body: (!comment.archived).then(|| comment.body_md.clone()),
         edited: comment.edited,
@@ -683,6 +820,18 @@ pub(super) fn ago(ms: i64) -> String {
     }
 }
 
+/// The same day twice says that only its time changed.
+fn due_change(old: Option<&str>, new: Option<&str>) -> String {
+    match new.and_then(|day| day.parse().ok()) {
+        Some(_) if new == old => "changed the time it is due".to_owned(),
+        Some(day) => format!(
+            "set the due date to {}",
+            planning::date_text(day, planning::today())
+        ),
+        None => "removed the due date".to_owned(),
+    }
+}
+
 /// ("Ada", "moved it from Todo to In progress"); `None` for fields from a newer server.
 fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, String)> {
     let actor = row.actor.map_or_else(
@@ -715,6 +864,11 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|id| id.parse().ok())
             .and_then(|user| model.member(user))
             .map_or_else(|| "a former member".to_owned(), |m| m.name.clone())
+    };
+    let planned = |value: Option<&str>| {
+        value
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| model.milestone(id))
     };
     let did = match row.field {
         ActivityField::Created => "created this task".to_owned(),
@@ -750,34 +904,29 @@ fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, St
             .and_then(|id| model.issue(id))
         {
             Some(parent) => format!(
-                "made it a sub-issue of {}",
+                "made it a sub-task of {}",
                 planning::issue_key(model, parent)
             ),
-            None => "removed the parent issue".to_owned(),
+            None => "removed the parent task".to_owned(),
         },
-        ActivityField::Milestone => match new
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| model.milestone(id))
-        {
+        ActivityField::Milestone => match planned(new) {
             Some(milestone) => format!("moved it to the {} milestone", milestone.name),
             None => "removed the milestone".to_owned(),
+        },
+        ActivityField::Release => match planned(new) {
+            Some(release) => format!("put it in the {} release", release.name),
+            None => "took it out of its release".to_owned(),
         },
         ActivityField::Cycle => match new
             .and_then(|id| id.parse().ok())
             .and_then(|id| model.cycle(id))
         {
             Some(cycle) if !cycle.name.is_empty() => format!("moved it to {}", cycle.name),
-            Some(cycle) if cycle.number > 0 => format!("moved it to Cycle {}", cycle.number),
-            Some(_) => "moved it to a new cycle".to_owned(),
-            None => "took it out of the cycle".to_owned(),
+            Some(cycle) if cycle.number > 0 => format!("moved it to Sprint {}", cycle.number),
+            Some(_) => "moved it to a new sprint".to_owned(),
+            None => "took it out of the sprint".to_owned(),
         },
-        ActivityField::Due => match new.and_then(|day| day.parse().ok()) {
-            Some(day) => format!(
-                "set the due date to {}",
-                planning::date_text(day, planning::today())
-            ),
-            None => "removed the due date".to_owned(),
-        },
+        ActivityField::Due => due_change(old, new),
         ActivityField::Estimate => match new.and_then(|points| points.parse().ok()) {
             Some(points) => format!("estimated it at {}", planning::points_text(points)),
             None => "removed the estimate".to_owned(),
@@ -925,6 +1074,14 @@ fn comments_tab(
 }
 
 /// The composer: a bordered card that turns the focus colour while typing, the field, then
+/// The emoji picker of the comment, over the page.
+pub(super) fn layer(this: &Workspace, window: &Window) -> Option<AnyElement> {
+    let emoji = this.panel.as_ref()?.thread.emoji.as_ref()?;
+    let popup = spots::popup(emoji.at, emoji::WIDTH, emoji.picker.clone(), window);
+    let popup = gpui_kit::deferred(popup).with_priority(1);
+    Some(popup.into_any_element())
+}
+
 /// "Ctrl Enter to send" and the button, faded until there is something to send.
 fn composer(
     thread: &Thread,
@@ -982,6 +1139,14 @@ fn composer(
                                 .text_color(page.mu)
                                 .child(keys::hint("Ctrl Enter to send")),
                         )
+                        .child(chat::tool(
+                            "comment-emoji",
+                            "Emoji",
+                            (Icon::Emoji, 16.),
+                            p,
+                            Workspace::open_comment_emoji,
+                            cx,
+                        ))
                         .when(thread.mode != Mode::New, |footer| {
                             footer.child(
                                 ui::sheet_button("comment-cancel", "Cancel", false, p)
@@ -1111,13 +1276,7 @@ fn comment(
     let author = shown.author.len();
     let chips = chips(id, &shown.reactions, p, cx);
     let actions = comment_actions(id, live, shown.rights, p, cx);
-    let (fill, ink) = tokens::avatar(shown.slot, p.mode);
-    let face = ui::avatar(&shown.author, 28., false, p)
-        .flex_none()
-        .bg(fill)
-        .text_color(ink)
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD);
+    let face = ui::avatar(&shown.author, Some(shown.slot), 28., p);
     let item = control(id.as_uuid(), Role::ListItem, shown.label, focus, p)
         .key_context(CONTEXT)
         .on_action(cx.listener(move |this, _: &ReplyToComment, window, cx| {
@@ -1180,7 +1339,7 @@ fn chips(
                 .id(SharedString::from(format!("reaction-{index}")))
                 .role(Role::Button)
                 .aria_label(format!("{}, {count}{yours}", reaction.label()))
-                .cursor_pointer()
+                .clickable()
                 .px_2()
                 .rounded_full()
                 .border_1()
@@ -1209,7 +1368,7 @@ fn comment_actions(
             .id(name)
             .role(Role::Button)
             .aria_label(text)
-            .cursor_pointer()
+            .clickable()
             .text_size(px(12.))
             .child(motion::hover(
                 fill(name),

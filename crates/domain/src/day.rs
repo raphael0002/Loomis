@@ -118,16 +118,81 @@ impl FromStr for Day {
     }
 }
 
-/// A day as typed in a form: `today`, `yesterday` or `2026-12-31`.
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+const WEEKDAYS: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Whether `word` is `name` or its first letters, three or more.
+fn short_for(name: &str, word: &str) -> bool {
+    word.len() >= 3 && name.starts_with(word)
+}
+
+/// Whether `word` names the weekday of `day`, whole or shortened.
+pub(crate) fn is_weekday(day: Day, word: &str) -> bool {
+    // Day zero, 1970-01-01, was a Thursday.
+    let at = usize::try_from((day.days() + 3).rem_euclid(7)).unwrap_or(0);
+    short_for(WEEKDAYS[at], word)
+}
+
+/// A day as typed: `today`, `yesterday`, `tomorrow`, `2026-12-31`, or in words such as `Dec 31`,
+/// `31 december` and `Thu, Dec 31, 2026`. Words without a year mean the date nearest to today.
 pub fn parse_day(text: &str, today: Day) -> Result<Day, DomainError> {
-    let text = text.trim();
-    if text.eq_ignore_ascii_case("today") {
-        Ok(today)
-    } else if text.eq_ignore_ascii_case("yesterday") {
-        Ok(today.plus(-1))
-    } else {
-        text.parse()
+    let text = text.trim().to_ascii_lowercase();
+    match text.as_str() {
+        "today" => Ok(today),
+        "yesterday" => Ok(today.plus(-1)),
+        "tomorrow" => Ok(today.plus(1)),
+        _ => text
+            .parse()
+            .or_else(|error| day_in_words(&text, today).ok_or(error)),
     }
+}
+
+fn day_in_words(text: &str, today: Day) -> Option<Day> {
+    let (mut year, mut month, mut date) = (None, None, None);
+    let words = text.split([' ', ',']).filter(|word| !word.is_empty());
+    for (at, word) in words.enumerate() {
+        if let Ok(number) = word.parse::<u32>() {
+            let place = if number > 31 { &mut year } else { &mut date };
+            if place.replace(number).is_some() {
+                return None;
+            }
+        } else if let Some(found) = MONTHS.iter().position(|name| short_for(name, word)) {
+            if month.replace(u32::try_from(found).ok()? + 1).is_some() {
+                return None;
+            }
+        } else if at > 0 || !WEEKDAYS.iter().any(|name| short_for(name, word)) {
+            return None;
+        }
+    }
+    let (month, date) = (month?, date?);
+    if let Some(year) = year {
+        return Day::from_ymd(i32::try_from(year).ok()?, month, date);
+    }
+    let (now, ..) = today.ymd();
+    (now - 1..=now + 1)
+        .filter_map(|year| Day::from_ymd(year, month, date))
+        .min_by_key(|day| (day.days() - today.days()).abs())
 }
 
 #[cfg(test)]

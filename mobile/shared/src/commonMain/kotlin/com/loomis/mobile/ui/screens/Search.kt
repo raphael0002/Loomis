@@ -33,7 +33,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -45,6 +44,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TextAction
@@ -56,18 +56,20 @@ import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.delay
 import kotlinx.serialization.builtins.serializer
 
-/** Tasks, people and projects by name. Before anything is typed, the tasks opened last. */
+/** Tasks, people and projects by name, and last the files with the words in them, so nothing moves under the finger. Before anything is typed, the tasks opened last. */
 @Composable
 internal fun SearchPage() {
     val go = LocalGo.current
     val actions = LocalActions.current
     val loomis = actions.loomis
     val recent = LocalRecent.current
+    val here = LocalHere.current
     val focus = remember { FocusRequester() }
     val words = rememberTextFieldState()
     val query = words.text.trim().toString()
     var hits by remember { mutableStateOf<SearchHits?>(null) }
     var trouble by remember { mutableStateOf<String?>(null) }
+    val inside = rememberFound(query)
     LaunchedEffect(Unit) { if (words.text.isEmpty()) focus.requestFocus() }
     val home by loomis.home.collectAsStateWithLifecycle()
     LaunchedEffect(query, actions.changes) {
@@ -82,7 +84,7 @@ internal fun SearchPage() {
     }
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).statusBarsPadding().imePadding()) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, bottom = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            SoftField(words, "Tasks, people, projects", Modifier.weight(1f).focusRequester(focus), one = true, keyboard = KeyboardOptions(imeAction = ImeAction.Search))
+            SoftField(words, "Tasks, people, projects, files", Modifier.weight(1f).focusRequester(focus), one = true, keyboard = KeyboardOptions(imeAction = ImeAction.Search))
             TextAction("Cancel", go::back, color = LoomisTheme.colors.text, size = 15f)
         }
         val found = hits
@@ -96,18 +98,22 @@ internal fun SearchPage() {
             }
             trouble?.let { item("trouble") { Trouble(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) } }
             if (found == null) return@LazyColumn
-            if (found.projects.isEmpty() && found.people.isEmpty() && found.tasks.isEmpty()) {
-                item("none") { Quiet("Nothing matches. Try a task ID or a name.", Modifier.padding(horizontal = 20.dp, vertical = 18.dp), 15f) }
+            val named = found.projects.isNotEmpty() || found.people.isNotEmpty() || found.tasks.isNotEmpty()
+            if (!named && inside.files.hits.isEmpty()) {
+                item("none") { Quiet(if (inside.busy) "Looking inside files" else "Nothing matches. Try a task ID or a name.", Modifier.padding(horizontal = 20.dp, vertical = 18.dp), 15f) }
                 return@LazyColumn
             }
-            item("head") { Head("Results") }
+            if (named) item("head") { Head("Results") }
             items(found.projects, key = { it.id }) { project ->
                 Hit(project.name, "Project", { go.open(Over.Facts(project)) }) {
                     Letters(project.name.take(1).uppercase(), LoomisTheme.colors.deep(project.color), Color.White, shape = Corners.Small)
                 }
             }
-            items(found.people, key = { it.person.id }) { (person, role) -> Hit(person.name, role, { openDirect(person.id, go, actions) }) { Avatar(person, size = 36.dp) } }
+            items(found.people, key = { it.person.id }) { one ->
+                Hit(one.person.name, one.about(here), { openDirect(one.person.id, go, actions) }) { Avatar(one.person, size = 36.dp) }
+            }
             items(found.tasks, key = { it.id }) { TaskHit(it, go) }
+            insideFiles(inside.files) { hit -> go.files(inside.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, page = hit.page) }
         }
     }
 }

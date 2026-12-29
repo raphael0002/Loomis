@@ -10,15 +10,18 @@ use std::{
 };
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use domain::{ChannelId, IssueId, Online, ProjectId, UserId, WorkspaceId};
+use domain::{
+    ChannelId, ChosenStatus, IssueId, ProjectId, Shown, Shows, UserId, WorkspaceId, call_about,
+};
 use protocol::{
-    Change, ClientMessage, Envelope, Mutation, PROTOCOL_VERSION, ProtocolError, RejectCode, Row,
-    ServerMessage, TimeZoneRow, decode, decode_row, encode, encode_row,
+    CallNow, Change, ClientMessage, Envelope, Here, InCall, Mutation, Op, PROTOCOL_VERSION,
+    ProtocolError, RejectCode, Row, ServerMessage, StatusOf, TimeZoneRow, WeekApprovalRow, decode,
+    decode_row, encode, encode_row,
 };
 use sqlx::PgPool;
 use tokio::{
     sync::{
-        Notify,
+        Notify, OnceCell,
         broadcast::{self, error::RecvError},
         mpsc,
     },
@@ -27,16 +30,20 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    auth, chat,
+    auth,
+    calls::{self, Soon},
+    chat,
     db::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
     },
-    history, insights, money,
+    history, insights, mail, moderation, money,
     mutate::{self, MutationError},
-    presence::{Board, Move, Seen},
-    push::{self, News},
+    presence::{Board, Limits, Move, Seen, Talk},
+    push::{self, News, PhoneRing},
+    status,
     view::View,
+    voice::{self, Access, LiveKit, Place},
 };
 
 /// Committed batches a connection may fall behind by before it is told to reconnect.
@@ -73,8 +80,16 @@ pub(crate) struct Hub {
     revoked: broadcast::Sender<Uuid>,
     sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
     next_socket: AtomicU64,
+    /// When people set their status last.
+    // ponytail: not stored, so after a restart of the server a choice made offline before wins
+    // over a newer one from before the restart; a column would tell.
+    chosen_ms: Mutex<HashMap<UserId, i64>>,
     /// What is committed, for phones; none when they are not notified.
     phones: Option<mpsc::Sender<News>>,
+    /// What carries the calls; none when this server has no voice.
+    voice: Option<Arc<LiveKit>>,
+    /// Whose calls are to be looked at.
+    calls: Arc<Soon>,
 }
 
 /// An admitted socket's id and the signal that pushes it out.
@@ -111,9 +126,13 @@ type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
 struct Channel {
     workspace: WorkspaceId,
     phones: Option<mpsc::Sender<News>>,
+    voice: Option<Arc<LiveKit>>,
+    calls: Arc<Soon>,
     changes: broadcast::Sender<Arc<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
+    /// Set once `presence` holds what is stored of people.
+    loaded: OnceCell<()>,
 }
 
 impl Channel {
@@ -123,10 +142,19 @@ impl Channel {
             return;
         }
         let changes: Arc<[Change]> = changes.into();
+        if let Some(voice) = &self.voice {
+            if changes.iter().any(|change| voice::may_take(&change.row)) {
+                voice.watch(self.workspace);
+            }
+            if changes.iter().any(|change| voice::may_change(&change.row)) {
+                voice.look_soon();
+                self.calls.look_at(self.workspace);
+            }
+        }
         if let Some(phones) = &self.phones
             && changes.iter().any(|change| push::may_ring(&change.row))
             && phones
-                .try_send((self.workspace, Arc::clone(&changes)))
+                .try_send(News::Changes(self.workspace, Arc::clone(&changes)))
                 .is_err()
         {
             tracing::warn!("too much waits for phones; notifications dropped");
@@ -168,14 +196,25 @@ impl Writer {
 }
 
 impl Hub {
-    pub(crate) fn new(phones: Option<mpsc::Sender<News>>) -> Self {
+    pub(crate) fn new(phones: Option<mpsc::Sender<News>>, voice: Option<Arc<LiveKit>>) -> Self {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
             next_socket: AtomicU64::new(0),
+            chosen_ms: Mutex::default(),
             phones,
+            voice,
+            calls: Arc::default(),
         }
+    }
+
+    pub(crate) fn calls(&self) -> &Soon {
+        &self.calls
+    }
+
+    pub(crate) fn voice(&self) -> Option<&Arc<LiveKit>> {
+        self.voice.as_ref()
     }
 
     /// Admits one more socket for `user`, pushing out their oldest past `SOCKETS_PER_USER`.
@@ -209,9 +248,12 @@ impl Hub {
             Arc::new(Channel {
                 workspace,
                 phones: self.phones.clone(),
+                voice: self.voice.clone(),
+                calls: Arc::clone(&self.calls),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
+                loaded: OnceCell::new(),
             })
         }))
     }
@@ -225,9 +267,205 @@ impl Hub {
         }
     }
 
-    /// How present each person is who is online in `workspace`.
-    pub(crate) fn online(&self, workspace: WorkspaceId) -> HashMap<UserId, Online> {
-        self.channel(workspace).presence.online()
+    /// Whose phone stays silent for something new in `workspace`, and who gets no email of it yet.
+    pub(crate) async fn unrung(
+        &self,
+        pool: &PgPool,
+        workspace: WorkspaceId,
+    ) -> Result<HashSet<UserId>, DbError> {
+        let channel = self.known(pool, workspace).await?;
+        Ok(channel.presence.unrung(mail::now_ms()))
+    }
+
+    /// Whom telling those who are here reaches in `workspace`.
+    pub(crate) async fn here(
+        &self,
+        pool: &PgPool,
+        workspace: WorkspaceId,
+    ) -> Result<HashSet<UserId>, DbError> {
+        let channel = self.known(pool, workspace).await?;
+        Ok(channel.presence.here(mail::now_ms()))
+    }
+
+    /// Whether `user` appears offline in `workspace`.
+    pub(crate) fn hides(&self, workspace: WorkspaceId, user: UserId) -> bool {
+        (self.channel(workspace).presence).hides(user, mail::now_ms())
+    }
+
+    /// The status `user` has in `workspace`; none when they never set one and never left.
+    pub(crate) async fn chosen(
+        &self,
+        pool: &PgPool,
+        workspace: WorkspaceId,
+        user: UserId,
+    ) -> Result<Option<ChosenStatus>, DbError> {
+        let channel = self.known(pool, workspace).await?;
+        Ok(channel.presence.known(user))
+    }
+
+    /// Tells what anyone in `workspace` set their status to.
+    pub(crate) async fn statuses(
+        &self,
+        pool: &PgPool,
+        workspace: WorkspaceId,
+    ) -> Result<impl Fn(UserId) -> ChosenStatus, DbError> {
+        let channel = self.known(pool, workspace).await?;
+        Ok(move |user| channel.presence.chosen(user))
+    }
+
+    /// `user` sets their status in `workspace`.
+    pub(crate) async fn choose(
+        &self,
+        pool: &PgPool,
+        workspace: WorkspaceId,
+        user: UserId,
+        chosen: ChosenStatus,
+    ) -> Result<(), DbError> {
+        let channel = self.known(pool, workspace).await?;
+        // Two devices at once: what is stored last is what stands.
+        let _held = channel.write.lock().await;
+        let now = mail::now_ms();
+        let parting = channel.presence.parting(user, &chosen, now);
+        let outward = channel.presence.outward(user, &chosen, now);
+        status::store(pool, workspace, user, &chosen, &outward, parting).await?;
+        channel.presence.choose(user, chosen, now);
+        Ok(())
+    }
+
+    /// Whether a status that `user` set at `set_ms` counts: not when they set a newer one, on
+    /// another device.
+    pub(crate) fn takes_status(&self, user: UserId, set_ms: i64) -> bool {
+        let chosen_ms = self.chosen_ms.lock();
+        let mut chosen_ms = chosen_ms.unwrap_or_else(PoisonError::into_inner);
+        let last = chosen_ms.entry(user).or_insert(set_ms);
+        *last = set_ms.max(*last);
+        *last == set_ms
+    }
+
+    /// The workspace's channel, with what is stored of its people in it.
+    async fn known(&self, pool: &PgPool, workspace: WorkspaceId) -> Result<Arc<Channel>, DbError> {
+        let channel = self.channel(workspace);
+        let load = async || {
+            let people = status::load(pool, workspace).await?;
+            channel.presence.load(people, mail::now_ms());
+            Ok::<_, DbError>(())
+        };
+        channel.loaded.get_or_try_init(load).await?;
+        Ok(channel)
+    }
+
+    /// Tells every workspace whose status changed. Returns whose last device left, and when they
+    /// were last at one.
+    pub(crate) fn tick(&self) -> Vec<(WorkspaceId, Vec<(UserId, i64)>)> {
+        self.each_board(|presence| presence.tick(mail::now_ms()))
+    }
+
+    /// When everyone who is here was last at a device.
+    pub(crate) fn present(&self) -> Vec<(WorkspaceId, Vec<(UserId, i64)>)> {
+        self.each_board(|presence| presence.present(mail::now_ms()))
+    }
+
+    fn each_board<T>(&self, of: impl Fn(&Board) -> Vec<T>) -> Vec<(WorkspaceId, Vec<T>)> {
+        let workspaces = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        workspaces
+            .values()
+            .map(|channel| (channel.workspace, of(&channel.presence)))
+            .filter(|(_, found)| !found.is_empty())
+            .collect()
+    }
+
+    /// The voice channel of each person in `workspace` who is in one.
+    pub(crate) fn talking(&self, workspace: WorkspaceId) -> HashMap<UserId, ChannelId> {
+        let talking = self.channel(workspace).presence.talking().into_iter();
+        talking
+            .filter_map(|(user, talk)| Some((user, talk.channel?)))
+            .collect()
+    }
+
+    /// How everyone in `workspace` is who is in a call.
+    pub(crate) fn in_calls_of(&self, workspace: WorkspaceId) -> HashMap<UserId, InCall> {
+        self.channel(workspace).presence.everyone_in_calls()
+    }
+
+    /// The channels to whose call someone may still return who lost the connection.
+    pub(crate) fn awaited(&self, workspace: WorkspaceId) -> HashSet<ChannelId> {
+        self.channel(workspace).presence.awaited()
+    }
+
+    /// When the call that goes on in a channel began.
+    pub(crate) fn began(&self, workspace: WorkspaceId, channel: ChannelId) -> Option<i64> {
+        let calls = self.channel(workspace).presence.calls(Some(channel));
+        calls.first()?.began_ms
+    }
+
+    /// Tells the devices of `user` how the rings stand.
+    pub(crate) fn tell_rings(&self, workspace: WorkspaceId, user: UserId) {
+        self.channel(workspace).presence.ring(user);
+    }
+
+    /// Rings phones, and stops them.
+    pub(crate) fn ring_phones(&self, workspace: WorkspaceId, rings: Vec<PhoneRing>) {
+        if let Some(phones) = &self.phones
+            && !rings.is_empty()
+            && phones.try_send(News::Rings(workspace, rings)).is_err()
+        {
+            tracing::warn!("too much waits for phones; rings dropped");
+        }
+    }
+
+    /// Takes someone off the list of who is in `channel`'s call; with `since_ms` only if they were
+    /// there all the time since. Whether they were.
+    pub(crate) fn take_out(
+        &self,
+        (workspace, channel): Place,
+        user: UserId,
+        since_ms: Option<i64>,
+    ) -> bool {
+        let presence = &self.channel(workspace).presence;
+        let there = presence.take_out(user, channel, since_ms);
+        self.calls.look_at(workspace);
+        there
+    }
+
+    /// Shows everyone in `channel` what moderators took from someone in its call.
+    pub(crate) fn limit(&self, (workspace, channel): Place, user: UserId, limits: Limits) {
+        self.channel(workspace)
+            .presence
+            .limit(user, channel, limits);
+    }
+
+    /// Shows everyone in `channel` what someone shows in its call.
+    pub(crate) fn show(&self, (workspace, channel): Place, user: UserId, shows: Shows) {
+        self.channel(workspace).presence.show(user, channel, shows);
+    }
+
+    /// Asks someone's app to go from one call to another; since when they are in the first, or
+    /// `None` when their app would not understand.
+    pub(crate) fn send_on(
+        &self,
+        (workspace, from): Place,
+        to: ChannelId,
+        user: UserId,
+        by: UserId,
+    ) -> Option<i64> {
+        self.channel(workspace)
+            .presence
+            .send_on(user, (from, to), by)
+    }
+
+    /// How many people are in calls, over all workspaces.
+    pub(crate) fn in_calls(&self) -> usize {
+        let workspaces = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        workspaces
+            .values()
+            .map(|channel| channel.presence.talking().len())
+            .sum()
     }
 
     /// Closes every socket opened with `session`.
@@ -285,8 +523,18 @@ pub(crate) struct Connection {
     looking: Option<IssueId>,
     /// Who this client was last told looks at what; absent means nothing.
     told: HashMap<UserId, IssueId>,
-    /// How present this client was last told each person is; absent means offline.
-    online: HashMap<UserId, Online>,
+    /// Its app knows every status; one of version 0.2 only who is online or away.
+    knows_statuses: bool,
+    /// The status this client was last told each person has; absent means offline.
+    statuses: HashMap<UserId, Shown>,
+    /// It was told that whoever it does not know of is offline.
+    whole: bool,
+    /// Which voice channel this client was last told each person is in; absent means none.
+    voices: HashMap<UserId, ChannelId>,
+    /// How this client was last told each person is in their call.
+    how: HashMap<UserId, InCall>,
+    /// The calls this client was last told of.
+    calls: HashMap<ChannelId, CallNow>,
     /// When this client was last sent a report, to pace the next.
     reported: Option<Instant>,
     /// When the messages so far would have ended, sent one every `PACE`.
@@ -299,10 +547,12 @@ pub(crate) struct Connection {
 impl Drop for Connection {
     // Also when the task is cancelled mid-await, so no one is left looking forever.
     fn drop(&mut self) {
-        self.hub
-            .channel(self.workspace)
-            .presence
-            .leave(self.slot.id, self.user);
+        let presence = &self.hub.channel(self.workspace).presence;
+        let talked = presence.talks_at(self.slot.id, self.user).is_some();
+        presence.leave(self.slot.id, self.user, mail::now_ms());
+        if talked {
+            self.hub.calls.look_at(self.workspace);
+        }
     }
 }
 
@@ -326,7 +576,12 @@ impl Connection {
             cursor: None,
             looking: None,
             told: HashMap::new(),
-            online: HashMap::new(),
+            knows_statuses: false,
+            statuses: HashMap::new(),
+            whole: false,
+            voices: HashMap::new(),
+            how: HashMap::new(),
+            calls: HashMap::new(),
             reported: None,
             paid: Instant::now(),
             report: None,
@@ -342,6 +597,10 @@ impl Connection {
                 End::Close(CLOSE_INTERNAL, "internal error")
             }
         };
+        // Signed out or no longer a member: not in a call either.
+        if matches!(end, End::Close(CLOSE_POLICY, _)) {
+            self.end_call();
+        }
         if let End::Close(code, reason) = end {
             let frame = CloseFrame {
                 code,
@@ -355,7 +614,7 @@ impl Connection {
     }
 
     async fn serve(&mut self, socket: &mut WebSocket) -> Result<End, SyncError> {
-        let channel = self.hub.channel(self.workspace);
+        let channel = self.hub.known(&self.pool, self.workspace).await?;
         // Subscribe before reading anything, so no commit falls between catch-up and live.
         let mut live = channel.changes.subscribe();
         let mut revoked = self.hub.revoked.subscribe();
@@ -393,6 +652,7 @@ impl Connection {
                         None
                     }
                     Err(RecvError::Lagged(_)) => {
+                        self.tell_chosen(socket, &channel).await?;
                         self.retell(socket, &channel).await?;
                         None
                     }
@@ -443,9 +703,11 @@ impl Connection {
         let before = (self.view.reach(), self.view.channel_reach());
         let access = self.view.access();
         let managed = self.view.managed();
+        let moderated = self.view.moderated();
         if !self.reload_view().await? {
             return Ok(Some(End::Close(CLOSE_POLICY, "membership ended")));
         }
+        self.check_call().await?;
         let Some(cursor) = self.cursor else {
             return Ok(None);
         };
@@ -456,14 +718,52 @@ impl Connection {
         let now = self.view.managed();
         let lead_moved =
             (managed.symmetric_difference(&now)).any(|project| before.0.contains(project));
-        // Money, people and invitations come or go whole with a role: only a snapshot is right.
+        // Money, people, invitations and bans come or go whole with a role: only a snapshot is
+        // right.
         if access != self.view.access()
+            || moderated != self.view.moderated()
             || lead_moved
             || self.lost_or_found_history(&before, cursor).await?
         {
             return self.catch_up(socket, None).await;
         }
         Ok(None)
+    }
+
+    /// Takes the member out of the call they are in from here, once they may not be there.
+    async fn check_call(&self) -> Result<(), SyncError> {
+        let channel = self.hub.channel(self.workspace);
+        if let Some(place) = channel.presence.talks_at(self.slot.id, self.user)
+            && self.may_talk(place).await?.is_none()
+        {
+            self.end_call();
+        }
+        Ok(())
+    }
+
+    /// What the member may do in the call of `channel`; `None` when they may not be there.
+    async fn may_talk(&self, channel: ChannelId) -> Result<Option<Access>, SyncError> {
+        let Some(voice) = &self.hub.voice else {
+            return Ok(None);
+        };
+        // Taken out, which their app may not have noticed: only a new pass brings them back.
+        if voice.is_barred((self.workspace, channel), self.user) {
+            return Ok(None);
+        }
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let access = voice::access(&mut tx, self.user, Some(self.session), channel).await?;
+        tx.commit().await?;
+        Ok(access)
+    }
+
+    fn end_call(&self) {
+        let presence = &self.hub.channel(self.workspace).presence;
+        let place = presence.talks_at(self.slot.id, self.user);
+        if let (Some(voice), Some(place)) = (&self.hub.voice, place) {
+            presence.talk(self.slot.id, self.user, None);
+            self.hub.calls.look_at(self.workspace);
+            voice.put_out((self.workspace, place), self.user);
+        }
     }
 
     /// Re-reads what the member may see; `false` when they are no longer an active member.
@@ -509,7 +809,9 @@ impl Connection {
             ClientMessage::Hello { .. } if self.cursor.is_some() => {
                 Ok(Some(End::Close(CLOSE_POLICY, "one hello per connection")))
             }
-            ClientMessage::Hello { last_sync_id } => self.hello(socket, last_sync_id).await,
+            ClientMessage::Hello { last_sync_id, here } => {
+                self.hello(socket, last_sync_id, here).await
+            }
             ClientMessage::Mutate(mutation) => {
                 let reply = self.mutate(channel, mutation).await?;
                 send(socket, reply).await?;
@@ -551,18 +853,68 @@ impl Connection {
                 thread,
             } => {
                 if self.view.posts_in(place) {
-                    channel.presence.types(self.user, place, thread);
+                    let now = mail::now_ms();
+                    channel.presence.types(self.user, place, thread, now);
                 }
                 Ok(None)
             }
-            ClientMessage::Here { away } => {
-                let online = if away { Online::Away } else { Online::Active };
-                channel.presence.set_online(self.slot.id, self.user, online);
+            ClientMessage::Here(here) => {
+                self.is_here(channel, here);
+                Ok(None)
+            }
+            ClientMessage::SetStatus { status, age_ms } => {
+                self.set_status(status, age_ms).await?;
+                self.tell_chosen(socket, channel).await?;
+                Ok(None)
+            }
+            told @ (ClientMessage::Voice { .. }
+            | ClientMessage::CallState { .. }
+            | ClientMessage::CallAbout { .. }) => {
+                self.told_of_call(channel, told).await?;
                 Ok(None)
             }
             // From newer clients.
             ClientMessage::Unknown => Ok(None),
         }
+    }
+
+    /// The app says which call it is in, how, or what the call is about.
+    async fn told_of_call(&self, channel: &Channel, told: ClientMessage) -> Result<(), SyncError> {
+        match told {
+            ClientMessage::Voice { channel: place } => {
+                // Asked anew: `self.view` may not know yet the channel they just made.
+                let place = match place {
+                    Some(place) => self
+                        .may_talk(place)
+                        .await?
+                        .map(|access| (place, access.limits)),
+                    None => None,
+                };
+                let ended = channel.presence.talk(self.slot.id, self.user, place);
+                self.hub.calls.look_at(self.workspace);
+                if let (Some(voice), Some(ended)) = (&self.hub.voice, ended) {
+                    voice.put_out((self.workspace, ended), self.user);
+                }
+            }
+            ClientMessage::CallState { muted, sound_off } => {
+                (channel.presence).tell(self.slot.id, self.user, muted, sound_off);
+            }
+            ClientMessage::CallAbout {
+                channel: place,
+                about,
+            } => {
+                if let Ok(about) = call_about(&about)
+                    && self
+                        .may_talk(place)
+                        .await?
+                        .is_some_and(|access| access.speaks)
+                {
+                    channel.presence.set_about(place, about);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Answers with a page of an issue's history or of messages, as the member may read them at
@@ -634,7 +986,20 @@ impl Connection {
     async fn pass_on(&mut self, socket: &mut WebSocket, moved: Move) -> Result<(), SyncError> {
         match moved {
             Move::Looks(seen) => self.relay(socket, seen).await,
-            Move::Online(user, online) => self.relay_online(socket, user, online).await,
+            Move::Statuses(changed) => {
+                let changed = changed.iter().cloned();
+                self.relay_statuses(socket, changed.collect(), false).await
+            }
+            Move::Settled if self.cursor.is_some() => {
+                let channel = self.hub.channel(self.workspace);
+                self.tell_statuses(socket, &channel).await
+            }
+            Move::Chosen(user) if user == self.user && self.cursor.is_some() => {
+                let channel = self.hub.channel(self.workspace);
+                self.tell_chosen(socket, &channel).await
+            }
+            Move::Rings(user) if user == self.user => self.tell_rings(socket).await,
+            Move::Settled | Move::Chosen(_) | Move::Rings(_) => Ok(()),
             Move::Types {
                 user,
                 channel,
@@ -651,29 +1016,194 @@ impl Connection {
                 };
                 send(socket, typing).await
             }
+            Move::Talks(talk) => self.relay_voice(socket, talk).await,
+            Move::How(user) => self.relay_how(socket, user).await,
+            Move::Call(channel) => self.relay_call(socket, channel).await,
+            Move::Moved {
+                socket: of,
+                from,
+                to,
+                by,
+            } => {
+                if of != self.slot.id {
+                    return Ok(());
+                }
+                send(socket, ServerMessage::Moved { from, to, by }).await
+            }
         }
     }
 
-    /// Tells the client how present someone else is, when that changed for it; someone it may not
-    /// know about is offline.
-    async fn relay_online(
+    /// Tells the client what rings for its person and whom they ring. Only once it caught up, as a
+    /// ring names a channel.
+    async fn tell_rings(&self, socket: &mut WebSocket) -> Result<(), SyncError> {
+        if self.cursor.is_none() || self.hub.voice.is_none() {
+            return Ok(());
+        }
+        let mut tx = db::begin_read(&self.pool, self.workspace).await?;
+        let rings = calls::rings_of(&mut tx, self.user).await?;
+        tx.commit().await?;
+        send(socket, ServerMessage::Rings(rings)).await
+    }
+
+    /// Tells the client which voice channel someone is in, when that changed for it; one it may
+    /// not read is none.
+    async fn relay_voice(
         &mut self,
         socket: &mut WebSocket,
-        user: UserId,
-        online: Online,
+        Talk { user, channel }: Talk,
     ) -> Result<(), SyncError> {
-        if self.cursor.is_none() || user == self.user {
+        let channel = channel.filter(|&channel| self.view.sees_channel(channel));
+        if self.cursor.is_none() || self.voices.get(&user).copied() == channel {
             return Ok(());
         }
-        let online = if self.view.sees_online(user) {
-            online
-        } else {
-            Online::Offline
+        match channel {
+            Some(channel) => self.voices.insert(user, channel),
+            None => self.voices.remove(&user),
         };
-        if self.online.insert(user, online).unwrap_or_default() == online {
+        // An app forgets how someone was in a call with the call.
+        self.how.remove(&user);
+        send(socket, ServerMessage::Voice { user, channel }).await
+    }
+
+    /// Tells the client how someone is in their call, when that changed for it and it knows that
+    /// they are in it.
+    async fn relay_how(&mut self, socket: &mut WebSocket, user: UserId) -> Result<(), SyncError> {
+        let now = self.hub.channel(self.workspace).presence.in_call(user);
+        let known = self.voices.get(&user);
+        let Some(now) = now.filter(|now| known == Some(&now.channel)) else {
+            return Ok(());
+        };
+        if self.how.insert(user, now) == Some(now) {
             return Ok(());
         }
-        send(socket, ServerMessage::Online { user, online }).await
+        send(socket, ServerMessage::InCall(now)).await
+    }
+
+    /// Tells the client when `channel`'s call began and what it is about, or that it is over, when
+    /// that changed for it.
+    async fn relay_call(
+        &mut self,
+        socket: &mut WebSocket,
+        channel: ChannelId,
+    ) -> Result<(), SyncError> {
+        let now = (self.hub.channel(self.workspace).presence)
+            .calls(Some(channel))
+            .pop()
+            .filter(|_| self.view.sees_channel(channel));
+        if self.cursor.is_none() || self.calls.get(&channel) == now.as_ref() {
+            return Ok(());
+        }
+        let told = if let Some(now) = now {
+            self.calls.insert(channel, now.clone());
+            now
+        } else {
+            self.calls.remove(&channel);
+            CallNow {
+                channel,
+                began_ms: None,
+                about: String::new(),
+            }
+        };
+        send(socket, ServerMessage::Call(told)).await
+    }
+
+    /// Records whether this person is at this device.
+    fn is_here(&self, channel: &Channel, here: Here) {
+        let (id, now) = (self.slot.id, mail::now_ms());
+        (channel.presence).set_here(id, self.session, self.user, here, now);
+    }
+
+    /// Sets this person's status as they chose it `age_ms` ago; what cannot be changes nothing.
+    async fn set_status(&self, status: ChosenStatus, age_ms: u64) -> Result<(), DbError> {
+        let now = mail::now_ms();
+        let Ok(chosen) = status.checked(now) else {
+            return Ok(());
+        };
+        let set_ms = now.saturating_sub_unsigned(age_ms);
+        let (pool, hub) = (&self.pool, &self.hub);
+        status::choose(pool, hub, self.workspace, self.user, chosen, set_ms).await
+    }
+
+    /// Tells the client what its person set their status to.
+    async fn tell_chosen(
+        &self,
+        socket: &mut WebSocket,
+        channel: &Channel,
+    ) -> Result<(), SyncError> {
+        if !self.knows_statuses {
+            return Ok(());
+        }
+        let status = channel.presence.chosen(self.user);
+        send(socket, ServerMessage::Chosen { status }).await
+    }
+
+    /// Tells the client the `people` whose status changed for it, in one message; someone it may
+    /// not know about is offline. `whole` when whoever is missing is offline too.
+    async fn relay_statuses(
+        &mut self,
+        socket: &mut WebSocket,
+        people: Vec<(UserId, Shown)>,
+        whole: bool,
+    ) -> Result<(), SyncError> {
+        if self.cursor.is_none() {
+            return Ok(());
+        }
+        let mut changed = Vec::new();
+        for (user, shown) in people {
+            let sees = user == self.user || self.view.sees_online(user);
+            let status = if sees { shown } else { Shown::default() };
+            let before = if status == Shown::default() {
+                self.statuses.remove(&user)
+            } else {
+                self.statuses.insert(user, status.clone())
+            };
+            let before = before.unwrap_or_default();
+            let same = if self.knows_statuses {
+                before == status
+            } else {
+                user == self.user || before.presence.plain() == status.presence.plain()
+            };
+            if !same {
+                changed.push(StatusOf { user, status });
+            }
+        }
+        if self.knows_statuses {
+            if whole {
+                let statuses = self.statuses.iter();
+                changed = statuses
+                    .map(|(&user, status)| StatusOf {
+                        user,
+                        status: status.clone(),
+                    })
+                    .collect();
+            }
+            if whole || !changed.is_empty() {
+                let people = changed;
+                send(socket, ServerMessage::Statuses { people, whole }).await?;
+            }
+            return Ok(());
+        }
+        for StatusOf { user, status } in changed {
+            let online = status.presence.plain();
+            send(socket, ServerMessage::Online { user, online }).await?;
+        }
+        Ok(())
+    }
+
+    /// Brings the client's picture of everyone's status up to date.
+    async fn tell_statuses(
+        &mut self,
+        socket: &mut WebSocket,
+        channel: &Channel,
+    ) -> Result<(), SyncError> {
+        let (mut now, settled) = channel.presence.statuses();
+        if settled {
+            for user in self.statuses.keys() {
+                now.entry(*user).or_default();
+            }
+        }
+        let whole = settled && !std::mem::replace(&mut self.whole, settled);
+        (self.relay_statuses(socket, now.into_iter().collect(), whole)).await
     }
 
     /// Tells the client where someone else looks, once it has caught up, and only when that
@@ -700,8 +1230,8 @@ impl Connection {
         .await
     }
 
-    /// Brings the client's picture of who is online and who looks at what up to date, after it
-    /// caught up or missed moves.
+    /// Brings the client's picture of who is online, looks at what and is in which call up to
+    /// date, after it caught up or missed moves.
     async fn retell(&mut self, socket: &mut WebSocket, channel: &Channel) -> Result<(), SyncError> {
         let current = channel.presence.current();
         let gone: Vec<UserId> = self
@@ -723,13 +1253,24 @@ impl Connection {
         for seen in current.into_values() {
             self.relay(socket, seen).await?;
         }
-        let now = channel.presence.online();
-        let known = self.online.keys().chain(now.keys()).copied();
+        self.tell_statuses(socket, channel).await?;
+        let talking = channel.presence.talking();
+        let known = self.voices.keys().chain(talking.keys()).copied();
         for user in known.collect::<HashSet<_>>() {
-            let online = now.get(&user).copied().unwrap_or_default();
-            self.relay_online(socket, user, online).await?;
+            let talk = talking.get(&user).copied().unwrap_or(Talk {
+                user,
+                channel: None,
+            });
+            self.relay_voice(socket, talk).await?;
+            self.relay_how(socket, user).await?;
         }
-        Ok(())
+        let going = channel.presence.calls(None);
+        let going = going.into_iter().map(|call| call.channel);
+        let known: HashSet<_> = self.calls.keys().copied().chain(going).collect();
+        for channel in known {
+            self.relay_call(socket, channel).await?;
+        }
+        self.tell_rings(socket).await
     }
 
     async fn mutate(
@@ -738,9 +1279,17 @@ impl Connection {
         mutation: Mutation,
     ) -> Result<ServerMessage, SyncError> {
         let id = mutation.id;
+        if self.hub.voice.is_none() && matches!(mutation.op, Op::CreateChannel { voice: true, .. })
+        {
+            return Ok(ServerMessage::Reject {
+                mutation: id,
+                code: RejectCode::Invalid,
+            });
+        }
         // Held across commit and publish: publish order is commit order.
         let write = channel.write.lock().await;
-        match mutate::apply(
+        match mutate::apply_live(
+            &self.hub,
             &self.pool,
             self.workspace,
             self.user,
@@ -799,12 +1348,19 @@ impl Connection {
         {
             return Ok(Some(end));
         }
+        let archives = |change: &Change| matches!(&change.row, Row::Channel(row) if row.archived);
+        if batch.iter().any(archives) {
+            self.check_call().await?;
+        }
         // A snapshot just sent may hold this batch already.
         let Some(cursor) = self.cursor.filter(|&cursor| cursor < last.sync_id) else {
             return Ok(None);
         };
         let mut changes = Vec::new();
         for change in batch.iter().filter(|change| change.sync_id > cursor) {
+            if self.keeps_back(&change.row) {
+                continue;
+            }
             if let Some(row) = self.view.shown(change.row.clone()) {
                 let (sync_id, size) = (change.sync_id, encode_row(&row)?.len());
                 changes.push((Change { sync_id, row }, size));
@@ -815,6 +1371,16 @@ impl Connection {
             send_delta(socket, changes, last.sync_id).await?;
         }
         Ok(None)
+    }
+
+    /// Whether `row`, as it happens, would show that someone who appears offline is reading. They are
+    /// seen to have read it with the next they read.
+    fn keeps_back(&self, row: &Row) -> bool {
+        let Row::ChannelRead(read) = row else {
+            return false;
+        };
+        let presence = &self.hub.channel(self.workspace).presence;
+        read.user != self.user && presence.hides(read.user, mail::now_ms())
     }
 
     /// Whether the member lost a project or a channel, or gained one with changes from before
@@ -862,13 +1428,19 @@ impl Connection {
         &mut self,
         socket: &mut WebSocket,
         cursor: i64,
+        here: Option<Here>,
     ) -> Result<Option<End>, SyncError> {
+        self.knows_statuses = here.is_some();
+        let channel = self.hub.channel(self.workspace);
+        status::bring(&self.pool, &self.hub, self.workspace, self.user).await?;
+        // Before what they missed, which must not sound when they are not to be disturbed.
+        self.tell_chosen(socket, &channel).await?;
         let end = self.catch_up(socket, Some(cursor)).await?;
         if end.is_none() {
-            let channel = self.hub.channel(self.workspace);
-            channel
-                .presence
-                .set_online(self.slot.id, self.user, Online::Active);
+            self.is_here(&channel, here.unwrap_or(Here::ACTIVE));
+            if self.hub.voice.is_some() {
+                send(socket, ServerMessage::VoiceOffered).await?;
+            }
             self.retell(socket, &channel).await?;
         }
         Ok(end)
@@ -899,8 +1471,15 @@ impl Connection {
             Some(cursor) => missed(&mut tx, cursor, &self.view).await?,
             None => None,
         };
-        if let Some(changes) = changes {
+        if let Some(mut changes) = changes {
+            let untold = chat::untold(&mut tx, self.user).await?;
             tx.commit().await?;
+            changes.retain(|(change, _)| match &change.row {
+                Row::ChannelRead(read) => {
+                    (untold.get(&(read.channel, read.user))).is_none_or(|&told| read.up_to <= told)
+                }
+                _ => true,
+            });
             send_delta(socket, changes, head).await?;
         } else {
             let rows = snapshot(&mut tx, &self.view).await?;
@@ -1047,10 +1626,11 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id, cycle_id,
+               parent_id, milestone_id, release_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               due_date - DATE '1970-01-01' AS due, due_minute,
+               estimate_points AS estimate,
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
@@ -1066,6 +1646,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     rows.extend(planning(tx, view).await?);
     rows.extend(own(tx, view).await?);
     rows.extend(chat::snapshot(tx, view).await?);
+    rows.extend(moderation::rows(tx).await?);
     if view.rates() || view.budgets() {
         rows.extend(money::rows(tx, view.rates()).await?);
     }
@@ -1078,7 +1659,7 @@ async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     Ok(rows.into_iter().filter_map(|row| view.shown(row)).collect())
 }
 
-/// Live labels, milestones and cycles, and attachment metadata (never bytes).
+/// Live labels, milestones and cycles, with what is planned and linked, and the files.
 async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let reach = reach_of(view);
     let mut rows = Vec::new();
@@ -1101,7 +1682,7 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
         db::MilestoneRecord,
         r#"SELECT id, project_id, name, description,
                target_date - DATE '1970-01-01' AS target, sort_key, false AS "archived!",
-               dates_locked
+               dates_locked, kind, released_on - DATE '1970-01-01' AS released
            FROM milestones WHERE archived_at IS NULL ORDER BY project_id, sort_key"#
     )
     .fetch_all(&mut **tx)
@@ -1123,20 +1704,7 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     for cycle in cycles {
         rows.push(Row::Cycle(cycle.try_into()?));
     }
-    let attachments = sqlx::query_as!(
-        db::AttachmentRecord,
-        r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
-               (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
-               false AS "archived!"
-           FROM attachments WHERE archived_at IS NULL AND project_id = ANY($1)
-           ORDER BY issue_id, created_at"#,
-        &reach
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    for attachment in attachments {
-        rows.push(Row::Attachment(attachment.try_into()?));
-    }
+    rows.extend(files(tx, &reach).await?);
     rows.extend(templates_and_repeats(tx).await?);
     let links = db::plan_links(tx, None).await?;
     rows.extend(
@@ -1163,13 +1731,43 @@ async fn planning(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     let links = sqlx::query_as!(
         db::GitLinkRecord,
         r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
-               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!"
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!",
+               archived_at IS NOT NULL AS "archived!", checks
            FROM git_links ORDER BY issue_id, updated_at"#
     )
     .fetch_all(&mut **tx)
     .await?;
     for link in links {
         rows.push(Row::GitLink(link.try_into()?));
+    }
+    Ok(rows)
+}
+
+/// The folders of these projects and the metadata of their files (never bytes).
+async fn files(tx: &mut Tx, reach: &[Uuid]) -> Result<Vec<Row>, SyncError> {
+    let mut rows = Vec::new();
+    let folders = sqlx::query_as!(
+        db::FolderRecord,
+        r#"SELECT id, project_id, parent_id, name, archived_at IS NOT NULL AS "archived!"
+           FROM folders WHERE project_id = ANY($1)"#,
+        reach
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.extend(folders.into_iter().map(|folder| Row::Folder(folder.into())));
+    let attachments = sqlx::query_as!(
+        db::AttachmentRecord,
+        r#"SELECT id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
+               (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
+               archived_at IS NOT NULL AS "archived!", folder_id
+           FROM attachments WHERE project_id = ANY($1)
+           ORDER BY issue_id, created_at"#,
+        reach
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for attachment in attachments {
+        rows.push(Row::Attachment(attachment.try_into()?));
     }
     Ok(rows)
 }
@@ -1284,8 +1882,11 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     )
     .fetch_all(&mut **tx)
     .await?;
+    let waiting = crate::mutate::waiting_minutes(tx, None).await?;
     for record in approvals {
-        rows.extend(view.shown(Row::WeekApproval(record.try_into()?)));
+        let mut week = WeekApprovalRow::try_from(record)?;
+        week.minutes = waiting.get(&(week.user, week.week_start)).copied();
+        rows.extend(view.shown(Row::WeekApproval(week)));
     }
     let weeks = crate::notices::week_rows(tx, view.user(), None).await?;
     rows.extend(weeks.into_iter().map(Row::WeekNotice));

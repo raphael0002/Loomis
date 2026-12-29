@@ -1,5 +1,5 @@
 //! Loomis server binary: `loomis-server` serves, `migrate` applies migrations, `bootstrap`
-//! creates a workspace and its first owner.
+//! creates a workspace and its first owner. It starts itself with `file-helper` to open a file.
 use std::{process::ExitCode, time::Duration};
 
 use tokio::{net::TcpListener, sync::oneshot};
@@ -12,8 +12,25 @@ const USAGE: &str =
     "usage: loomis-server [migrate | bootstrap <owner-email> <slug> <workspace-name>]";
 
 fn main() -> ExitCode {
+    // Before anything else: this one gets no settings and must not write to standard output.
+    if std::env::args().nth(1).as_deref() == Some("file-helper") {
+        return server::help();
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+    // The first thread has 1 MiB on Windows, too little for a debug build's jobs; Linux gives 8.
+    let server = std::thread::Builder::new().stack_size(8 << 20).spawn(serve);
+    match server.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(error) => {
+            tracing::error!(%error, "server did not start");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -47,6 +64,8 @@ fn run() -> Result<(), BoxError> {
             }
             _ => return Err(USAGE.into()),
         }
+        let helper = std::env::current_exe()?;
+        let files = server::FileStore::open(&pool, config.files_dir, helper).await?;
         let listener = TcpListener::bind(config.listen).await?;
         tracing::info!(address = %config.listen, "listening");
         let (stopping, stopped) = oneshot::channel();
@@ -55,11 +74,13 @@ fn run() -> Result<(), BoxError> {
             .into_iter()
             .chain(config.microsoft)
             .chain(config.github);
-        let serving = server::serve(
+        let serving = server::serve_with_files(
             listener,
             pool.clone(),
             providers,
             config.firebase,
+            config.livekit,
+            files,
             async move {
                 shutdown_signal().await;
                 let _ = stopping.send(());

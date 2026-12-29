@@ -1,6 +1,8 @@
 //! Sign-in messages. They travel as JSON over HTTPS, outside the sync stream. Types that carry
 //! secrets do not implement `Debug`, so they cannot end up in logs.
-use domain::{ChannelId, IssueId, ProjectId, UserId, WorkspaceId, WorkspaceRole};
+use domain::{
+    ChannelId, FolderId, IssueId, PictureId, ProjectId, UserId, WorkspaceId, WorkspaceRole,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -38,6 +40,24 @@ pub struct AuthConfig {
     /// listens on its port and sends it back unchanged. None: any loopback port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+    /// Google only: whom its account sheet in the Android app makes the statement for. None, as
+    /// from an older server: the browser it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_client_id: Option<String>,
+}
+
+/// `POST /auth/google/number`: what the next statement of Google's has to hold. Good for five
+/// minutes and one sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInNumber {
+    pub nonce: String,
+}
+
+/// `POST /auth/google`: the statement of Google's account sheet; answered with `Tokens`.
+#[derive(Serialize, Deserialize)]
+pub struct StatementRequest {
+    pub id_token: String,
+    pub device_name: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +100,22 @@ pub struct Me {
     /// Workspaces the user is an active member of; the client picks one to sync.
     #[serde(default)]
     pub workspaces: Vec<MyWorkspace>,
+    /// Those they were suspended or banned from, to say why they are not in the list above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<ClosedWorkspace>,
+}
+
+/// A workspace someone was suspended or banned from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub banned: bool,
+    /// When a ban ends by itself. Server time, milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,14 +124,20 @@ pub struct MyWorkspace {
     pub name: String,
     pub slug: String,
     pub role: WorkspaceRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureId>,
+    /// The number of its look, which is shown when it has no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
-/// What `POST /attachments` stores a file on: an issue, the project itself as a document, or
-/// a chat channel for a message still to be sent.
+/// What `POST /attachments` stores a file on: an issue, the project itself as a document, one of
+/// its folders, or a chat channel for a message still to be sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachTo {
     Issue(IssueId),
     Project(ProjectId),
+    Folder(FolderId),
     Channel(ChannelId),
 }
 
@@ -106,6 +148,7 @@ impl AttachTo {
         match self {
             Self::Issue(issue) => ("issue", issue.to_string()),
             Self::Project(project) => ("project", project.to_string()),
+            Self::Folder(folder) => ("folder", folder.to_string()),
             Self::Channel(channel) => ("channel", channel.to_string()),
         }
     }
@@ -231,6 +274,9 @@ pub struct EmailChoices {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewWorkspace {
     pub name: String,
+    /// The number of its look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<u8>,
 }
 
 /// `POST /api/v1/tokens`: a token that acts as the caller in one workspace.

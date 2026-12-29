@@ -1,44 +1,62 @@
 //! What the UI reads: confirmed rows from the server with this user's pending writes applied on
 //! top. A rejected write is removed and its entity recomputed from the confirmed row, so the UI
 //! returns to exactly what it showed before.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use domain::{
-    AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, GitLinkId,
-    InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId, Notify,
-    PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RoleId, SortKey,
-    TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, FolderId,
+    GitLinkId, InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId,
+    PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RingsFrom, RoleId,
+    SortKey, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
 };
 use protocol::{
-    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelRow,
-    ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow, InvitationRow,
-    IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow, MilestoneLinkRow,
-    MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow, ProjectMemberRow, ProjectPatch,
-    ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow, RoleRow, Row, SavedMessageRow,
-    Set, StateRow, TemplateRow, TimeEntryRow, ViewRow, WebhookRow, WeekApprovalRow, WeekNoticeRow,
-    WorkspaceRow,
+    Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
+    ChannelLayout, ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow,
+    FolderRow, GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile,
+    MessageRow, MilestoneLinkRow, MilestonePatch, MilestoneRow, Mutation, NotificationRow, Op,
+    ProjectCostRow, ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow,
+    RecurringRow, ReminderRow, RepoRow, RoleRow, Row, SavedMessageRow, ScheduledMessageRow, Set,
+    StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow, WebhookRow, WeekApprovalRow,
+    WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
 };
 use uuid::Uuid;
 
+use crate::device::Device;
+
 mod chat;
+mod folders;
 mod github;
 mod inbox;
 mod insights;
+mod later;
+mod moderation;
 mod money;
 mod people;
 mod planning;
+mod ring;
 mod schedule;
 mod search;
+mod status;
 mod thread;
 mod time;
 mod workspace;
 
-pub use chat::{Delivery, Unread};
+use chat::Hears;
+pub use chat::{Delivery, Replied, Unread};
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
+pub use later::{Shelf, shelf_of, shelve};
+pub use moderation::Moved;
+use moderation::Stands;
+pub use planning::hook_host;
+pub(crate) use ring::Key as RingKey;
 pub use search::Hit;
 pub use thread::History;
 pub(crate) use thread::Page;
+pub use workspace::Makers;
 
 #[derive(Debug, Clone, Default)]
 struct Rows {
@@ -61,6 +79,7 @@ struct Rows {
     milestones: HashMap<MilestoneId, MilestoneRow>,
     cycles: HashMap<CycleId, CycleRow>,
     attachments: HashMap<AttachmentId, AttachmentRow>,
+    folders: HashMap<FolderId, FolderRow>,
     /// Your own entries only; the server sends no one else's.
     time_entries: HashMap<TimeEntryId, TimeEntryRow>,
     /// Money reaches finance members only; everyone gets hours budgets.
@@ -93,10 +112,19 @@ struct Rows {
     /// Absent from servers before it existed.
     workspace: Option<WorkspaceRow>,
     channels: HashMap<ChannelId, ChannelRow>,
-    channel_members: HashSet<(ChannelId, UserId)>,
+    channel_members: HashMap<(ChannelId, UserId), Stands>,
+    /// Lifted and ended ones stay with their row.
+    channel_bans: HashMap<(ChannelId, UserId), ChannelBanRow>,
+    time_outs: HashMap<UserId, TimeOutRow>,
+    workspace_bans: HashMap<UserId, WorkspaceBanRow>,
     /// How far this user has read, and the other person of each direct channel.
     channel_reads: HashMap<(ChannelId, UserId), i64>,
-    channel_notify: HashMap<ChannelId, Notify>,
+    channel_notify: HashMap<ChannelId, Hears>,
+    rings_from: RingsFrom,
+    /// This person's messages that wait to be sent, and the messages they are told of again.
+    scheduled: HashMap<MessageId, ScheduledMessageRow>,
+    reminders: HashMap<MessageId, ReminderRow>,
+    channel_layout: ChannelLayout,
     /// Each channel's newest messages, and others as they were asked for: see `chat`.
     messages: HashMap<MessageId, MessageRow>,
     saved: HashMap<MessageId, SavedMessageRow>,
@@ -172,6 +200,19 @@ impl Rows {
         }
     }
 
+    fn put_connection(&mut self, row: Row) -> Option<Entity> {
+        match row {
+            Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
+            Row::GitLink(link) => {
+                let id = link.id;
+                self.keep_git_link(link);
+                Some(Entity::GitLink(id))
+            }
+            Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
+            _ => None,
+        }
+    }
+
     fn put(&mut self, row: Row) -> Option<Entity> {
         match row {
             Row::Project(project) => Some(Entity::Project(keep(
@@ -205,11 +246,9 @@ impl Rows {
                 milestone,
             ))),
             Row::Cycle(cycle) => Some(Entity::Cycle(keep(&mut self.cycles, cycle.id, cycle))),
-            Row::Attachment(attachment) => Some(Entity::Attachment(keep(
-                &mut self.attachments,
-                attachment.id,
-                attachment,
-            ))),
+            Row::Attachment(_) | Row::FilePurged(_) | Row::Folder(_) | Row::FolderPurged(_) => {
+                self.put_file(row)
+            }
             Row::TimeEntry(entry) => {
                 self.time_entries.insert(entry.id, entry);
                 Some(Entity::Time)
@@ -229,12 +268,7 @@ impl Rows {
             Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) | Row::Workspace(_) => {
                 self.put_setting(row)
             }
-            Row::Repo(repo) => Some(Entity::Repo(keep(&mut self.repos, repo.id, repo))),
-            // Written by GitHub only; no write here changes it.
-            Row::GitLink(link) => {
-                self.keep_git_link(link);
-                None
-            }
+            Row::Repo(_) | Row::GitLink(_) | Row::Webhook(_) => self.put_connection(row),
             Row::WeekApproval(week) => Some(week_entity(&mut self.week_approvals, week)),
             Row::Template(template) => Some(Entity::Template(keep(
                 &mut self.templates,
@@ -248,7 +282,6 @@ impl Rows {
                 schedule::keep_link(&mut self.milestone_links, link);
                 Some(Entity::Plan)
             }
-            Row::Webhook(hook) => Some(Entity::Webhook(keep(&mut self.webhooks, hook.id, hook))),
             Row::Recurring(repeat) => Some(Entity::Recurring(keep(
                 &mut self.recurring,
                 repeat.id,
@@ -264,7 +297,12 @@ impl Rows {
             | Row::ChannelNotify(_)
             | Row::Message(_)
             | Row::SavedMessage(_)
-            | Row::ChatNotice(_) => self.put_chat(row),
+            | Row::ChatNotice(_)
+            | Row::RingsFrom(_) => self.put_chat(row),
+            Row::ScheduledMessage(_) | Row::Reminder(_) | Row::ChannelLayout(_) => {
+                self.put_later(row)
+            }
+            Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
                 Some(Entity::Inbox)
@@ -280,6 +318,7 @@ enum Entity {
     Project(ProjectId),
     Issue(IssueId),
     View(ViewId),
+    /// A member, with their ban from the workspace.
     Member(UserId),
     Role(RoleId),
     Invitation(InvitationId),
@@ -292,6 +331,7 @@ enum Entity {
     Milestone(MilestoneId),
     Cycle(CycleId),
     Attachment(AttachmentId),
+    Folder(FolderId),
     /// A start may stop another timer, so all your entries count as one.
     Time,
     Rate(RateId),
@@ -311,12 +351,57 @@ enum Entity {
     TimeZone,
     Workspace,
     Repo(RepoId),
-    /// A channel with its people, and what this user read and hears of it.
+    GitLink(GitLinkId),
+    TimeOut(UserId),
+    /// Whose calls ring for this person.
+    RingsFrom,
+    /// A channel with its people and bans, and what this user read and hears of it.
     Channel(ChannelId),
     Message(MessageId),
     Saved(MessageId),
+    Scheduled(MessageId),
+    Reminder(MessageId),
+    ChannelLayout,
+    /// Marking unread names a message, and only the rows know its channel: see `moves_many`.
+    Reading,
 }
 
+/// The writes to chat that have an Undo, and `more`.
+macro_rules! chat_change {
+    ($($more:pat),*) => {
+        Op::CreateChannel { .. }
+            | Op::UpdateChannel { .. }
+            | Op::SetChannelMember { .. }
+            | Op::SetChannelNotify { .. }
+            | Op::MuteChannel { .. }
+            | Op::SetChannelRings { .. }
+            | Op::SetChannelWriters { .. }
+            | Op::EditMessage { .. }
+            | Op::DeleteMessage { .. }
+            | Op::PinMessage { .. }
+            | Op::DecideMessage { .. }
+            | Op::SetMessageCard { .. }
+            | Op::ReactToMessage { .. }
+            | Op::SaveMessage { .. }
+            $(| $more)*
+    };
+}
+
+/// The writes to files and folders that have an Undo, and `more`.
+macro_rules! file_change {
+    ($($more:pat),*) => {
+        Op::ArchiveAttachment { .. }
+            | Op::RenameAttachment { .. }
+            | Op::MoveAttachment { .. }
+            | Op::CreateFolder { .. }
+            | Op::RenameFolder { .. }
+            | Op::MoveFolder { .. }
+            | Op::ArchiveFolder { .. }
+            $(| $more)*
+    };
+}
+
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn entity(me: UserId, op: &Op) -> Option<Entity> {
     match op {
         Op::CreateProject { id, .. }
@@ -335,7 +420,12 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::SetLead { user, .. }
         | Op::SignOutMember { user }
         | Op::SetWeekHours { user, .. }
+        | Op::BanFromWorkspace { user, .. }
         | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
+        Op::TimeOut { user, .. } => Some(Entity::TimeOut(*user)),
+        Op::BanFromChannel { channel, .. }
+        | Op::SetChannelManager { channel, .. }
+        | Op::SetCallPlaces { channel, .. } => Some(Entity::Channel(*channel)),
         Op::SetProfile { .. } => Some(Entity::Member(me)),
         Op::SaveRole { id, .. } => Some(Entity::Role(*id)),
         Op::Invite { id, .. } | Op::ResendInvitation { id } | Op::CancelInvitation { id, .. } => {
@@ -350,15 +440,15 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         } => Some(Entity::Reaction((*comment, me, *reaction))),
         Op::ReadNotifications { .. } => Some(Entity::Inbox),
         Op::CreateLabel { id, .. } => Some(Entity::Label(*id)),
-        Op::CreateMilestone { id, .. } | Op::SetMilestoneTarget { id, .. } => {
-            Some(Entity::Milestone(*id))
-        }
+        Op::CreateMilestone { id, .. }
+        | Op::SetMilestoneTarget { id, .. }
+        | Op::UpdateMilestone { id, .. } => Some(Entity::Milestone(*id)),
         // Completing one moves issues too: see `moves_many`.
         Op::CreateCycle { id, .. }
         | Op::ArchiveCycle { id, .. }
         | Op::UpdateCycle { id, .. }
         | Op::CompleteCycle { id, .. } => Some(Entity::Cycle(*id)),
-        Op::ArchiveAttachment { id, .. } => Some(Entity::Attachment(*id)),
+        file_change!(Op::EraseAttachment { .. }, Op::EraseFolder { .. }) => folders::entity(op),
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -399,21 +489,24 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
-        Op::CreateChannel { .. }
-        | Op::UpdateChannel { .. }
-        | Op::SetChannelMember { .. }
-        | Op::SetChannelNotify { .. }
-        | Op::EditMessage { .. }
-        | Op::DeleteMessage { .. }
-        | Op::PinMessage { .. }
-        | Op::DecideMessage { .. }
-        | Op::SetMessageCard { .. }
-        | Op::ReactToMessage { .. }
-        | Op::SaveMessage { .. }
-        | Op::OpenDirect { .. }
-        | Op::ReadChannel { .. }
-        | Op::PostMessage { .. } => chat::entity(me, op),
-        Op::Unknown => None,
+        Op::LinkGit { id, .. } | Op::ArchiveGitLink { id, .. } => Some(Entity::GitLink(*id)),
+        chat_change!(
+            Op::UnreadFrom { .. },
+            Op::OpenDirect { .. },
+            Op::ReadChannel { .. },
+            Op::PostMessage { .. }
+        ) => chat::entity(me, op),
+        Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. } => later::entity(op),
+        Op::SetRingsFrom { .. } => Some(Entity::RingsFrom),
+        // The server alone knows what it deletes and brings back.
+        Op::WipeMessages { .. } | Op::Unknown => None,
     }
 }
 
@@ -426,6 +519,7 @@ const fn moves_many(op: &Op) -> bool {
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
             | Op::RestorePlan { .. }
+            | Op::UnreadFrom { .. }
     )
 }
 
@@ -447,19 +541,29 @@ pub struct Model {
     histories: HashMap<IssueId, History>,
     /// Who else has which issue open; never stored.
     presence: HashMap<UserId, IssueId>,
+    statuses: status::Statuses,
     chat: chat::Chat,
+    /// Shared with the engine, so that writing a message never waits for the rows.
+    device: Arc<Mutex<Device>>,
     /// The watched Insights that came; `None` inside while the server said there are none.
     insights: Vec<(InsightsOf, Option<protocol::Report>)>,
 }
 
 impl Model {
+    #[cfg(test)]
     pub(crate) fn new(me: UserId, rows: Vec<Row>, cursor: i64) -> Self {
+        Self::on(Arc::default(), me, rows, cursor)
+    }
+
+    pub(crate) fn on(device: Arc<Mutex<Device>>, me: UserId, rows: Vec<Row>, cursor: i64) -> Self {
         let confirmed = Rows::from_rows(rows);
         Self {
             me,
             cursor,
             shown: confirmed.clone(),
             chat: chat::Chat::of(&confirmed),
+            statuses: status::Statuses::default(),
+            device,
             confirmed,
             pending: Vec::new(),
             histories: HashMap::new(),
@@ -513,18 +617,25 @@ impl Model {
 
     /// The day it is on the workspace's clock, as everyone in it counts days.
     pub fn today(&self) -> Day {
+        self.day_and_minute().0
+    }
+
+    /// [`Self::today`] and the minutes since its midnight.
+    pub fn day_and_minute(&self) -> (Day, u16) {
         let now = crate::now_ms();
         let local = jiff::Timestamp::from_millisecond(now)
             .and_then(|at| at.in_tz(self.time_zone()))
             .ok()
             .and_then(|at| {
-                Day::from_ymd(
+                let day = Day::from_ymd(
                     at.year().into(),
                     u32::try_from(at.month()).ok()?,
                     u32::try_from(at.day()).ok()?,
-                )
+                )?;
+                let minute = u16::from(at.hour().unsigned_abs()) * 60;
+                Some((day, minute + u16::from(at.minute().unsigned_abs())))
             });
-        local.unwrap_or_else(|| Day::from_ms(now))
+        local.unwrap_or_else(|| (Day::from_ms(now), 0))
     }
 
     /// The workspace's name and sign-in rules; `None` until a server that sends them did.
@@ -535,6 +646,7 @@ impl Model {
     /// The op that undoes `op`, read from the rows as shown now, so call it before applying
     /// `op`. Only the fields `op` changes are put back; `None` for absent rows and for creates,
     /// save a cycle's, which undo archives so its days are free again.
+    #[expect(clippy::too_many_lines, reason = "one line for each change there is")]
     pub fn inverse(&self, op: &Op) -> Option<Op> {
         match op {
             Op::UpdateIssue { id, patch } => self.issue_inverse(*id, patch),
@@ -561,6 +673,7 @@ impl Model {
                 self.project_inverse(op)
             }
             Op::SetMilestoneTarget { id, .. } => self.target_inverse(*id),
+            Op::UpdateMilestone { id, patch } => self.milestone_inverse(*id, patch),
             Op::EditComment { .. } | Op::ArchiveComment { .. } | Op::React { .. } => {
                 self.comment_inverse(op)
             }
@@ -568,10 +681,7 @@ impl Model {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_inverse(op),
-            Op::ArchiveAttachment { id, .. } => Some(Op::ArchiveAttachment {
-                id: *id,
-                archived: self.shown.attachments.get(id)?.archived,
-            }),
+            file_change!() => self.file_inverse(op),
             Op::UpdateTimeEntry { .. } | Op::WithdrawWeek { .. } => self.time_inverse(op),
             Op::CreateTemplate { .. }
             | Op::ArchiveTemplate { .. }
@@ -597,27 +707,36 @@ impl Model {
             | Op::ConnectWebhook { .. }
             | Op::ArchiveWebhook { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
-            Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => self.repo_inverse(op),
+            Op::ConnectRepo { .. }
+            | Op::ArchiveRepo { .. }
+            | Op::LinkGit { .. }
+            | Op::ArchiveGitLink { .. } => self.repo_inverse(op),
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
                 name: self.shown.time_zone.clone()?,
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
-            Op::CreateChannel { .. }
-            | Op::UpdateChannel { .. }
-            | Op::SetChannelMember { .. }
-            | Op::SetChannelNotify { .. }
-            | Op::EditMessage { .. }
-            | Op::DeleteMessage { .. }
-            | Op::PinMessage { .. }
-            | Op::DecideMessage { .. }
-            | Op::SetMessageCard { .. }
-            | Op::ReactToMessage { .. }
-            | Op::SaveMessage { .. } => self.chat_inverse(op),
+            chat_change!() => self.chat_inverse(op),
+            Op::PostVoice { .. }
+            | Op::PostPoll { .. }
+            | Op::Vote { .. }
+            | Op::ClosePoll { .. }
+            | Op::ScheduleMessage { .. }
+            | Op::UnscheduleMessage { .. }
+            | Op::RemindOfMessage { .. }
+            | Op::SortChannels { .. } => self.later_inverse(op),
+            Op::SetRingsFrom { .. }
+            | Op::WipeMessages { .. }
+            | Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. } => self.moderation_inverse(op),
             Op::CreateProject { .. }
             | Op::CreateIssue { .. }
             // An empty conversation is in nobody's way, and what was sent or read stays so.
             | Op::OpenDirect { .. }
             | Op::ReadChannel { .. }
+            | Op::UnreadFrom { .. }
             | Op::PostMessage { .. }
             | Op::InviteMember { .. }
             | Op::ResendInvitation { .. }
@@ -627,6 +746,8 @@ impl Model {
             | Op::CreateMilestone { .. }
             // Purging is for good.
             | Op::PurgeIssue { .. }
+            | Op::EraseAttachment { .. }
+            | Op::EraseFolder { .. }
             | Op::StartTimer { .. }
             | Op::StopTimer { .. }
             | Op::LogTime { .. }
@@ -759,8 +880,13 @@ impl Model {
             archived: patch.archived.map(|_| was.archived),
             parent: patch.parent.map(|_| Set::from_option(was.parent)),
             milestone: patch.milestone.map(|_| Set::from_option(was.milestone)),
+            release: patch.release.map(|_| Set::from_option(was.release)),
             labels: patch.labels.as_ref().map(|_| was.labels.clone()),
             due: (ends || patch.due.is_some()).then(|| Set::from_option(was.due)),
+            // Clearing the date took the time with it.
+            due_minute: (patch.due_minute.is_some()
+                || (patch.due == Some(Set::Clear) && was.due_minute.is_some()))
+            .then(|| Set::from_option(was.due_minute)),
             start: (starts || patch.start.is_some()).then(|| Set::from_option(was.start)),
             estimate: patch.estimate.map(|_| Set::from_option(was.estimate)),
             cycle: patch.cycle.map(|_| Set::from_option(was.cycle)),
@@ -776,6 +902,19 @@ impl Model {
     fn target_inverse(&self, id: MilestoneId) -> Option<Op> {
         let target = self.milestone(id)?.target;
         Some(Op::SetMilestoneTarget { id, target })
+    }
+
+    /// `inverse` for a milestone's or release's patched fields.
+    fn milestone_inverse(&self, id: MilestoneId, patch: &MilestonePatch) -> Option<Op> {
+        let was = self.milestone(id)?;
+        let patch = MilestonePatch {
+            name: patch.name.as_ref().map(|_| was.name.clone()),
+            description: patch.description.as_ref().map(|_| was.description.clone()),
+            target: patch.target.map(|_| Set::from_option(was.target)),
+            released: patch.released.map(|_| Set::from_option(was.released)),
+            archived: patch.archived.map(|_| was.archived),
+        };
+        Some(Op::UpdateMilestone { id, patch })
     }
 
     /// `inverse` for a project's dates, its patched fields or its archived state.
@@ -997,20 +1136,29 @@ impl Model {
         match entity {
             Entity::Project(id) => self.restore_project(id),
             Entity::Issue(id) => {
-                let confirmed = self.confirmed.issues.get(&id).cloned();
-                restore(&mut self.shown.issues, id, confirmed);
+                restore_map(&mut self.shown.issues, &self.confirmed.issues, id);
             }
             Entity::View(id) => {
-                let confirmed = self.confirmed.views.get(&id).cloned();
-                restore(&mut self.shown.views, id, confirmed);
+                restore_map(&mut self.shown.views, &self.confirmed.views, id);
             }
             Entity::Member(_)
             | Entity::Role(_)
             | Entity::Invitation(_)
-            | Entity::ProjectMember(..) => self.restore_person(entity),
+            | Entity::ProjectMember(..)
+            | Entity::TimeOut(_)
+            | Entity::Channel(_)
+            | Entity::Message(_)
+            | Entity::Saved(_) => {
+                self.restore_person(entity);
+                self.restore_chat(entity);
+                self.restore_moderation(entity);
+            }
+            Entity::Scheduled(_) | Entity::Reminder(_) | Entity::ChannelLayout => {
+                self.restore_later(entity);
+            }
+            Entity::RingsFrom => self.shown.rings_from = self.confirmed.rings_from,
             Entity::Comment(id) => {
-                let confirmed = self.confirmed.comments.get(&id).cloned();
-                restore(&mut self.shown.comments, id, confirmed);
+                restore_map(&mut self.shown.comments, &self.confirmed.comments, id);
             }
             Entity::Reaction(key) => {
                 let confirmed = self.confirmed.reactions.contains(&key);
@@ -1022,22 +1170,16 @@ impl Model {
                 shown.chat_notices.clone_from(&confirmed.chat_notices);
                 shown.week_notices.clone_from(&confirmed.week_notices);
             }
-            Entity::Channel(_) | Entity::Message(_) | Entity::Saved(_) => self.restore_chat(entity),
-            Entity::Label(id) => {
-                let confirmed = self.confirmed.labels.get(&id).cloned();
-                restore(&mut self.shown.labels, id, confirmed);
-            }
+            Entity::Label(id) => restore_map(&mut self.shown.labels, &self.confirmed.labels, id),
             Entity::Milestone(id) => {
-                let confirmed = self.confirmed.milestones.get(&id).cloned();
-                restore(&mut self.shown.milestones, id, confirmed);
+                restore_map(&mut self.shown.milestones, &self.confirmed.milestones, id);
             }
-            Entity::Cycle(id) => {
-                let confirmed = self.confirmed.cycles.get(&id).cloned();
-                restore(&mut self.shown.cycles, id, confirmed);
-            }
+            Entity::Cycle(id) => restore_map(&mut self.shown.cycles, &self.confirmed.cycles, id),
             Entity::Attachment(id) => {
-                let confirmed = self.confirmed.attachments.get(&id).cloned();
-                restore(&mut self.shown.attachments, id, confirmed);
+                restore_map(&mut self.shown.attachments, &self.confirmed.attachments, id);
+            }
+            Entity::Folder(id) => {
+                restore_map(&mut self.shown.folders, &self.confirmed.folders, id);
             }
             Entity::Time => self
                 .shown
@@ -1049,8 +1191,7 @@ impl Model {
                 restore(&mut self.shown.budgets, (project, kind), confirmed);
             }
             Entity::Expense(id) => {
-                let confirmed = self.confirmed.expenses.get(&id).cloned();
-                restore(&mut self.shown.expenses, id, confirmed);
+                restore_map(&mut self.shown.expenses, &self.confirmed.expenses, id);
             }
             Entity::Billing(project) => {
                 restore_map(&mut self.shown.billing, &self.confirmed.billing, project);
@@ -1061,20 +1202,18 @@ impl Model {
                 (user, monday),
             ),
             Entity::Template(id) => {
-                let confirmed = self.confirmed.templates.get(&id).cloned();
-                restore(&mut self.shown.templates, id, confirmed);
+                restore_map(&mut self.shown.templates, &self.confirmed.templates, id);
             }
             Entity::Recurring(id) => {
-                let confirmed = self.confirmed.recurring.get(&id).cloned();
-                restore(&mut self.shown.recurring, id, confirmed);
+                restore_map(&mut self.shown.recurring, &self.confirmed.recurring, id);
             }
             Entity::Dependency(from, to) => {
                 let key = (from, to);
                 let confirmed = self.confirmed.dependencies.get(&key).cloned();
                 restore(&mut self.shown.dependencies, key, confirmed);
             }
-            // Only writes that move many touch it, and those show every row again.
-            Entity::Plan => {}
+            // Only writes that move many touch these, and those show every row again.
+            Entity::Plan | Entity::Reading => {}
             Entity::Calendar => self.shown.calendar.clone_from(&self.confirmed.calendar),
             Entity::Webhook(id) => {
                 restore_map(&mut self.shown.webhooks, &self.confirmed.webhooks, id);
@@ -1083,8 +1222,10 @@ impl Model {
             Entity::TimeZone => self.shown.time_zone.clone_from(&self.confirmed.time_zone),
             Entity::Workspace => self.shown.workspace.clone_from(&self.confirmed.workspace),
             Entity::Repo(id) => {
-                let confirmed = self.confirmed.repos.get(&id).cloned();
-                restore(&mut self.shown.repos, id, confirmed);
+                restore_map(&mut self.shown.repos, &self.confirmed.repos, id);
+            }
+            Entity::GitLink(id) => {
+                restore_map(&mut self.shown.git_links, &self.confirmed.git_links, id);
             }
         }
         for pending in &self.pending {
@@ -1213,7 +1354,15 @@ fn apply_create_project(me: UserId, rows: &mut Rows, op: &Op) {
     }
 }
 
+fn move_issue(rows: &mut Rows, id: IssueId, state: WorkflowStateId, sort_key: &SortKey) {
+    if let Some(issue) = rows.issues.get_mut(&id) {
+        issue.state = state;
+        issue.sort_key = sort_key.clone();
+    }
+}
+
 /// The optimistic effect of `op`. A create never overwrites a row the server already confirmed.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
     match op {
         Op::CreateProject { .. } => apply_create_project(me, rows, op),
@@ -1227,12 +1376,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
             id,
             state,
             sort_key,
-        } => {
-            if let Some(issue) = rows.issues.get_mut(id) {
-                issue.state = *state;
-                issue.sort_key = sort_key.clone();
-            }
-        }
+        } => move_issue(rows, *id, *state, sort_key),
         Op::SaveView { .. } | Op::ArchiveView { .. } => apply_view_op(me, rows, op),
         Op::InviteMember { .. }
         | Op::SetMemberRole { .. }
@@ -1255,11 +1399,11 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
         | Op::SetMilestoneTarget { .. }
+        | Op::UpdateMilestone { .. }
         | Op::CreateCycle { .. }
         | Op::ArchiveCycle { .. }
         | Op::UpdateCycle { .. }
         | Op::CompleteCycle { .. }
-        | Op::ArchiveAttachment { .. }
         | Op::PurgeIssue { .. }
         | Op::AddDependency { .. }
         | Op::RemoveDependency { .. }
@@ -1272,6 +1416,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::SetProjectDates { .. }
         | Op::UpdateProject { .. }
         | Op::ArchiveProject { .. } => planning::apply_op(rows, op),
+        file_change!(Op::EraseAttachment { .. }, Op::EraseFolder { .. }) => {
+            folders::apply(rows, op);
+        }
         Op::StartTimer { .. }
         | Op::StopTimer { .. }
         | Op::LogTime { .. }
@@ -1296,24 +1443,33 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::LockDates { .. }
         | Op::SetWorkWeek { .. }
         | Op::SetDayOff { .. } => schedule::apply_op(rows, op),
-        Op::ConnectRepo { .. } | Op::ArchiveRepo { .. } => github::apply_op(rows, op),
+        Op::ConnectRepo { .. }
+        | Op::ArchiveRepo { .. }
+        | Op::LinkGit { .. }
+        | Op::ArchiveGitLink { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
         Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
-        Op::CreateChannel { .. }
-        | Op::UpdateChannel { .. }
-        | Op::SetChannelMember { .. }
-        | Op::SetChannelNotify { .. }
-        | Op::EditMessage { .. }
-        | Op::DeleteMessage { .. }
-        | Op::PinMessage { .. }
-        | Op::DecideMessage { .. }
-        | Op::SetMessageCard { .. }
-        | Op::ReactToMessage { .. }
-        | Op::SaveMessage { .. }
-        | Op::OpenDirect { .. }
-        | Op::ReadChannel { .. }
-        | Op::PostMessage { .. } => chat::apply_op(me, rows, op),
-        Op::Unknown => {}
+        chat_change!(
+            Op::UnreadFrom { .. },
+            Op::OpenDirect { .. },
+            Op::ReadChannel { .. },
+            Op::PostMessage { .. }
+        ) => chat::apply_op(me, rows, op),
+        Op::TimeOut { .. }
+        | Op::BanFromChannel { .. }
+        | Op::BanFromWorkspace { .. }
+        | Op::SetChannelManager { .. }
+        | Op::SetCallPlaces { .. } => moderation::apply_op(me, rows, op),
+        Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. } => later::apply_op(me, rows, op),
+        Op::SetRingsFrom { from } => rows.rings_from = *from,
+        Op::WipeMessages { .. } | Op::Unknown => {}
     }
 }
 
@@ -1347,9 +1503,11 @@ fn apply_create_issue(rows: &mut Rows, op: &Op) {
         archived: false,
         parent: None,
         milestone: None,
+        release: None,
         cycle: None,
         labels: Vec::new(),
         due: None,
+        due_minute: None,
         start: None,
         estimate: None,
         logged_minutes: 0,

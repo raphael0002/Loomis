@@ -1,8 +1,9 @@
 //! What Settings › Integrations connects besides GitHub: a project's task updates, posted to a
 //! Slack or Microsoft Teams channel.
+use client::hook_host;
 use domain::{ProjectId, WebhookId, hook_url};
 use gpui_kit::{
-    AnyElement, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Stateful,
+    AnyElement, App, Div, Entity, Focusable as _, FontWeight, Role, SharedString, Stateful,
     Subscription, Toggled, Window,
     component::input::{Input, InputEvent, InputState},
     div,
@@ -20,6 +21,7 @@ use super::{
     kit,
 };
 use crate::{
+    components::scroller::Scroller,
     icons::Icon,
     scale::px,
     theme::{self, Palette},
@@ -94,10 +96,11 @@ pub(super) struct Connecting {
     _typed: Subscription,
 }
 
-/// The host of an address: the rest of it is what lets Loomis post there, so it stays unshown.
-fn host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+impl Connecting {
+    /// Whether closing it would lose an address.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        !self.field.read(cx).value().is_empty()
+    }
 }
 
 impl Workspace {
@@ -287,7 +290,7 @@ fn service_card(
         let hooks = model.webhooks(*project).into_iter();
         let hooks: Vec<_> = hooks
             .filter(|hook| hook.kind == service.kind())
-            .map(|hook| (hook.id, host(&hook.url).to_owned()))
+            .map(|hook| (hook.id, hook_host(&hook.url).to_owned()))
             .collect();
         drop(model);
         for (hook, host) in hooks {
@@ -444,10 +447,7 @@ pub(super) fn dialog(
         .flex_col()
         .child(head)
         .child(
-            div()
-                .id("connect-fields")
-                .min_h_0()
-                .overflow_y_scroll()
+            Scroller::new("connect-fields", Role::Group, "Connection", page.menu)
                 .px(px(20.))
                 .pt(px(14.))
                 .pb(px(20.))
@@ -462,13 +462,12 @@ pub(super) fn dialog(
                 .justify_end()
                 .gap(px(8.)),
         );
-    let typed = !open.field.read(cx).value().is_empty();
     let dialog = kit::Dialog {
         id: "connect",
         label: title,
         width: 480.,
         top: 0.16,
-        stays: typed,
+        stays: open.typed(cx),
     };
     Some(dialog.show(&open.ends, body, page, window, cx))
 }

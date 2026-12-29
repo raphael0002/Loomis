@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, channel_id, by_id, message_id, stopped, met_at IS NOT NULL AS \"met!\",\n                   (extract(epoch FROM began_at) * 1000)::bigint AS \"began_ms!\",\n                   ARRAY(SELECT user_id FROM call_people p WHERE p.call_id = calls.id) AS \"people!\",\n                   (SELECT (extract(epoch FROM max(r.ended_at)) * 1000)::bigint FROM rings r\n                    WHERE r.call_id = calls.id AND r.answer = 'accepted'\n                      AND NOT EXISTS (SELECT 1 FROM call_people p\n                                      WHERE p.call_id = r.call_id AND p.user_id = r.user_id)\n                   ) AS accepted_ms\n               FROM calls WHERE ended_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "by_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "by_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "message_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "stopped",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "stopped"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "met!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "began_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "people!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "accepted_ms",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1a42a30790cd6a01f587becebf817757c69e90ce1a599d64e7cd8a2e23d9630b"
+}

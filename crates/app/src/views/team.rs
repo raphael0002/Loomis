@@ -1,5 +1,6 @@
 //! A project's people as overlapping faces, on every page that names them: a press on a face
 //! narrows the page to that person's tasks, and the button after the faces lists everyone.
+use crate::ui::Clickable as _;
 use std::collections::HashMap;
 
 use domain::{Layout, MembershipStatus, ProjectId, ProjectRole, UserId, can_invite};
@@ -10,7 +11,6 @@ use gpui_kit::{
 
 use super::{
     Workspace,
-    conversation::initials,
     panel::Aim,
     picker::{Choice, Picker, Value},
     project_header::avatar_slots,
@@ -37,17 +37,16 @@ pub(super) const fn role_name(role: ProjectRole) -> &'static str {
     }
 }
 
-/// How a row of faces is drawn: each face's size and text, and the colour round it.
+/// How a row of faces is drawn: each face's size, and the colour round it.
 pub(super) struct Look {
     pub(super) size: f32,
-    pub(super) text: f32,
     pub(super) ring: gpui_kit::Rgba,
 }
 
 /// The project's active people in join order, with their role in it.
 pub(super) fn people(
     model: &client::Model,
-    slots: &HashMap<UserId, usize>,
+    slots: &HashMap<UserId, ui::Face>,
     project: ProjectId,
 ) -> Vec<(Person, ProjectRole)> {
     let mut team: Vec<_> = model
@@ -207,7 +206,7 @@ pub(super) fn faces(
                 .border_color(ring)
                 .focus_visible(|face| face.border_color(tokens::FOCUS_RING))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(initials(&person.name, person.slot, look.size, look.text, p));
+                .child(ui::avatar_plain(&person.name, person.slot, look.size, p));
             let face = press(person, face);
             div()
                 .when(at > 0, |face| face.ml(px(if apart { 1. } else { -6. })))
@@ -251,7 +250,6 @@ pub(super) fn stack(
     let shown: Vec<_> = team.into_iter().take(FACES).map(named).collect();
     let look = Look {
         size: 22.,
-        text: 9.,
         ring: page.seg,
     };
     let on = chosen.clone().unwrap_or_default();
@@ -268,7 +266,7 @@ pub(super) fn stack(
                 face.track_focus(focus).aria_label(name)
             })
             .role(Role::Button)
-            .cursor_pointer()
+            .clickable()
             // Off the pages with tasks a face is a way to them, not a switch.
             .when(chosen.is_some(), |face| {
                 face.aria_toggled(Toggled::from(on.contains(&user)))
@@ -303,7 +301,7 @@ pub(super) fn stack(
         .gap(px(3.))
         .text_size(px(12.5))
         .text_color(page.tx3)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .tooltip(|window, cx| Tooltip::new("Show everyone").build(window, cx))

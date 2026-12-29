@@ -1,6 +1,7 @@
 //! The small menus of every page (`Reports.dc.html:146-152`): a titled panel of 34 px rows, a tick
 //! on the chosen one. The page handles the picks and mostly keeps a [`Menu`]; Down and Up walk the
 //! rows, Esc or a press outside closes it.
+use crate::ui::Clickable as _;
 use gpui_kit::{
     Anchor, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent,
     Pixels, Point, Rgba, Role, SharedString, Stateful, Window, anchored, deferred, div, point,
@@ -168,7 +169,7 @@ pub(super) fn row(
         .border_color(transparent_black())
         .text_size(px(13.))
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(|row| row.bg(page.hov))
         .focus(|row| row.bg(page.hov))
         // In dark, `hov` alone hardly shows on a menu.
@@ -243,6 +244,7 @@ pub(super) fn surface(
         .id(id)
         .role(Role::Menu)
         .aria_label(label)
+        .key_context(CONTEXT)
         .occlude()
         .w(px(width))
         .p(px(5.))
@@ -288,6 +290,9 @@ pub(super) fn panel(
     let name = name.into();
     surface(name.clone(), name.clone(), width, page, step, cx).child(title(name, page).truncate())
 }
+
+/// Where the keys walk an open menu, also in a dialog, which takes no other keys.
+pub(super) const CONTEXT: &str = "Choices";
 
 /// Which edges of the button and its menu are level.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -368,7 +373,8 @@ pub(super) fn place(
                         .snap_to_window_with_margin(px(8.))
                         .child(motion::pop_in("menu-in", panel)),
                 )
-                .with_priority(1),
+                // Over a dialog, whose own fields have menus.
+                .with_priority(3),
             ),
         )
 }

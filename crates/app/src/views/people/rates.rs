@@ -1,6 +1,7 @@
 //! Settings › Rates and budgets: what an hour of each person costs and is billed at, and what each
 //! project may use. A row opens its form.
 use crate::keys::hint;
+use crate::ui::Clickable as _;
 use domain::{
     Action, Currency, Day, MembershipStatus, Money, ProjectId, UserId, default_rate, rate_margin,
 };
@@ -17,7 +18,6 @@ use super::{
     super::{
         Workspace,
         budget::Gauge,
-        conversation::initials,
         planning::{date_text, today},
         project_header::avatar_slots,
         reports,
@@ -247,7 +247,7 @@ where
     .px(px(10.))
     .rounded(px(8.))
     .child(name);
-    line.cursor_pointer()
+    line.clickable()
         .hover(move |row| row.bg(hov))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
         .child(kit::column(EDIT).justify_end().child(button))
@@ -342,7 +342,7 @@ fn rates_part(
             Some(rate) => format!("{}, {said}, from {}", line.name, rate.from),
             None => format!("{}, {said}", line.name),
         };
-        let mark = initials(&line.name, slots.get(&user).copied(), 30., 11., p);
+        let mark = ui::avatar(&line.name, slots.get(&user).copied(), 30., p);
         // On a wide table only someone without a rate has a line under the name.
         let more = (!wide || line.rate.is_none()).then_some(said);
         let mut cells = vec![first_cell(mark, line.name, more, page)];

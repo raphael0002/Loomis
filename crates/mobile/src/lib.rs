@@ -5,9 +5,12 @@ mod android;
 mod app;
 mod mentions;
 mod message;
+mod parcels;
+mod rich;
 mod screens;
+mod smile;
 mod vault;
 mod writes;
 
-pub use app::{App, Host};
+pub use app::{App, GoogleSheet, Host};
 pub use message::*;

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT substring(bytes FROM $2 FOR $3) AS \"chunk!\" FROM attachment_blobs\n               WHERE attachment_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "chunk!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "66682cdc16db1dc0b9760a685709a0de3a7608779e2ae50e69480f72f14654ba"
+}

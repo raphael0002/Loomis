@@ -1,5 +1,6 @@
 //! Pieces the Sprints and Backlog pages draw alike: the team, the figures under the title, the
 //! search field and the parts of a task's row (`Sprints.dc.html`, `Backlog.dc.html`).
+use crate::ui::Clickable as _;
 use domain::{Day, IssueId, Priority, UserId};
 use gpui_kit::{
     App, BoxShadow, Div, Entity, Focusable as _, FontWeight, Rgba, Role, SharedString, Stateful,
@@ -13,7 +14,6 @@ use gpui_kit::{
 use super::{
     super::{
         Workspace,
-        conversation::initials,
         panel::{Property, priority_label},
         planning::{date_text, points_text},
     },
@@ -35,7 +35,7 @@ pub(in crate::views) const ROW: f32 = 44.;
 pub(in crate::views) struct Person {
     pub(in crate::views) user: UserId,
     pub(in crate::views) name: String,
-    pub(in crate::views) slot: Option<usize>,
+    pub(in crate::views) slot: Option<ui::Face>,
 }
 
 impl Person {
@@ -65,8 +65,8 @@ pub(in crate::views) fn title(
         .id(id)
         .role(Role::Heading)
         .aria_label(SharedString::from(text.clone()))
-        .text_size(px(24.))
-        .line_height(px(30.))
+        .text_size(px(18.))
+        .line_height(px(24.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(page.tx)
         .child(text)
@@ -179,9 +179,12 @@ pub(in crate::views) fn search_field(
     let typing = search.focus_handle(cx).is_focused(window);
     div()
         .debug_selector(move || id.to_owned())
+        // Its row wraps by its least width; it takes the room that is left.
+        .flex_grow(9.)
         .flex_shrink(1.)
-        .w(px(width))
-        .min_w(px(150.))
+        .flex_basis(px(100.))
+        .min_w(px(100.))
+        .max_w(px(width))
         .h(px(36.))
         .px(px(12.))
         .flex()
@@ -237,7 +240,7 @@ pub(in crate::views) fn nothing(
 }
 
 /// A person's initials, or a dashed "?" for nobody.
-pub(in crate::views) fn face(who: Option<&Person>, size: f32, text: f32, p: &Palette) -> Div {
+pub(in crate::views) fn face(who: Option<&Person>, size: f32, p: &Palette) -> Div {
     let page = tokens::page(p.mode);
     who.map_or_else(
         || {
@@ -251,12 +254,12 @@ pub(in crate::views) fn face(who: Option<&Person>, size: f32, text: f32, p: &Pal
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(text))
+                .text_size(px(size.mul_add(0.3, 2.)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(page.mu2)
                 .child("?")
         },
-        |person| initials(&person.name, person.slot, size, text, p),
+        |person| ui::avatar(&person.name, person.slot, size, p),
     )
 }
 
@@ -283,7 +286,7 @@ pub(in crate::views) fn row(
         .gap(px(10.))
         .border_t_1()
         .border_color(page.line)
-        .cursor_pointer()
+        .clickable()
         .when(picked, |row| row.bg(page.row_sel))
         .hover(move |row| row.bg(page.row_hov_card))
         .focus_visible(move |row| {
@@ -393,7 +396,7 @@ fn property(
         .role(Role::Button)
         .aria_label(label)
         .flex_none()
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.open_picker_on(vec![id], property, window, cx);
@@ -574,5 +577,5 @@ pub(in crate::views) fn assignee(
         cx,
     )
     .rounded_full()
-    .child(face(who, 24., 9.5, p))
+    .child(face(who, 24., p))
 }

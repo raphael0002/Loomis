@@ -4,6 +4,7 @@
 #![allow(clippy::unreadable_literal)]
 
 use crate::theme::{Mode, rgba};
+use domain::Presence;
 use gpui_kit::Rgba;
 
 #[cfg(test)]
@@ -43,6 +44,9 @@ pub(crate) fn money_series(mode: Mode) -> Rgba {
 }
 
 pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
+
+/// How much of a button is left while it is held down.
+pub(crate) const PRESSED: f32 = 0.72;
 /// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
 pub(crate) const KIND_MENTION: Rgba = argb(0x6366F1FF);
 pub(crate) const KIND_ASSIGNED: Rgba = argb(0x0D9488FF);
@@ -102,34 +106,6 @@ pub(crate) const CONNECTED_EDGE: Rgba = argb(0x3CCB7F33);
 pub(crate) const MARK_REVIEW: Rgba = argb(0x6366F1FF);
 pub(crate) const MARK_DOING: Rgba = argb(0xF59E0BFF);
 pub(crate) const MARK_LATE: Rgba = argb(0xEF4444FF);
-
-/// The fill and ink of the workspaces' marks after the first (`TitleBar.dc.html:133`), light then
-/// dark.
-const WORKSPACE_MARKS: [[(Rgba, Rgba); 2]; 3] = [
-    [(argb(0x5B5BD6FF), WHITE), (argb(0x6366F1FF), WHITE)],
-    [
-        (argb(0x0F766EFF), WHITE),
-        (argb(0x14B8A6FF), argb(0x042F2EFF)),
-    ],
-    [
-        (argb(0xC2410CFF), WHITE),
-        (argb(0xF97316FF), argb(0x1C0A00FF)),
-    ],
-];
-
-/// The fill and ink of the mark of the workspace at `at`; the first has the main button's.
-pub(crate) fn workspace_mark(at: usize, mode: Mode) -> (Rgba, Rgba) {
-    match at % (WORKSPACE_MARKS.len() + 1) {
-        0 => {
-            let page = page(mode);
-            (page.pri, page.onpri)
-        }
-        at => {
-            let [light, dark] = WORKSPACE_MARKS[at - 1];
-            if mode == Mode::Dark { dark } else { light }
-        }
-    }
-}
 
 pub(crate) const fn title_bar(mode: Mode) -> TitleBar {
     match mode {
@@ -202,10 +178,9 @@ pub(crate) struct Sidebar {
     pub(crate) paused: Rgba,
     pub(crate) paused_halo: Rgba,
     pub(crate) idle: Rgba,
-    /// The profile footer's avatar fill and initials, and its presence dot (`Sidebar.dc.html:114`).
+    /// The profile footer's avatar fill and initials (`Sidebar.dc.html:114`).
     pub(crate) av: Rgba,
     pub(crate) av_fg: Rgba,
-    pub(crate) presence: Rgba,
     /// The workspace switcher's track and border, and the chosen workspace's drop shadow and top
     /// highlight (`Sidebar.dc.html:107`, `:226`).
     pub(crate) sw_bg: Rgba,
@@ -250,7 +225,6 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             idle: argb(0xA1A1AAFF),
             av: argb(0xE0E7FFFF),
             av_fg: argb(0x3730A3FF),
-            presence: argb(0x16A34AFF),
             sw_bg: argb(0xF1F1F3FF),
             sw_bd: argb(0xE7E7EAFF),
             sw_sh: argb(0x10101440),
@@ -286,7 +260,6 @@ pub(crate) const fn sidebar(mode: Mode) -> Sidebar {
             idle: argb(0xA1A1AAFF),
             av: argb(0x2E2B6BFF),
             av_fg: argb(0xC7D2FEFF),
-            presence: argb(0x16A34AFF),
             sw_bg: argb(0x141418FF),
             sw_bd: argb(0x232329FF),
             sw_sh: argb(0x10101440),
@@ -664,9 +637,21 @@ pub(crate) const fn person(slot: usize) -> Rgba {
     ][slot % 4]
 }
 
-/// Someone at their computer, and someone away from it (`Inbox.dc.html`).
-pub(crate) const ACTIVE: Rgba = argb(0x22C55EFF);
-pub(crate) const AWAY: Rgba = argb(0xF59E0BFF);
+/// The sign of a status. The design's green and amber (`Inbox.dc.html`) are one step darker in
+/// light, where they would stand at under 3:1.
+pub(crate) const fn presence(presence: Presence, mode: Mode) -> Rgba {
+    match (presence, mode) {
+        (Presence::Online | Presence::InCall, Mode::Light) => argb(0x149245FF),
+        (Presence::Online | Presence::InCall, Mode::Dark) => argb(0x22C55EFF),
+        (Presence::Away, Mode::Light) => argb(0xC56A05FF),
+        (Presence::Away, Mode::Dark) => argb(0xF59E0BFF),
+        (Presence::DoNotDisturb, Mode::Light) => argb(0xDC2626FF),
+        (Presence::DoNotDisturb, Mode::Dark) => argb(0xEF4444FF),
+        (Presence::Offline, Mode::Light) => argb(0x71717AFF),
+        (Presence::Offline, Mode::Dark) => argb(0xA1A1AAFF),
+    }
+}
+
 /// A count of what is meant for this person. The design's #EF4444 holds white at 3.76:1; one step
 /// darker reaches AA.
 pub(crate) const FOR_ME: Rgba = argb(0xDC2626FF);

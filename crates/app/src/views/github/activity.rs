@@ -1,5 +1,6 @@
 //! The GitHub page's lists (`GitHub.dc.html:102-117`): the pull requests still open, the branches
 //! that stand, and all that happened, for every link that names one of the project's tasks.
+use crate::ui::Clickable as _;
 use client::now_ms;
 
 use domain::{Day, GitLinkId, HookHealth, IssueId, ProjectId, RepoId};
@@ -490,7 +491,7 @@ fn issue_key(
         .aria_label(format!("Open {}", link.issue_key))
         .flex_none()
         .text_color(page.tx3)
-        .cursor_pointer()
+        .clickable()
         .hover(Styled::underline)
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -612,7 +613,7 @@ fn group_head(
         .border_t_1()
         .border_color(edge)
         .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(screen) = &mut this.github {
                 screen.folded[at] = !folded;
@@ -894,7 +895,7 @@ fn activity_row(link: &Link, place: &Line, now: i64, cx: &mut Context<Workspace>
         .truncate()
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(Styled::underline)
         .on_click(move |_, _, cx| {
             cx.stop_propagation();

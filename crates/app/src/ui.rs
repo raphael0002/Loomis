@@ -1,7 +1,12 @@
 //! Controls in the reference's style (docs/milestones/UX-01.md), shared by every screen so they
 //! look and behave the same everywhere. Each returns an element the caller finishes: an id, a
 //! handler, focus.
+mod avatar;
+pub(crate) mod level;
+pub(crate) mod pictures;
 pub(crate) mod tokens;
+
+pub(crate) use avatar::{Face, avatar, avatar_on, avatar_plain, sign};
 
 use crate::scale::px;
 use gpui_kit::{
@@ -18,6 +23,17 @@ use crate::{
     motion,
     theme::{self, Palette},
 };
+
+/// What answers a press by the mouse or a finger.
+pub(crate) trait Clickable: StatefulInteractiveElement + Styled {
+    /// The hand over it, and it dims while it is held down.
+    fn clickable(self) -> Self {
+        self.cursor_pointer()
+            .active(|style| style.opacity(tokens::PRESSED))
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> Clickable for E {}
 
 /// The 13 px text of a button: the kit's own button draws 12, 14 or 16 px whatever it is told.
 pub(crate) fn words(text: impl Into<SharedString>) -> Div {
@@ -142,36 +158,6 @@ pub(crate) fn count(n: usize, p: &Palette) -> Div {
         .text_size(px(11.))
         .text_color(p.text_faint)
         .child(n.to_string())
-}
-
-/// A round avatar with `name`'s initials; `online` adds the green presence dot.
-pub(crate) fn avatar(name: &str, size: f32, online: bool, p: &Palette) -> Div {
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .bg(p.avatar)
-        .text_color(p.avatar_text)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(theme::initials(name))
-        .when(online, |avatar| {
-            avatar.child(
-                div()
-                    .absolute()
-                    .right(px(-1.))
-                    .bottom(px(-1.))
-                    .size(px(9.))
-                    .rounded_full()
-                    .bg(theme::LIVE)
-                    .border_2()
-                    .border_color(p.canvas),
-            )
-        })
 }
 
 /// A 36 px outlined button. The caller adds the text and the click.
@@ -569,7 +555,7 @@ pub(crate) fn lifting(p: &Palette, t: f32) -> Vec<BoxShadow> {
 /// The bar of picked tasks: how many, the actions and the button that clears the pick. `ids` name
 /// the bar and its count. The caller adds its shadow.
 pub(crate) fn bulk_bar(
-    ids: (&'static str, &'static str),
+    (id, picked, label): (&'static str, &'static str, &'static str),
     count: usize,
     actions: impl IntoIterator<Item = Div>,
     clear: impl IntoElement,
@@ -577,9 +563,9 @@ pub(crate) fn bulk_bar(
 ) -> Stateful<Div> {
     let text = SharedString::from(format!("{count} selected"));
     div()
-        .id(ids.0)
+        .id(id)
         .role(Role::Toolbar)
-        .aria_label("Selected tasks")
+        .aria_label(label)
         .occlude()
         .flex()
         .flex_wrap()
@@ -594,7 +580,7 @@ pub(crate) fn bulk_bar(
         .border_color(page.b2)
         .child(
             div()
-                .id(ids.1)
+                .id(picked)
                 .role(Role::Status)
                 .aria_label(text.clone())
                 .pr(px(8.))
@@ -645,7 +631,7 @@ pub(crate) fn form_button(id: &'static str, label: &'static str, main: bool) -> 
 
 /// A modal dialog over the dimmed window, near the top so it does not jump as it grows. The
 /// panel is `dialog`'s; the scrim takes every click outside it.
-pub(crate) fn scrim(panel: impl IntoElement) -> Div {
+pub(crate) fn scrim(panel: impl IntoElement + 'static) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -656,7 +642,7 @@ pub(crate) fn scrim(panel: impl IntoElement) -> Div {
         .px(px(16.))
         .bg(hsla(0., 0., 0., 0.5))
         .occlude()
-        .child(panel)
+        .child(motion::panel_in(panel))
 }
 
 /// A dialog's panel with its title; the caller adds the key context, fields and footer.

@@ -1,33 +1,41 @@
 //! The open conversation: its header, its messages as a list that draws only what is in view, and
 //! who is typing (`Inbox.dc.html:143-190`).
+use crate::ui::Clickable as _;
 use std::{
+    iter,
     ops::Range,
     time::{Duration, Instant},
 };
 
-use domain::{ChannelId, ChannelKind, Day, MessageId, Notify, TYPING_MS, UserId};
+use domain::{ChannelId, ChannelKind, Day, MessageId, TYPING_MS, UserId};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, ExternalPaths, FollowMode, FontWeight,
-    ListAlignment, ListOffset, ListState, Role, SharedString, Window, div, prelude::*,
+    ListAlignment, ListOffset, ListState, Role, SharedString, Stateful, Window, div, prelude::*,
+    transparent_black,
 };
-use protocol::{MessageScope, Op};
+use protocol::{MessageRow, MessageScope, Op};
 
 use super::{
-    Chat, GONE, Room, Side, Who, Workspace, channel_title,
-    menus::Kind,
-    message, online, online_name,
+    Chat, GONE, Room, Side, Who, Workspace, channel_label, channel_title,
+    menus::{self, Kind},
+    message,
     read::{self, Line},
-    tool, who, with_presence,
+    side, tool, who,
 };
 use crate::{
     icons::Icon,
     scale::px,
-    theme::Palette,
+    theme::{self, Palette},
     ui::{
         self,
         tokens::{self, PageColors},
     },
-    views::planning::today,
+    views::{
+        call::limited,
+        people::kit,
+        planning::{moment, today},
+        status,
+    },
 };
 
 /// This close to the top, older messages are asked for.
@@ -42,6 +50,41 @@ pub(super) struct Log {
     /// The model, "New" and the day the lines were made from.
     made_of: Option<(u64, Option<i64>, Day)>,
     fresh: Option<(MessageId, Instant)>,
+    /// What stands under "New".
+    news: Option<News>,
+    /// The messages of others this person has not read.
+    unread: usize,
+}
+
+/// What came since someone last looked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct News {
+    /// The line "New" is on.
+    line: usize,
+    count: usize,
+    /// There is more that is not here yet.
+    more: bool,
+    since_ms: i64,
+}
+
+/// What of `messages` is new after number `read`, with "New" on one of `lines`; `older` when
+/// there are messages before them.
+fn news(
+    lines: &[Line],
+    messages: &[&MessageRow],
+    read: i64,
+    me: UserId,
+    older: bool,
+) -> Option<News> {
+    let line = lines.iter().position(|line| *line == Line::New)?;
+    let mut new = messages.iter().filter(|m| read::is_new(m, read, me));
+    let first = new.next()?;
+    Some(News {
+        line,
+        count: new.count() + 1,
+        more: older && messages.iter().all(|m| m.number == 0 || m.number > read),
+        since_ms: first.created_ms,
+    })
 }
 
 impl Log {
@@ -53,6 +96,8 @@ impl Log {
             scroll,
             made_of: None,
             fresh: None,
+            news: None,
+            unread: 0,
         }
     }
 
@@ -73,6 +118,17 @@ impl Log {
     pub(super) fn reveal(&self, at: usize) {
         self.scroll.pause_following_tail();
         self.scroll.scroll_to_reveal_item(at);
+    }
+
+    /// Whether "New" is out of view over what shows; `None` until that is known.
+    fn news_above(&self) -> Option<bool> {
+        self.scroll.item_is_above_viewport(self.news?.line)
+    }
+
+    /// Whether "New" is on the screen.
+    fn news_in_view(&self) -> bool {
+        let below = |news: News| self.scroll.item_is_below_viewport(news.line);
+        self.news_above() == Some(false) && self.news.and_then(below) == Some(false)
     }
 
     fn take(&mut self, lines: Vec<Line>, now: Instant) {
@@ -167,7 +223,13 @@ impl Workspace {
         let made_of = Some((version, new_after, today()));
         if chat.log.made_of != made_of {
             let messages = model.messages(open);
-            let lines = read::lines(&messages, new_after, model.me());
+            let me = model.me();
+            let lines = read::lines(&messages, new_after, me);
+            let older = model.has_older_messages(&MessageScope::Channel { channel: open });
+            chat.log.news = new_after.and_then(|read| news(&lines, &messages, read, me, older));
+            let read = model.read_up_to(open);
+            let unread = messages.iter().filter(|m| read::is_new(m, read, me));
+            chat.log.unread = if member { unread.count() } else { 0 };
             chat.log.take(lines, now);
             chat.log.made_of = made_of;
         }
@@ -183,7 +245,18 @@ impl Workspace {
                 None => chat.thread = None,
             }
         }
+        if chat.log.news_in_view() {
+            chat.new_seen = Some(chat.new_after);
+        }
         let lost = chat.seek_message(&model);
+        // At the end there is nowhere to go back to.
+        if let Some((side, _)) = chat.came_from
+            && chat.seek.is_none()
+            && chat.wanted.is_none()
+            && chat.log(side).at_end()
+        {
+            chat.came_from = None;
+        }
         drop(model);
         if lost {
             self.show_toast(GONE, cx);
@@ -223,8 +296,49 @@ impl Workspace {
         self.engine.model().typing(channel, thread, now)
     }
 
+    /// The open channel is read to its end, and "New" is put away.
+    fn mark_read(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.chat.as_ref().and_then(|chat| chat.open) else {
+            return;
+        };
+        let op = self.engine.model().read_channel(open);
+        if let Some(op) = op
+            && !self.mutate(op, cx)
+        {
+            return;
+        }
+        let read = self.engine.model().read_up_to(open);
+        if let Some(chat) = &mut self.chat {
+            chat.kept_unread = false;
+            chat.new_after = read;
+            chat.new_seen = None;
+        }
+        cx.notify();
+    }
+
+    /// Goes up to "New", with the keyboard on the first message under it.
+    fn go_to_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.chat else {
+            return;
+        };
+        let Some(news) = chat.log.news else {
+            return;
+        };
+        chat.new_seen = Some(chat.new_after);
+        chat.log.scroll.pause_following_tail();
+        chat.log.scroll.scroll_to(ListOffset {
+            item_ix: news.line,
+            offset_in_item: px(0.),
+        });
+        let mut under = chat.log.lines.iter().skip(news.line);
+        if let Some(first) = under.find_map(|line| line.message()) {
+            chat.row((Side::Log, first), cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Joins a public channel, so what is said there counts as unread.
-    pub(super) fn join_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+    pub(in crate::views) fn join_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let user = self.engine.model().me();
         let op = Op::SetChannelMember {
             channel,
@@ -267,10 +381,18 @@ struct Title {
     name: String,
     line: String,
     kind: ChannelKind,
-    other: Option<(Who, domain::Online)>,
+    sign: Icon,
+    /// Its call shows over the messages.
+    call: bool,
+    /// Whom the phone calls.
+    calls: Option<UserId>,
+    other: Option<Who>,
     people: Vec<Who>,
     count: usize,
-    notify: Notify,
+    pins: usize,
+    /// What is heard of it, and whether that is nothing.
+    heard: String,
+    quiet: bool,
     member: bool,
 }
 
@@ -281,9 +403,9 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
     let line = match other {
         Some(other) => {
             let job = model.member(other).map_or("", |m| m.title.as_str());
-            let now = online_name(online(model, other));
+            let now = status::line(&model.status(other));
             if job.is_empty() {
-                now.to_owned()
+                now
             } else {
                 format!("{job} · {now}")
             }
@@ -295,19 +417,145 @@ fn title(model: &client::Model, chat: &Chat, channel: ChannelId) -> Option<Title
         name: channel_title(model, row),
         line,
         kind: row.kind,
-        other: other.map(|user| (who(model, &chat.slots, user), online(model, user))),
+        sign: kind_icon(row.kind, row.voice),
+        call: row.voice || (row.kind == ChannelKind::Direct && !model.in_voice(channel).is_empty()),
+        calls: other.filter(|user| model.voice_offered() && model.may_ring(channel, *user)),
+        other: other.map(|user| who(model, &chat.slots, user)),
         people: faces.map(|user| who(model, &chat.slots, *user)).collect(),
         count: members.len(),
-        notify: model.channel_notify(channel),
+        pins: model.pins(channel).len(),
+        heard: menus::heard_name(model, channel),
+        quiet: model.is_quiet(channel),
         member: model.room(channel).is_some_and(|room| room.member),
     })
 }
 
-pub(super) const fn kind_icon(kind: ChannelKind) -> Icon {
+pub(super) const fn kind_icon(kind: ChannelKind, voice: bool) -> Icon {
     match kind {
+        _ if voice => Icon::Voice,
         ChannelKind::Private => Icon::DatesLocked,
         ChannelKind::Public | ChannelKind::Client | ChannelKind::Direct => Icon::Hash,
     }
+}
+
+/// Faces in the strip over a voice channel; the rest is a number.
+const FACES: usize = 6;
+
+/// `face` with a ring around it while that person speaks. The ring's room is always there.
+pub(super) fn ringed(face: Div, speaks: bool, page: &PageColors) -> Div {
+    div()
+        .flex_none()
+        .rounded_full()
+        .border_2()
+        .border_color(if speaks {
+            page.ok_fg
+        } else {
+            transparent_black().into()
+        })
+        .p(px(1.))
+        .child(face)
+}
+
+/// Who is in the call of the open channel, and Join or Leave.
+fn call(
+    this: &Workspace,
+    channel: ChannelId,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let page = tokens::page(p.mode);
+    let speaking = this.calls.speaking(channel);
+    let people: Vec<(UserId, Who)> = this.chat.as_ref().map_or_else(Vec::new, |chat| {
+        let model = this.engine.model();
+        let users = model.in_voice(channel).into_iter();
+        users
+            .map(|user| (user, who(&model, &chat.slots, user)))
+            .collect()
+    });
+    let names: Vec<&str> = people.iter().map(|(_, who)| who.first()).collect();
+    let text = match names.as_slice() {
+        [] => "Nobody is in the call".to_owned(),
+        [one] => format!("{one} is in the call"),
+        [one, two] => format!("{one} and {two} are in the call"),
+        more => format!("{} people are in the call", more.len()),
+    };
+    let text = {
+        let model = this.engine.model();
+        let call = model.call(channel);
+        let since = call.and_then(|call| call.began_ms);
+        let about = call.map(|call| call.about.clone());
+        let more = [
+            limited(&model, channel),
+            since.map(|since| format!("since {}", moment(since))),
+            about.filter(|about| !about.is_empty()),
+        ];
+        let parts = iter::once(text).chain(more.into_iter().flatten());
+        parts.collect::<Vec<_>>().join(" \u{b7} ")
+    };
+    let faces = people.iter().take(FACES).map(|(user, who)| {
+        let speaks = speaking.contains_key(user);
+        let state = if speaks { ", speaking" } else { "" };
+        div()
+            .id(SharedString::from(format!("call-face-{user}")))
+            .role(Role::Image)
+            .aria_label(format!("{}{state}", who.name))
+            .child(ringed(who.face(26., p), speaks, &page))
+    });
+    let more = people.len().saturating_sub(FACES);
+    div()
+        .id("chat-call")
+        .debug_selector(|| "chat-call".to_owned())
+        .role(Role::Group)
+        .aria_label("Call")
+        .flex_none()
+        .min_h(px(56.))
+        .pl(px(24.))
+        .pr(px(16.))
+        .py(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(page.b1)
+        .bg(page.soft)
+        .when(!people.is_empty(), |row| {
+            row.child(div().flex_none().flex().gap(px(2.)).children(faces).when(
+                more > 0,
+                |faces| {
+                    faces.child(
+                        div()
+                            .pl(px(4.))
+                            .self_center()
+                            .text_size(px(12.5))
+                            .text_color(page.mu)
+                            .child(format!("+{more}")),
+                    )
+                },
+            ))
+        })
+        .child(
+            div()
+                .id("chat-call-who")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(page.tx2)
+                .child(text),
+        )
+        .when(this.is_calling(channel), |row| {
+            // No room for both: this leads back to the people.
+            let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                this.toggle_call_chat(window, cx);
+            };
+            row.child(
+                kit::button("chat-call-show", "Show the call", &page, press, cx)
+                    .child("Show the call"),
+            )
+        })
+        .child(this.join_button(channel, &page, cx))
 }
 
 /// What stands beside a channel's name when a client reads it too.
@@ -337,9 +585,16 @@ pub(super) fn pane(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
-    let title = title(&this.engine.model(), this.chat.as_ref()?, channel)?;
+    let (title, beside) = {
+        let chat = this.chat.as_ref()?;
+        let beside = (details || chat.thread.is_some()) && !room.floats;
+        (title(&this.engine.model(), chat, channel)?, beside)
+    };
     let label = format!("Conversation, {}", title.name);
-    let head = header(&title, room, details, p, cx);
+    let wide = room.wide - if beside { side::WIDTH } else { 0. };
+    let fits = fits(&title, room, wide);
+    let head = header(&title, room, details, &fits, p, cx);
+    let call = (title.call && room.call.is_none()).then(|| call(this, channel, p, cx));
     let log = log(this, Side::Log, p, cx)?;
     let typing = typing(this, Side::Log, p);
     let composer = this.writing(Side::Log, room.tight, p, window, cx);
@@ -358,10 +613,11 @@ pub(super) fn pane(
             .drag_over::<ExternalPaths>(move |pane, _, _, _| pane.bg(over))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(place) = this.writing_place(Side::Log) {
-                    this.attach_paths(place, paths.paths().to_vec(), window, cx);
+                    this.attach_paths(place, paths.paths(), window, cx);
                 }
             }))
             .child(head)
+            .children(call)
             .child(log)
             .child(typing)
             .children(composer)
@@ -389,19 +645,65 @@ pub(super) fn back(p: &Palette, cx: &mut Context<Workspace>) -> ui::Button {
     .ml(px(-12.))
 }
 
+/// What the header has room for, beside the name and what is always there.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one part of the header that shows or not"
+)]
+struct Fits {
+    search: bool,
+    count: bool,
+    /// "Client can see this" and not only "Client".
+    words: bool,
+    faces: bool,
+}
+
+/// Shares out a header `wide` px wide: the name keeps 96 px, the faces go first.
+fn fits(title: &Title, room: Room, wide: f32) -> Fits {
+    // A button and the gap before it.
+    const BUTTON: f32 = 46.;
+    // The 96 px, and what words and numbers beside it may take more than is reckoned here.
+    const NAME: f32 = 112.;
+    let group = title.other.is_none();
+    let client = title.kind == ChannelKind::Client;
+    let some = |there: bool, needs: f32| if there { needs } else { 0. };
+    let mut left = wide
+        - 40.
+        - NAME
+        - BUTTON * 2.
+        - some(title.calls.is_some(), BUTTON)
+        - some(title.pins > 0, 30.)
+        - some(title.member, BUTTON)
+        - some(room.single, 32.)
+        - if group { 24. } else { 46. }
+        - some(client, 56.);
+    let mut take = |wanted: bool, needs: f32| {
+        let fits = wanted && needs <= left;
+        left -= some(fits, needs);
+        fits
+    };
+    let search = take(!room.tight, BUTTON);
+    let count = take(search && group, 78.);
+    let words = take(client && !room.single, 90.);
+    let faces = take(count && (words || !client), 52.);
+    Fits {
+        search,
+        count,
+        words,
+        faces,
+    }
+}
+
 fn header(
     title: &Title,
     room: Room,
     details: bool,
+    fits: &Fits,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let bell = match title.notify {
-        Notify::Nothing => "Notifications, muted",
-        Notify::Mentions => "Notifications, mentions and replies",
-        Notify::All => "Notifications, every message",
-    };
+    let bell = format!("Notifications, {}", title.heard.to_lowercase());
     div()
         .flex_none()
         .min_h(px(68.))
@@ -417,11 +719,32 @@ fn header(
             title
                 .other
                 .as_ref()
-                .map(|(other, now)| with_presence(other.face(34., 12., p), *now, page.bg, &page)),
+                .map(|other| other.face_on(34., page.bg, p)),
         )
-        .child(named(title, room, &page))
-        .when(!room.tight && title.other.is_none(), |row| {
-            row.child(members(title, p, cx))
+        .child(named(title, fits, &page, cx))
+        .children(title.calls.map(|user| {
+            let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                this.call_person(user, window, cx);
+            };
+            let label = format!("Call {}", title.name);
+            tool("chat-phone", label, (Icon::Phone, 15.), p, press, cx).size(px(34.))
+        }))
+        .when(fits.search, |row| {
+            row.child(
+                tool(
+                    "chat-search",
+                    "Search this channel",
+                    (Icon::Search, 15.),
+                    p,
+                    Workspace::search_this_channel,
+                    cx,
+                )
+                .size(px(34.)),
+            )
+        })
+        .child(pins(title.pins, p, cx))
+        .when(fits.count, |row| {
+            row.child(members(title, fits.faces, p, cx))
         })
         .when(title.member, |row| {
             row.child(
@@ -434,7 +757,7 @@ fn header(
                     cx,
                 )
                 .size(px(34.))
-                .when(title.notify == Notify::Nothing, |bell| bell.opacity(0.55)),
+                .when(title.quiet, |bell| bell.opacity(0.55)),
             )
         })
         .child(
@@ -454,7 +777,66 @@ fn header(
         )
 }
 
-fn named(title: &Title, room: Room, page: &PageColors) -> Div {
+/// Opens the pinned messages, and says how many there are.
+fn pins(count: usize, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
+    let page = tokens::page(p.mode);
+    let label = match count {
+        0 => "Pinned messages, none".to_owned(),
+        count => format!("Pinned messages, {count}"),
+    };
+    tool(
+        "chat-pinned",
+        label,
+        (Icon::Pin, 15.),
+        p,
+        |this, window, cx| this.open_chat_menu(Kind::Pins, None, window, cx),
+        cx,
+    )
+    .h(px(34.))
+    .w_auto()
+    .min_w(px(34.))
+    .px(px(9.))
+    .gap(px(6.))
+    .when(count > 0, |button| {
+        button.child(
+            div()
+                .text_size(px(12.5))
+                .font_features(theme::tabular())
+                .text_color(page.tx)
+                .child(count.to_string()),
+        )
+    })
+    .into_any_element()
+}
+
+/// Its name; a channel's opens its settings.
+fn named(title: &Title, fits: &Fits, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let name = div().min_w_0().truncate().child(title.name.clone());
+    let name = if title.other.is_some() {
+        name.into_any_element()
+    } else {
+        let label = format!("Settings of {}", title.name);
+        let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            if let Some(channel) = this.chat.as_ref().and_then(|chat| chat.open) {
+                this.edit_channel(channel, window, cx);
+            }
+        };
+        let hov = page.hov;
+        kit::pressable("chat-title-settings".into(), label.into(), press, cx)
+            .min_w_0()
+            .flex_shrink(1.)
+            .mx(px(-6.))
+            .px(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(transparent_black())
+            .hover(move |name| name.bg(hov))
+            .text_size(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name)
+            .child(ui::icon(Icon::ChevronDown, 12., page.mu))
+            .into_any_element()
+    };
     div()
         .flex_1()
         .min_w_0()
@@ -468,25 +850,26 @@ fn named(title: &Title, room: Room, page: &PageColors) -> Div {
                 .items_center()
                 .gap(px(7.))
                 .when(title.other.is_none(), |row| {
-                    row.child(ui::icon(kind_icon(title.kind), 17., page.mu))
+                    row.child(ui::icon(title.sign, 17., page.mu))
                 })
                 .child(
                     div()
                         .id("chat-title")
+                        .debug_selector(|| "chat-title".to_owned())
                         .role(Role::Heading)
                         .aria_label(title.name.clone())
                         .min_w_0()
-                        .truncate()
+                        .flex()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(page.tx)
-                        .child(title.name.clone()),
+                        .child(name),
                 )
                 .when(title.kind == ChannelKind::Client, |row| {
-                    let text = if room.single {
-                        "Client"
-                    } else {
+                    let text = if fits.words {
                         "Client can see this"
+                    } else {
+                        "Client"
                     };
                     row.child(client_pill(text, page))
                 }),
@@ -502,20 +885,21 @@ fn named(title: &Title, room: Room, page: &PageColors) -> Div {
         })
 }
 
-/// Up to three faces and how many there are; opens the details, where the people are.
-fn members(title: &Title, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
+/// How many people there are, after up to three faces where they fit; opens the details, where
+/// the people are.
+fn members(title: &Title, faces: bool, p: &Palette, cx: &mut Context<Workspace>) -> AnyElement {
     let page = tokens::page(p.mode);
     let label = match title.count {
         1 => "1 member".to_owned(),
         count => format!("{count} members"),
     };
-    let faces = title.people.iter().enumerate().map(|(at, person)| {
+    let people = title.people.iter().enumerate().map(|(at, person)| {
         div()
             .rounded_full()
             .border_2()
             .border_color(page.bg)
             .when(at > 0, |face| face.ml(px(-7.)))
-            .child(person.face(22., 8.4, p))
+            .child(person.face(22., p))
     });
     div()
         .id("chat-members")
@@ -533,7 +917,7 @@ fn members(title: &Title, p: &Palette, cx: &mut Context<Workspace>) -> AnyElemen
         .flex()
         .items_center()
         .gap(px(8.))
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -543,7 +927,16 @@ fn members(title: &Title, p: &Palette, cx: &mut Context<Workspace>) -> AnyElemen
             }
             cx.notify();
         }))
-        .child(div().flex().children(faces))
+        .child(if faces {
+            div()
+                .debug_selector(|| "chat-members-faces".to_owned())
+                .flex()
+                .children(people)
+        } else {
+            div()
+                .pl(px(5.))
+                .child(ui::icon(Icon::NavMembers, 15., page.mu))
+        })
         .child(
             div()
                 .text_size(px(12.5))
@@ -560,8 +953,14 @@ pub(super) fn log(
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Div> {
-    let log = this.chat.as_ref()?.log(side);
+    let chat = this.chat.as_ref()?;
+    let log = chat.log(side);
     let (scroll, away) = (log.scroll.clone(), !log.at_end());
+    let came = away && chat.came_from.is_some_and(|(from, _)| from == side);
+    let unread = log.unread;
+    let news = log.news.filter(|_| {
+        side == Side::Log && chat.new_seen != Some(chat.new_after) && log.news_above() == Some(true)
+    });
     let shown = scroll.clone();
     let (name, label) = match side {
         Side::Log => ("chat-log", "Messages"),
@@ -599,22 +998,32 @@ pub(super) fn log(
                     }))
                     .child(list),
             )
-            .when(away, |pane| pane.child(to_newest(side, p, cx))),
+            .children(news.map(|news| news_bar(news, p, cx)))
+            .when(away, |pane| {
+                pane.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(10.))
+                        .flex()
+                        .justify_center()
+                        .gap(px(8.))
+                        .when(came, |row| row.child(way_back(side, p, cx)))
+                        .child(to_newest(side, unread, p, cx)),
+                )
+            }),
     )
 }
 
-/// Back to the newest message, while it is out of view.
-fn to_newest(side: Side, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+/// A round button that lies over the messages. The caller adds what it does and shows.
+fn over(name: &'static str, label: String, p: &Palette) -> gpui_kit::Stateful<Div> {
     let page = tokens::page(p.mode);
-    let name = match side {
-        Side::Log => "chat-newest",
-        Side::Thread => "chat-thread-newest",
-    };
-    let button = div()
+    div()
         .id(name)
         .debug_selector(move || name.to_owned())
         .role(Role::Button)
-        .aria_label("Jump to the newest message")
+        .aria_label(label)
         .tab_index(0)
         .occlude()
         .h(px(32.))
@@ -630,25 +1039,96 @@ fn to_newest(side: Side, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.tx)
-        .cursor_pointer()
+        .clickable()
         .hover(move |button| button.bg(page.hov))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
+}
+
+/// Back to the newest message, while it is out of view.
+fn to_newest(
+    side: Side,
+    unread: usize,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    let page = tokens::page(p.mode);
+    let name = match side {
+        Side::Log => "chat-newest",
+        Side::Thread => "chat-thread-newest",
+    };
+    let label = match unread {
+        0 => "Jump to the newest message".to_owned(),
+        unread => format!("Jump to the newest message, {unread} new"),
+    };
+    let button = over(name, label, p)
         .on_click(cx.listener(move |this, _, window, cx| {
-            if let Some(chat) = &this.chat {
+            if let Some(chat) = &mut this.chat {
                 chat.log(side).to_end();
+                chat.came_from = None;
             }
             this.write_message(side, window, cx);
         }))
         .child(ui::icon(Icon::ChevronDown, 13., page.tx2))
-        .child("Newest");
+        .child("Jump to newest")
+        .when(unread > 0, |button| {
+            button.child(
+                div()
+                    .min_w(px(19.))
+                    .h(px(19.))
+                    .px(px(5.))
+                    .rounded(px(10.))
+                    .bg(page.acc_fill)
+                    .text_color(gpui_kit::white())
+                    .text_size(px(11.))
+                    .font_features(theme::tabular())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(unread.to_string()),
+            )
+        });
+    crate::motion::pop_in((name, 1_usize), button)
+}
+
+/// Back to the message a reply or a pin was pressed on.
+fn way_back(side: Side, p: &Palette, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
+    let page = tokens::page(p.mode);
+    let name = match side {
+        Side::Log => "chat-way-back",
+        Side::Thread => "chat-thread-way-back",
+    };
+    let button = over(name, "Back to where I was".to_owned(), p)
+        .on_click(cx.listener(|this, _, window, cx| this.go_back_in_chat(window, cx)))
+        .child(ui::icon(Icon::Back, 13., page.tx2))
+        .child("Back to where I was");
+    crate::motion::pop_in((name, 1_usize), button)
+}
+
+/// "12 new since 10:50 am", over the messages while "New" is further up, and Mark read.
+fn news_bar(news: News, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+    let page = tokens::page(p.mode);
+    let more = if news.more { "+" } else { "" };
+    let since = message::when(news.since_ms);
+    let text = format!("{}{more} new since {since}", news.count);
+    let jump = over("chat-news", format!("{text}. Go to the first one"), p)
+        .on_click(cx.listener(|this, _, window, cx| this.go_to_news(window, cx)))
+        .child(ui::icon(Icon::ChevronUp, 13., page.tx2))
+        .child(text);
+    let read = over("chat-mark-read", "Mark read".to_owned(), p)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.mark_read(cx);
+            this.write_message(Side::Log, window, cx);
+        }))
+        .child("Mark read");
+    let bar = div().flex().gap(px(6.)).child(jump).child(read);
     div()
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px(10.))
+        .top(px(10.))
         .flex()
         .justify_center()
-        .child(crate::motion::pop_in((name, 1_usize), button))
+        .child(crate::motion::pop_in("chat-news-in", bar))
 }
 
 /// What stands over the first message.
@@ -703,7 +1183,7 @@ pub(super) fn start(this: &Workspace, p: &Palette) -> AnyElement {
         )
     } else {
         (
-            format!("Welcome to #{name}"),
+            format!("Welcome to {}", channel_label(&model, row)),
             "Share the first update, or add people from the details panel.",
         )
     };

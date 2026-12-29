@@ -39,7 +39,7 @@ impl Workspace {
 
     pub(super) fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         let Some((project, target, name)) = self.pin_target() else {
-            return self.show_toast("Select an issue or open a saved view to pin it.", cx);
+            return self.show_toast("Select a task or open a saved view to pin it.", cx);
         };
         let text = match self.prefs.toggle_pin(project, target, now()) {
             Ok(true) => format!("Pinned {name}. {} lists it.", crate::keys::label("ctrl-k")),

@@ -1,4 +1,5 @@
 //! The Week tab: a row per task and a cell per day you type hours into (`Timesheet.dc.html:125-128`).
+use crate::ui::Clickable as _;
 use domain::{
     DAY_TARGET_MINUTES, Day, IssueId, Retimed, TimeEntryId, clock_text, duration_text,
     parse_day_time, retime, total_text, week_start,
@@ -775,7 +776,7 @@ fn remove_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .opacity(0.)
         .group_hover(row_group(at), |button| button.opacity(1.))
         .hover(move |button| button.bg(hov))
@@ -882,7 +883,7 @@ fn billable(
                     .rounded(px(8.))
                     .border_1()
                     .border_color(transparent_black())
-                    .cursor_pointer()
+                    .clickable()
                     .hover(move |mark| mark.bg(hov))
                     .focus_visible(|mark| mark.border_color(tokens::FOCUS_RING))
                     .on_click(cx.listener(move |this, _, _, cx| this.bill_row(issue, !all, cx)))
@@ -980,7 +981,7 @@ fn add_button(screen: &Screen, page: &tokens::PageColors, cx: &mut Context<Works
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(page.tx3)
-                .cursor_pointer()
+                .clickable()
                 .hover(move |button| button.bg(hov))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(|this, event, window, cx| {

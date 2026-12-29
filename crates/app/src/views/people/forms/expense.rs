@@ -1,7 +1,8 @@
 //! What a project paid for: amount, category, day, note and whether the client pays it.
+use client::report::categories;
 use domain::{
     Action, Day, EXPENSE_CATEGORY_MAX, EXPENSE_NOTE_MAX, ExpenseId, Money, ProjectId, parse_day,
-    parse_spend,
+    parse_spend, spent_on,
 };
 use gpui_kit::{AnyElement, Div, FontWeight, Role, SharedString, Window, div, prelude::*};
 use protocol::{ExpenseRow, Op};
@@ -11,10 +12,10 @@ use super::{
     super::super::{
         Workspace,
         confirm::{self, Question},
-        planning::today,
+        planning::{field_date, today},
     },
-    Form, Frame, Kind, Name, Wrong, field, frame, hint, kit, label, pair, remove_button,
-    typed_amount, unit,
+    Form, Frame, Kind, Name, PICK_A_DAY, Wrong, field, fields, frame, hint, kit, label, pair,
+    remove_button, typed_amount, unit,
 };
 use crate::{icons::Icon, scale::px, ui::tokens::PageColors};
 
@@ -82,7 +83,7 @@ impl Workspace {
         });
         let names = [Name::Amount, Name::Category, Name::Day, Name::Note];
         let mut form = Form::new(kind, &names, window, cx);
-        let day = row.map_or_else(today, |row| row.day).to_string();
+        let day = field_date(row.map_or_else(today, |row| row.day));
         form.fill(Name::Amount, amount, window, cx);
         form.fill(Name::Day, day, window, cx);
         if let Some(row) = row {
@@ -142,6 +143,8 @@ impl Workspace {
         };
         let amount = parse_spend(&text(Name::Amount), currency);
         let day = parse_day(&text(Name::Day), today()).and_then(Day::checked);
+        // One from before may be of a later day, and stays on it.
+        let stood = id.and_then(|id| self.engine.model().expense(id).map(|row| row.day));
         let mut wrong = Wrong::new();
         if amount.is_err() {
             wrong.push((Name::Amount, "Type what it cost, like 125.50."));
@@ -152,7 +155,9 @@ impl Workspace {
             wrong.push((Name::Category, "Use 40 letters or fewer."));
         }
         if day.is_err() {
-            wrong.push((Name::Day, "Type a day like 2026-12-31, or today."));
+            wrong.push((Name::Day, PICK_A_DAY));
+        } else if day.is_ok_and(|day| Some(day) != stood && !spent_on(day, today())) {
+            wrong.push((Name::Day, "Pick today or an earlier day."));
         }
         if note.chars().count() > EXPENSE_NOTE_MAX {
             wrong.push((Name::Note, "Use 200 letters or fewer."));
@@ -219,23 +224,12 @@ impl Workspace {
 
     /// The categories used before, the most used first, that fit what is typed.
     fn offered_categories(&self, typed: &str) -> Vec<String> {
-        let model = self.engine.model();
-        let mut found: Vec<(usize, String)> = Vec::new();
-        for project in model.projects() {
-            for row in model.expenses(project.id) {
-                match found.iter_mut().find(|(_, name)| *name == row.category) {
-                    Some((count, _)) => *count += 1,
-                    None => found.push((1, row.category.clone())),
-                }
-            }
-        }
-        found.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+        let found = categories(&self.engine.model());
         let typed = typed.to_lowercase();
         // A category taken whole leaves the others on offer, to change one's mind.
-        let whole = found.iter().any(|(_, name)| name.to_lowercase() == typed);
+        let whole = found.iter().any(|name| name.to_lowercase() == typed);
         found
             .into_iter()
-            .map(|(_, name)| name)
             .filter(|name| whole || name.to_lowercase().contains(&typed))
             .take(OFFERED)
             .collect()
@@ -360,7 +354,7 @@ pub(super) fn render(
             cx,
         )]))
         .children(offered(this, form, page, cx));
-    let body = div()
+    let body = fields(page)
         .child(pair([
             field(form, Name::Amount, unit(currency), None, page, window, cx),
             field(form, Name::Day, None, None, page, window, cx),

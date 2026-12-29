@@ -7,7 +7,7 @@ use domain::{
 };
 use protocol::{BudgetKind, IssueRow, MilestoneRow, ProjectRow};
 
-use super::{View, project_ref};
+use super::{View, money, project_ref};
 use crate::message::{
     Bar, Lasts, Measure, MeasureKind, Milestone, ReportsData, Risk, Standing, TimelineData,
 };
@@ -18,11 +18,6 @@ const WEEKS: u16 = 8;
 const DONE_DAYS: i32 = 14;
 
 impl View<'_> {
-    /// The workspace's currency, for people who may see money.
-    fn currency(&self) -> Option<Currency> {
-        self.model.currency().filter(|_| self.model.finance())
-    }
-
     /// What went of a project's budget, with the currency of a money one; `None` without a budget
     /// this person may see.
     pub(super) fn used(&self, row: &ProjectRow) -> Option<(Used, Option<Currency>)> {
@@ -59,11 +54,12 @@ impl View<'_> {
         // A budget that is gone is gone at any pace.
         let pace = pace.or_else(|| (used.spent >= used.budget).then_some((0, self.today)));
         let (weekly, today) = pace?;
-        Some(match lasts_until(used.budget, used.spent, weekly, today) {
-            domain::Lasts::UsedUp => Lasts::UsedUp,
-            domain::Lasts::Until(day) => Lasts::Until { day },
-            domain::Lasts::Open => Lasts::Open,
-        })
+        Some(money::lasts(lasts_until(
+            used.budget,
+            used.spent,
+            weekly,
+            today,
+        )))
     }
 
     pub(super) fn standing(&self, row: &ProjectRow) -> Standing {

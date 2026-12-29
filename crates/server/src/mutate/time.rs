@@ -172,7 +172,10 @@ impl Write {
         )
         .fetch_one(&mut *self.tx)
         .await?;
-        self.entry_changed(record, minutes.is_some()).await
+        let (user, day) = (record.user_id, record.day);
+        self.entry_changed(record, minutes.is_some()).await?;
+        // Its week may have been sent while it ran.
+        self.waiting_weeks_changed(&[user], &[day]).await
     }
 
     async fn log_time(&mut self, entry: NewEntry) -> Result<(), MutationError> {

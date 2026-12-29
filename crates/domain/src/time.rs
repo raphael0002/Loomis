@@ -262,15 +262,15 @@ pub fn clock_text(minutes: u32) -> String {
     format!("{}:{:02}", minutes / 60, minutes % 60)
 }
 
-/// "09:05 AM": a time of day, from its minutes after midnight.
+/// "9:05 am": a time of day, from its minutes after midnight.
 pub fn day_clock_text(minute: u16) -> String {
     let (hour, half) = match minute / 60 % 24 {
-        0 => (12, "AM"),
-        hour @ 1..12 => (hour, "AM"),
-        12 => (12, "PM"),
-        hour => (hour - 12, "PM"),
+        0 => (12, "am"),
+        hour @ 1..12 => (hour, "am"),
+        12 => (12, "pm"),
+        hour => (hour - 12, "pm"),
     };
-    format!("{hour:02}:{:02} {half}", minute % 60)
+    format!("{hour}:{:02} {half}", minute % 60)
 }
 
 /// A time of day as typed, in minutes after midnight: `9`, `9:30`, `14:30`, `9am` or `02:30 PM`.
@@ -292,6 +292,30 @@ pub fn parse_clock(text: &str) -> Option<u16> {
         None => Some(hour).filter(|hour| *hour < 24),
     }?;
     (minute < 60).then_some(hour * 60 + minute)
+}
+
+/// `minute` as minutes after midnight; `None` past the end of a day.
+pub fn minute_of_day(minute: u16) -> Option<u16> {
+    (minute < 24 * 60).then_some(minute)
+}
+
+/// Whether what is due on `due`, at `minute` if a time was given, is late at `now`: a day and the
+/// minutes after its midnight. Without a time the whole day counts.
+pub fn is_late(due: Day, minute: Option<u16>, now: (Day, u16)) -> bool {
+    let (today, now) = now;
+    due < today || (due == today && minute.is_some_and(|minute| minute < now))
+}
+
+/// The day a due date counts as at `now`: once its time has passed it is late like one of the day
+/// before, so what counts and groups by days needs no rule of its own for times.
+pub fn due_as(due: Option<Day>, minute: Option<u16>, now: (Day, u16)) -> Option<Day> {
+    due.map(|due| {
+        if is_late(due, minute, now) {
+            due.min(now.0.plus(-1))
+        } else {
+            due
+        }
+    })
 }
 
 /// "0:42:10": the sidebar timer card's running clock.

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_layouts (workspace_id, user_id, layout) VALUES ($1, $2, $3) ON CONFLICT (workspace_id, user_id) DO UPDATE SET layout = EXCLUDED.layout",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0bfd0e84ee7d81a6320bdc969250b58b28f17966d16e7924e61c50fa2c4c7ad"
+}

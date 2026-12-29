@@ -3,20 +3,21 @@
 use std::time::Duration;
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, Day, Filter, GitLinkId, Grouping, Health,
+    Actor, AttachmentId, CommentId, CycleId, Day, Filter, FolderId, GitLinkId, Grouping, Health,
     InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, NotificationId, Order, Permission, PlanItem, Priority,
-    ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId, RoleKind, SortKey,
-    StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WorkflowStateId,
-    WorkspaceId, WorkspaceRole,
+    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PictureId,
+    PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId,
+    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
+    WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
-    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitKind, GitLinkRow,
-    GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow, MilestoneRow,
-    NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow, RoleRow, Row,
-    TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow, encode_row,
+    ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, FolderRow, GitChecks,
+    GitKind, GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
+    MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
+    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceEmoji,
+    WorkspaceRow, encode_row,
 };
-use sqlx::{PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 const POOL_SIZE: u32 = 20;
@@ -44,6 +45,8 @@ pub enum DbError {
     Role,
     #[error("migration: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("files folder: {0}")]
+    Files(#[source] std::io::Error),
     #[error("change payload: {0}")]
     Payload(#[from] protocol::ProtocolError),
 }
@@ -90,7 +93,8 @@ impl DbError {
             | Self::InvalidReference
             | Self::Invalid
             | Self::Role
-            | Self::Migrate(_) => false,
+            | Self::Migrate(_)
+            | Self::Files(_) => false,
         }
     }
 }
@@ -117,6 +121,33 @@ pub async fn check_role(pool: &PgPool) -> Result<(), DbError> {
 
 pub async fn migrate(pool: &PgPool) -> Result<(), DbError> {
     sqlx::migrate!("../../migrations").run(pool).await?;
+    let workspaces = sqlx::query_scalar!("SELECT workspace_id FROM jobs WHERE kind = 'nightly'")
+        .fetch_all(pool)
+        .await?;
+    for workspace in workspaces {
+        tell_roles(pool, WorkspaceId::from_uuid(workspace)).await?;
+    }
+    Ok(())
+}
+
+/// Logs every role without a change since the last migration. A migration may give roles rights
+/// and writes no change of its own, so an app that knew the roles before would keep the old ones.
+async fn tell_roles(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+    let mut tx = begin_write(pool, workspace).await?;
+    let told = sqlx::query_scalar!(
+        "SELECT entity_id FROM change_log WHERE entity = 'role' \
+         AND created_at > (SELECT max(installed_on) FROM _sqlx_migrations)"
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for role in role_rows(&mut tx, None).await? {
+        let id = role.id.as_uuid();
+        if !told.contains(&id) {
+            let row = Row::Role(role);
+            log_change(&mut tx, workspace, None, None, &row, id, "update").await?;
+        }
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -244,6 +275,18 @@ pub(crate) async fn begin_job(pool: &PgPool, workspace: WorkspaceId) -> Result<T
     Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
 }
 
+/// A transaction in `workspace` like [`begin_job`], but each query sees what was committed before
+/// it: two that enter the content of the same file, or one that adds to a queue its job is about to
+/// leave, wait for each other.
+pub(crate) async fn begin_files(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
+    let begin = format!(
+        "BEGIN; SELECT set_config('lock_timeout', '10s', true), \
+         set_config('statement_timeout', '60s', true), \
+         set_config('app.workspace_id', '{workspace}', true)"
+    );
+    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
+}
+
 /// A read-only view of `workspace` at one instant: every query in it sees the same commits.
 pub(crate) async fn begin_read(pool: &PgPool, workspace: WorkspaceId) -> Result<Tx, DbError> {
     let begin = format!(
@@ -276,7 +319,8 @@ pub(crate) async fn log_change(
         Row::Label(_) => "label",
         Row::Milestone(_) => "milestone",
         Row::Attachment(_) => "attachment",
-        Row::Purged(_) => "purge",
+        Row::Purged(_) | Row::FilePurged(_) | Row::FolderPurged(_) => "purge",
+        Row::Folder(_) => "folder",
         Row::TimeEntry(_) => "time_entry",
         Row::Rate(_) => "rate",
         Row::Budget(_) => "budget",
@@ -307,6 +351,13 @@ pub(crate) async fn log_change(
         Row::SavedMessage(_) => "saved_message",
         Row::ChatNotice(_) => "chat_notice",
         Row::WeekNotice(_) => "week_notice",
+        Row::TimeOut(_) => "time_out",
+        Row::ChannelBan(_) => "channel_ban",
+        Row::WorkspaceBan(_) => "workspace_ban",
+        Row::RingsFrom(_) => "rings_from",
+        Row::ScheduledMessage(_) => "scheduled_message",
+        Row::Reminder(_) => "reminder",
+        Row::ChannelLayout(_) => "channel_layout",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -338,7 +389,7 @@ pub(crate) async fn member_rows(
 ) -> Result<Vec<MemberRow>, DbError> {
     let found = sqlx::query!(
         r#"SELECT m.user_id, u.name, u.email, m.role, m.status, m.can_view_financials, m.lead_id,
-               m.title, m.starts_minute, m.ends_minute, m.week_minutes,
+               m.title, m.starts_minute, m.ends_minute, m.week_minutes, u.picture_id,
                r.id AS role_id, r.kind, r.levels::text AS "levels!",
                NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id) AS "invited!"
            FROM memberships m JOIN users u ON u.id = m.user_id
@@ -368,6 +419,7 @@ pub(crate) async fn member_rows(
                 starts: member.starts_minute.map(minutes).transpose()?,
                 ends: member.ends_minute.map(minutes).transpose()?,
                 week_minutes: minutes(member.week_minutes)?,
+                picture: member.picture_id.map(PictureId::from_uuid),
             })
         })
         .collect()
@@ -378,7 +430,9 @@ pub(crate) async fn member_rows(
 pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, RoleId)>, DbError> {
     let Some(found) = sqlx::query!(
         r#"SELECT m.status, m.can_view_financials, r.id AS role_id, r.kind,
-               r.levels::text AS "levels!"
+               r.levels::text AS "levels!",
+               EXISTS (SELECT 1 FROM time_outs t
+                       WHERE t.user_id = m.user_id AND t.until > now()) AS "timed_out!"
            FROM memberships m
            JOIN roles r ON r.workspace_id = m.workspace_id
                AND (r.id = m.role_id OR (m.role_id IS NULL AND r.kind = m.role))
@@ -397,6 +451,7 @@ pub(crate) async fn actor(tx: &mut Tx, user: UserId) -> Result<Option<(Actor, Ro
         rights: rights(&found.levels)?.held(kind, found.can_view_financials),
         project_role: None,
         status: membership_status(&found.status)?,
+        timed_out: found.timed_out,
     };
     Ok(Some((actor, RoleId::from_uuid(found.role_id))))
 }
@@ -429,12 +484,27 @@ pub(crate) async fn acting(
     Ok(member.filter(|_| opens))
 }
 
+/// The number of a workspace's look, as stored.
+pub(crate) fn look(stored: i16) -> Result<u8, DbError> {
+    u8::try_from(stored).map_err(|_| DbError::Stored("look"))
+}
+
 /// The workspace as it streams; row-level security leaves only the transaction's.
 pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
-    let found = sqlx::query!("SELECT name, idle_days, providers FROM workspaces")
+    let found = sqlx::query!("SELECT name, idle_days, providers, picture_id, look FROM workspaces")
         .fetch_one(&mut **tx)
         .await?;
+    let emoji =
+        sqlx::query!("SELECT name, picture_id, added_by FROM workspace_emoji ORDER BY name")
+            .fetch_all(&mut **tx)
+            .await?;
+    let emoji = emoji.into_iter().map(|emoji| WorkspaceEmoji {
+        name: emoji.name,
+        picture: PictureId::from_uuid(emoji.picture_id),
+        by: UserId::from_uuid(emoji.added_by),
+    });
     Ok(WorkspaceRow {
+        emoji: emoji.collect(),
         name: found.name,
         idle_days: found
             .idle_days
@@ -444,6 +514,8 @@ pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> 
         providers: (found.providers.iter())
             .map(|stored| provider(stored))
             .collect::<Result<_, _>>()?,
+        picture: found.picture_id.map(PictureId::from_uuid),
+        look: found.look.map(look).transpose()?,
     })
 }
 
@@ -551,10 +623,12 @@ pub(crate) struct IssueRecord {
     pub(crate) archived: bool,
     pub(crate) parent_id: Option<Uuid>,
     pub(crate) milestone_id: Option<Uuid>,
+    pub(crate) release_id: Option<Uuid>,
     pub(crate) cycle_id: Option<Uuid>,
     pub(crate) labels: Vec<Uuid>,
     /// Days since 1970-01-01.
     pub(crate) due: Option<i32>,
+    pub(crate) due_minute: Option<i16>,
     /// Days since 1970-01-01.
     pub(crate) start: Option<i32>,
     pub(crate) estimate: Option<i16>,
@@ -591,9 +665,15 @@ impl TryFrom<IssueRecord> for IssueRow {
             archived: record.archived,
             parent: record.parent_id.map(IssueId::from_uuid),
             milestone: record.milestone_id.map(MilestoneId::from_uuid),
+            release: record.release_id.map(MilestoneId::from_uuid),
             cycle: record.cycle_id.map(CycleId::from_uuid),
             labels: record.labels.into_iter().map(LabelId::from_uuid).collect(),
             due: record.due.map(Day::from_days),
+            due_minute: record
+                .due_minute
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| DbError::Stored("due minute"))?,
             start: record.start.map(Day::from_days),
             estimate: record
                 .estimate
@@ -621,6 +701,8 @@ pub(crate) struct MilestoneRecord {
     pub(crate) sort_key: String,
     pub(crate) archived: bool,
     pub(crate) dates_locked: bool,
+    pub(crate) kind: String,
+    pub(crate) released: Option<i32>,
 }
 
 impl TryFrom<MilestoneRecord> for MilestoneRow {
@@ -636,7 +718,20 @@ impl TryFrom<MilestoneRecord> for MilestoneRow {
             sort_key: sort_key(record.sort_key)?,
             archived: record.archived,
             dates_locked: record.dates_locked,
+            kind: match record.kind.as_str() {
+                "goal" => MilestoneKind::Goal,
+                "release" => MilestoneKind::Release,
+                _ => return Err(DbError::Stored("milestone kind")),
+            },
+            released: record.released.map(Day::from_days),
         })
+    }
+}
+
+pub(crate) const fn milestone_kind_sql(kind: MilestoneKind) -> &'static str {
+    match kind {
+        MilestoneKind::Goal => "goal",
+        MilestoneKind::Release => "release",
     }
 }
 
@@ -783,6 +878,7 @@ pub(crate) struct AttachmentRecord {
     pub(crate) uploader_id: Uuid,
     pub(crate) created_ms: i64,
     pub(crate) archived: bool,
+    pub(crate) folder_id: Option<Uuid>,
 }
 
 impl TryFrom<AttachmentRecord> for AttachmentRow {
@@ -799,7 +895,29 @@ impl TryFrom<AttachmentRecord> for AttachmentRow {
             uploader: UserId::from_uuid(record.uploader_id),
             created_ms: record.created_ms,
             archived: record.archived,
+            folder: record.folder_id.map(FolderId::from_uuid),
         })
+    }
+}
+
+/// A `folders` row.
+pub(crate) struct FolderRecord {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) parent_id: Option<Uuid>,
+    pub(crate) name: String,
+    pub(crate) archived: bool,
+}
+
+impl From<FolderRecord> for FolderRow {
+    fn from(record: FolderRecord) -> Self {
+        Self {
+            id: FolderId::from_uuid(record.id),
+            project: ProjectId::from_uuid(record.project_id),
+            parent: record.parent_id.map(FolderId::from_uuid),
+            name: record.name,
+            archived: record.archived,
+        }
     }
 }
 
@@ -840,6 +958,8 @@ pub(crate) struct GitLinkRecord {
     pub(crate) url: String,
     pub(crate) state: String,
     pub(crate) updated_ms: i64,
+    pub(crate) archived: bool,
+    pub(crate) checks: Option<String>,
 }
 
 impl TryFrom<GitLinkRecord> for GitLinkRow {
@@ -863,8 +983,34 @@ impl TryFrom<GitLinkRecord> for GitLinkRow {
             url: record.url,
             state: git_state(&record.state)?,
             updated_ms: record.updated_ms,
+            archived: record.archived,
+            checks: record.checks.as_deref().map(git_checks).transpose()?,
         })
     }
+}
+
+fn git_checks(checks: &str) -> Result<GitChecks, DbError> {
+    match checks {
+        "running" => Ok(GitChecks::Running),
+        "passed" => Ok(GitChecks::Passed),
+        "failed" => Ok(GitChecks::Failed),
+        _ => Err(DbError::Stored("git link checks")),
+    }
+}
+
+/// One link as it is sent.
+pub(crate) async fn git_link(db: impl PgExecutor<'_>, id: Uuid) -> Result<GitLinkRow, DbError> {
+    let record = sqlx::query_as!(
+        GitLinkRecord,
+        r#"SELECT id, issue_id, project_id, repo_id, kind, external, title, url, state,
+               (extract(epoch FROM updated_at) * 1000)::bigint AS "updated_ms!",
+               archived_at IS NOT NULL AS "archived!", checks
+           FROM git_links WHERE id = $1"#,
+        id
+    )
+    .fetch_one(db)
+    .await?;
+    GitLinkRow::try_from(record)
 }
 
 pub(crate) fn git_state(state: &str) -> Result<GitState, DbError> {
@@ -924,10 +1070,11 @@ pub(crate) async fn issue(tx: &mut Tx, id: IssueId) -> Result<Option<IssueRow>, 
         IssueRecord,
         r#"SELECT id, project_id, number, title, description_md, state_id, type AS issue_type,
                priority, assignee_id, sort_key, archived_at IS NOT NULL AS "archived!",
-               parent_id, milestone_id, cycle_id,
+               parent_id, milestone_id, release_id, cycle_id,
                ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = issues.id
                      ORDER BY label_id) AS "labels!",
-               due_date - DATE '1970-01-01' AS due, estimate_points AS estimate,
+               due_date - DATE '1970-01-01' AS due, due_minute,
+               estimate_points AS estimate,
                start_date - DATE '1970-01-01' AS start,
                (SELECT COALESCE(sum(minutes), 0) FROM time_entries
                  WHERE issue_id = issues.id AND archived_at IS NULL)::bigint AS "logged!",
@@ -1392,6 +1539,7 @@ pub(crate) fn activity_field(stored: &str) -> ActivityField {
         "labels" => ActivityField::Labels,
         "parent" => ActivityField::Parent,
         "milestone" => ActivityField::Milestone,
+        "release" => ActivityField::Release,
         "due" => ActivityField::Due,
         "estimate" => ActivityField::Estimate,
         "cycle" => ActivityField::Cycle,

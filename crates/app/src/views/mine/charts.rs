@@ -1,5 +1,6 @@
 //! What falls due in this person's next two weeks and which projects it is for, between the
 //! figures and the toolbar of My tasks (`MyTasks.dc.html`, "Your next two weeks", "By project").
+use crate::ui::Clickable as _;
 use std::rc::Rc;
 
 use client::Model;
@@ -9,7 +10,7 @@ use gpui_kit::{Div, FontWeight, Rgba, Role, SharedString, Stateful, Window, div,
 use super::{
     super::{
         Workspace,
-        planning::{WEEKDAYS, date_text, weekday},
+        planning::{WEEKDAYS, date_text, due_now, weekday},
     },
     task::Mine,
     work::{Shown, Work},
@@ -96,7 +97,7 @@ impl Plan {
                 let pieces = due.map(|task| Piece {
                     name: task.issue.title.clone().into(),
                     colour: Some(task.project.color.clone()),
-                    late: task.issue.due.is_some_and(|due| due < today),
+                    late: due_now(task.issue).is_some_and(|due| due < today),
                     amount: size(task),
                 });
                 (day, cut(pieces.collect()))
@@ -171,7 +172,7 @@ fn chosen(day: Day, today: Day, page: &PageColors, cx: &mut Context<Workspace>) 
         .flex()
         .items_center()
         .gap(px(6.))
-        .cursor_pointer()
+        .clickable()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(page.info_fg)
@@ -326,8 +327,8 @@ pub(super) fn render(
     let days = plan_card((plan, work.day), (today, width), p, window, cx);
     let split = split_card(plan, p, window, cx);
     let cells = [
-        motion::rise_over("work-plan-in", days, 0, 300).into_any_element(),
-        motion::rise_over("work-split-in", split, 40, 300).into_any_element(),
+        motion::rise_over("work-plan-in", days, 0, motion::RISE).into_any_element(),
+        motion::rise_over("work-split-in", split, 40, motion::RISE).into_any_element(),
     ];
     Some(row([1.45, 1.], width, cells))
 }

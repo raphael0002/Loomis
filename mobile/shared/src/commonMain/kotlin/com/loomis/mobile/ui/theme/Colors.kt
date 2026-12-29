@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.loomis.mobile.ui.model.Health
+import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.StatusCategory
 
@@ -64,6 +65,13 @@ data class LoomisColors(
         Priority.Low -> low
     }
 
+    fun presence(presence: Presence): Color = when (presence) {
+        Presence.Online, Presence.InCall -> ok.mark
+        Presence.Away -> warn.mark
+        Presence.DoNotDisturb -> bad.mark
+        Presence.Offline -> neutral.mark
+    }
+
     fun health(health: Health): Tone = when (health) {
         Health.OnTrack -> ok
         Health.AtRisk -> warn
@@ -108,6 +116,7 @@ internal val StepGreen = Color(0xFF22C55E)
 internal val SwipeGreen = Color(0xFF15803D)
 internal val SwipeAmber = Color(0xFFB45309)
 internal val BadgeRed = Color(0xFFDC2626)
+internal val EndedGray = Color(0xFF52525B)
 internal val Scrim = Color(0x7308080E)
 
 internal val LightColors = LoomisColors(

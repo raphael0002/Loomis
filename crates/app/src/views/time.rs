@@ -2,14 +2,19 @@
 //! timer. Views and view state only: the rules come from `domain`, every write goes through the
 //! engine.
 use crate::keys::hint;
-use std::{collections::HashMap, time::Duration};
+use crate::ui::Clickable as _;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use crate::scale::px;
 use client::{TimerCarry, now_ms};
 use domain::{
     Action, AutoTimer, Day, IssueId, Target, TimeEntryId, Worklog, auto_timer, can, clock_text,
-    duration_text, elapsed_minutes, logged_text, parse_worklog, parse_worklog_on, paused_seconds,
-    seconds_clock_text, timer_totals, total_text,
+    duration_text, elapsed_minutes, loggable, logged_text, parse_worklog, parse_worklog_on,
+    paused_seconds, seconds_clock_text, timer_totals, total_text, week_start,
 };
 use gpui_kit::{
     AnyElement, BoxShadow, Div, Entity, FocusHandle, FontWeight, Rgba, Role, SharedString, Window,
@@ -31,6 +36,8 @@ use crate::{icons::Icon, motion, theme, tray, ui, ui::tokens};
 
 /// Presets in the Log time picker, in minutes.
 const PRESETS: [u16; 4] = [15, 30, 60, 120];
+/// How many weeks back the Log time picker looks for ones already sent: the year time may go to.
+const LOG_WEEKS: i32 = 53;
 const MINUTE_MS: i64 = 60_000;
 const SECOND_MS: i64 = 1_000;
 
@@ -47,6 +54,17 @@ fn offer_worklog(query: &str, on: Day) -> Option<String> {
         text = format!("{text}: {}", log.note);
     }
     Some(text)
+}
+
+/// A worklog with the day it falls on, unless it names one itself.
+fn worklog_on(text: &str, day: Day) -> String {
+    parse_worklog_on(text, today(), day).map_or_else(
+        |_| text.to_owned(),
+        |log| {
+            let text = format!("{}m {} {}", log.minutes, log.day, log.note);
+            text.trim_end().to_owned()
+        },
+    )
 }
 
 /// "Change to 2h". An entry's day and note cannot change, so typing them says so.
@@ -115,9 +133,13 @@ pub(super) struct TimerCard {
 impl Workspace {
     /// T: starts your timer on the target issue, moves it there, or stops it when it runs there.
     pub(super) fn toggle_timer(&mut self, cx: &mut Context<Self>) {
-        let Some(issue) = self.target() else {
-            return;
-        };
+        if let Some(issue) = self.target() {
+            self.press_timer_on(issue, cx);
+        }
+    }
+
+    /// T on `issue`, whatever the target is.
+    pub(super) fn press_timer_on(&mut self, issue: IssueId, cx: &mut Context<Self>) {
         let running = self.engine.model().running_timer().map(|e| (e.id, e.issue));
         match running {
             Some((id, on)) if on == issue => {
@@ -140,7 +162,7 @@ impl Workspace {
     /// Starts your timer on `issue`; false when it could not.
     fn start_timer(&mut self, issue: IssueId, cx: &mut Context<Self>) -> bool {
         if !self.may(issue, Action::EditIssue) {
-            self.show_toast("You can view this issue but not log time on it.", cx);
+            self.show_toast("You can view this task but not log time on it.", cx);
             return false;
         }
         if !self.can_write(cx) {
@@ -429,7 +451,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.may(issue, Action::EditIssue) {
-            return self.show_toast("You can view this issue but not log time on it.", cx);
+            return self.show_toast("You can view this task but not log time on it.", cx);
         }
         let key = {
             let model = self.engine.model();
@@ -447,11 +469,21 @@ impl Workspace {
         } else {
             format!("Log time on {key} {}", day_text(day, today))
         };
+        let locked: HashSet<Day> = {
+            let model = self.engine.model();
+            let days = (-LOG_WEEKS * 7..=7).step_by(7).map(|by| today.plus(by));
+            days.map(week_start)
+                .filter(|monday| model.week_locked(*monday))
+                .collect()
+        };
+        let free = move |day| loggable(day, today) && !locked.contains(&week_start(day));
         self.show_picker(Aim::Log(issue, day), window, cx, |window, cx| {
-            Picker::new(title, choices, None, window, cx).typed(Typed {
-                offer: std::rc::Rc::new(move |query| offer_worklog(query, day)),
-                hint: "Or type a time such as 1h 30m, then yesterday or a date, then a note.",
-            })
+            Picker::new(title, choices, None, window, cx)
+                .typed(Typed {
+                    offer: Rc::new(move |query| offer_worklog(query, day)),
+                    hint: "Or type a time such as 1h 30m, then a note.",
+                })
+                .on_day(day, Rc::new(free), worklog_on, cx)
         });
     }
 
@@ -463,7 +495,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.may(issue, Action::EditIssue) {
-            self.show_toast("You can view this issue but not log time on it.", cx);
+            self.show_toast("You can view this task but not log time on it.", cx);
             return false;
         }
         let key = {
@@ -1016,7 +1048,7 @@ fn card_row(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .clickable()
         .focus_visible(move |style| style.border_color(ring))
         .on_click(cx.listener(|this, _, _, cx| this.timer_main(cx)))
         .child(ui::icon(icon, 12., ink));
@@ -1093,7 +1125,7 @@ fn card_details(
             .justify_center()
             .text_size(px(12.5))
             .font_weight(gpui_kit::FontWeight::MEDIUM)
-            .cursor_pointer()
+            .clickable()
             .focus_visible(move |style| style.border_color(ring))
     };
     let pause = if card.run == Run::On {

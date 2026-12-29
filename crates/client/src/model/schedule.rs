@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use domain::{
-    Calendar, Day, IssueId, LinkedMoves, MilestoneId, PlanItem, Planned, ProjectId, Schedule, Span,
-    due_for, start_for, unfinished,
+    Calendar, Day, IssueId, LinkedMoves, MilestoneId, MilestoneKind, PlanItem, Planned, ProjectId,
+    Schedule, Span, due_for, start_for, unfinished,
 };
 use protocol::{
     CalendarRow, DayOff, IssuePatch, IssueRow, LinkState, MilestoneLinkRow, Op, PlanDates, Row, Set,
@@ -151,7 +151,11 @@ impl Rows {
         let milestones = self
             .milestones
             .values()
-            .filter(|milestone| milestone.project == project && !milestone.archived)
+            .filter(|milestone| {
+                milestone.project == project
+                    && milestone.kind == MilestoneKind::Goal
+                    && !milestone.archived
+            })
             .filter_map(|milestone| {
                 Some(Planned {
                     id: PlanItem::Milestone(milestone.id),

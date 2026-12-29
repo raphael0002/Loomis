@@ -3,7 +3,7 @@
 use gpui_kit::{
     AnimationExt as _, AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role,
     SharedString, SpringAnimation, SpringConfig, Stateful, Toggled, Window, anchored, deferred,
-    div, point, prelude::*,
+    div, point, prelude::*, transparent_black,
 };
 
 use super::super::{FocusNext, FocusPrevious, Workspace};
@@ -20,12 +20,12 @@ use crate::{
 };
 
 /// What a control does when it is pressed.
-pub(in crate::views) trait Press:
-    Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static
+pub(in crate::views) trait Press<V = Workspace>:
+    Fn(&mut V, &mut Window, &mut Context<V>) + 'static
 {
 }
 
-impl<F: Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static> Press for F {}
+impl<V, F: Fn(&mut V, &mut Window, &mut Context<V>) + 'static> Press<V> for F {}
 
 /// A part of a page, drawn with its colours.
 pub(in crate::views) fn paged<E>(p: &Palette, draw: impl FnOnce(&PageColors) -> E) -> E {
@@ -75,7 +75,7 @@ pub(in crate::views) fn section(
 
 /// Parts of a section side by side where each has room for a setting and its control on one line,
 /// else under each other.
-pub(super) fn columns(
+pub(in crate::views) fn columns(
     left: impl IntoIterator<Item = Div>,
     right: impl IntoIterator<Item = Div>,
 ) -> Div {
@@ -172,11 +172,11 @@ pub(in crate::views) fn plain(value: impl Into<SharedString>, page: &PageColors)
         .child(value.into())
 }
 
-fn pressable(
+pub(in crate::views) fn pressable<V: 'static>(
     id: SharedString,
     label: SharedString,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let selector = id.to_string();
     div()
@@ -195,6 +195,7 @@ fn pressable(
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
+        .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -204,13 +205,34 @@ fn pressable(
         .child(spots::spot(None))
 }
 
+/// Something chosen, under the list it was chosen in: a press takes it out again. `name` is what
+/// the chip shows, `whole` what a screen reader hears.
+pub(in crate::views) fn chip(
+    id: impl Into<SharedString>,
+    (name, whole): (&str, &str),
+    page: &PageColors,
+    press: impl Press<Workspace>,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    button(id, format!("Take out {whole}"), page, press, cx)
+        .h(px(28.))
+        .max_w(px(180.))
+        .pl(px(10.))
+        .pr(px(8.))
+        .rounded(px(8.))
+        .border_color(transparent_black())
+        .bg(page.soft)
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .child(ui::icon(Icon::Cancel, 10., page.mu))
+}
+
 /// An outlined button (`.bt`). The caller adds its text.
-pub(in crate::views) fn button(
+pub(in crate::views) fn button<V: 'static>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     page: &PageColors,
-    press: impl Press,
-    cx: &mut Context<Workspace>,
+    press: impl Press<V>,
+    cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let hov = page.hov;
     pressable(id.into(), label.into(), press, cx)
@@ -444,8 +466,14 @@ pub(in crate::views) fn close(
     cx: &mut Context<Workspace>,
 ) {
     if !this.close_confirm(window, cx)
+        && !this.close_choice(window, cx)
+        && !this.close_file_popup(window, cx)
+        && !this.keep_unsaved(window, cx)
         && !this.close_form(window, cx)
         && !this.close_people_popup(window, cx)
+        && !this.close_planned_dialog(window, cx)
+        && !this.close_starting(window, cx)
+        && !this.close_finished(window, cx)
     {
         this.close_chat_popup(window, cx);
     }
@@ -471,6 +499,33 @@ impl Dialog {
         window: &Window,
         cx: &mut Context<Workspace>,
     ) -> AnyElement {
+        let shown = self.over_page(ends, body, page, window, cx);
+        deferred(anchored().position(point(px(0.), px(0.))).child(shown))
+            .with_priority(2)
+            .into_any_element()
+    }
+
+    /// Under the menus, the pickers and the preview that open from it.
+    pub(in crate::views) fn show_under(
+        self,
+        ends: &Ends,
+        body: impl IntoElement,
+        page: &PageColors,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) -> AnyElement {
+        let shown = self.over_page(ends, body, page, window, cx);
+        shown.absolute().top_0().left_0().into_any_element()
+    }
+
+    fn over_page(
+        self,
+        ends: &Ends,
+        body: impl IntoElement,
+        page: &PageColors,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
         let view = window.viewport_size();
         let forward = (ends.all.clone(), ends.first.clone());
         let back = (ends.all.clone(), ends.last.clone());
@@ -514,15 +569,14 @@ impl Dialog {
             .flex()
             .justify_center()
             .items_start()
-            .child(panel);
-        let shown = div()
+            .child(motion::enter("panel-in", panel, |panel, t| {
+                panel.relative().top(px(14.0 * (1.0 - t)))
+            }));
+        div()
             .w(view.width)
             .h(view.height)
             .occlude()
-            .child(motion::overlay_in(self.id, scrim));
-        deferred(anchored().position(point(px(0.), px(0.))).child(shown))
-            .with_priority(2)
-            .into_any_element()
+            .child(motion::overlay_in(self.id, scrim))
     }
 }
 

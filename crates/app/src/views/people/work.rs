@@ -5,6 +5,7 @@ mod access;
 mod person;
 mod team;
 
+use crate::ui::Clickable as _;
 use std::time::Duration;
 
 use domain::{Level, PEOPLE_WEEKS, Permission, UserId, UsualRange, days_tenths, reaches};
@@ -536,7 +537,7 @@ fn cover(
         .rounded(px(8.))
         .border_2()
         .border_color(transparent_black())
-        .cursor_pointer()
+        .clickable()
         .focus_visible(|cover| cover.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -549,7 +550,7 @@ struct Named {
     name: String,
     /// What they do; empty when they have not said.
     title: String,
-    slot: Option<usize>,
+    slot: Option<ui::Face>,
 }
 
 impl Named {

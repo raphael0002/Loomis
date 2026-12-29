@@ -19,6 +19,7 @@ use super::{
         panel::Aim,
         picker::{Picker, Typed, Value},
         planning::plain,
+        portraits,
     },
     kit,
 };
@@ -77,16 +78,10 @@ fn parse_week(text: &str) -> Option<u16> {
     (minutes <= WEEK_MINUTES_MAX).then_some(minutes)
 }
 
-/// "9:00 am".
-fn clock(minute: u16) -> String {
-    let text = day_clock_text(minute).to_lowercase();
-    text.trim_start_matches('0').to_owned()
-}
-
 fn day_text(day: Option<(u16, u16)>) -> String {
     day.map_or_else(
         || "Not set".to_owned(),
-        |(starts, ends)| format!("{} – {}", clock(starts), clock(ends)),
+        |(starts, ends)| format!("{} – {}", day_clock_text(starts), day_clock_text(ends)),
     )
 }
 
@@ -278,13 +273,16 @@ fn about(profile: &Profile, me: &MemberRow, page: &PageColors, cx: &mut Context<
                 .text_size(px(13.5)),
         )
     };
-    let name = kit::setting("Name", "Shown on tasks, chat and reports", true, page);
+    let line = "A PNG, JPEG or WebP. You choose the part that is shown";
+    let picture = kit::setting("Picture", line, true, page).child(portraits::mine(me, page, cx));
+    let name = kit::setting("Name", "Shown on tasks, chat and reports", false, page);
     let line = "Helps new people know who does what";
     let title = kit::setting("Job title", line, false, page);
     let email = kit::setting("Email", "Used to sign in", false, page);
     kit::card(page)
         .key_context("SettingsFields")
         .on_action(cx.listener(Workspace::leave_profile))
+        .child(picture)
         .child(name.child(field(&profile.name, "Name")))
         .child(title.child(field(&profile.title, "Job title")))
         .child(email.child(kit::plain(me.email.clone(), page)))

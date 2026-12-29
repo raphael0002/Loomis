@@ -2,6 +2,7 @@
 //! had so far.
 use std::cmp::Reverse;
 
+use client::report::rates_of;
 use domain::{
     Currency, Day, MembershipStatus, Money, ProjectId, RateId, UserId, default_rate,
     parse_bill_rate, parse_cost_rate, parse_day, project_rate, rate_margin,
@@ -17,10 +18,10 @@ use super::{
         Workspace,
         confirm::{self, Question},
         menu::{Mark, Text},
-        planning::{date_text, today},
+        planning::{date_text, field_date, today},
     },
-    Choice, Form, Frame, Kind, Name, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field, frame, hint,
-    kit, label, pair, remove_button, typed_amount, unit,
+    Choice, Form, Frame, Kind, Name, PICK_A_DAY, Pop, RATE_GONE, RATES_WHY, Wrong, choice, field,
+    fields, frame, hint, kit, label, pair, remove_button, typed_amount, unit,
 };
 use crate::{
     icons::Icon,
@@ -39,20 +40,6 @@ pub(super) struct Rate {
     /// The rate just removed in words, and the step that brings it back. A toast would be under
     /// the form.
     removed: Option<(String, u64)>,
-}
-
-/// The live rates as `domain` reads them.
-pub(in crate::views) fn rates_of(model: &client::Model) -> Vec<domain::Rate> {
-    let rates = model.rates().into_iter();
-    rates
-        .map(|rate| domain::Rate {
-            user: rate.user,
-            project: rate.project,
-            per_hour: rate.cost_minor,
-            bill: rate.bill_minor,
-            from: rate.from,
-        })
-        .collect()
 }
 
 /// The people who can have a rate, by name.
@@ -114,7 +101,7 @@ impl Workspace {
     fn rate_form(&mut self) -> Option<&mut Rate> {
         match &mut self.form.as_mut()?.kind {
             Kind::Rate(rate) => Some(rate),
-            Kind::Budget(_) | Kind::Expense(_) => None,
+            _ => None,
         }
     }
 
@@ -144,7 +131,7 @@ impl Workspace {
         if let Some(form) = &mut self.form {
             form.fill(Name::Cost, cost, window, cx);
             form.fill(Name::Bill, bill, window, cx);
-            form.fill(Name::From, today().to_string(), window, cx);
+            form.fill(Name::From, field_date(today()), window, cx);
         }
     }
 
@@ -177,7 +164,7 @@ impl Workspace {
         form.fill(Name::Cost, text(row.cost_minor), window, cx);
         let bill = row.bill_minor.map_or_else(String::new, text);
         form.fill(Name::Bill, bill, window, cx);
-        form.fill(Name::From, row.from.to_string(), window, cx);
+        form.fill(Name::From, field_date(row.from), window, cx);
         form.focus(Name::Cost, window, cx);
         cx.notify();
     }
@@ -239,11 +226,7 @@ impl Workspace {
                     Name::Bill,
                     "Type an amount over 0, or leave it empty.",
                 ),
-                (
-                    from.is_err(),
-                    Name::From,
-                    "Type a day like 2026-12-31, or today.",
-                ),
+                (from.is_err(), Name::From, PICK_A_DAY),
             ];
             let wrong = checks.into_iter().filter(|(wrong, ..)| *wrong);
             return Err(wrong.map(|(_, name, why)| (name, why)).collect());
@@ -608,7 +591,7 @@ pub(super) fn render(
     ]);
     let when = field(form, Name::From, None, None, page, window, cx);
     let group = |gap: f32| div().flex().flex_col().gap(px(gap));
-    let body = div()
+    let body = fields(page)
         .children(who.map(|who| pair([who])))
         .child(
             group(10.)

@@ -2,13 +2,13 @@
 //! (`GitHub.dc.html:120-146`).
 use std::collections::BTreeMap;
 
+use client::insights::week_starts;
 use domain::{Day, axis_top, daily_counts, heat_level, week_start, weekly_throughput};
 use gpui_kit::{AnyElement, App, Div, Rgba, Stateful, Window, div, prelude::*};
 use protocol::{GitKind, GitState};
 
 use super::{
     super::{
-        insights::week_starts,
         planning::{WEEKDAYS, date_text, day_at, today},
         sprints::dates,
     },
@@ -224,8 +224,8 @@ pub(super) fn render(
     let pulls = pulls_card(seen, width <= THIN, p, window, cx);
     let commits = commits_card(seen, p, window, cx);
     let cells: [AnyElement; 2] = [
-        motion::rise_over("git-opened-merged-in", pulls, 60, 300).into_any_element(),
-        motion::rise_over("git-commits-in", commits, 90, 300).into_any_element(),
+        motion::rise_over("git-opened-merged-in", pulls, 60, motion::RISE).into_any_element(),
+        motion::rise_over("git-commits-in", commits, 90, motion::RISE).into_any_element(),
     ];
     row([1.9, 1.], width, cells)
 }

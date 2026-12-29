@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::{
     Day, DomainError, ProjectId, Rate, StatusCategory, Work,
     money::{minute_units, round_units},
+    parse_day,
 };
 
 /// The `p`th percentile (1–100) of `values` by nearest rank; `None` when there are none.
@@ -188,8 +189,8 @@ pub struct Dates {
     pub target: Option<Day>,
 }
 
-/// `2026-01-05 to 2026-03-31`, `to 2026-03-31`, `2026-01-05 to` or `clear`; `today` and
-/// `tomorrow` work for either day. The target never comes before the start.
+/// `2026-01-05 to 2026-03-31`, `to mar 31`, `today to` or `clear`; each day as [`parse_day`] reads
+/// it. The target never comes before the start.
 pub fn parse_dates(text: &str, today: Day) -> Result<Dates, DomainError> {
     let text = text.trim().to_ascii_lowercase();
     if text == "clear" {
@@ -198,11 +199,7 @@ pub fn parse_dates(text: &str, today: Day) -> Result<Dates, DomainError> {
             target: None,
         });
     }
-    let day = |word: &str| match word.trim() {
-        "today" => Ok(today),
-        "tomorrow" => Ok(today.plus(1)),
-        other => other.parse::<Day>().map_err(|_| DomainError::InvalidDate),
-    };
+    let day = |word: &str| parse_day(word, today);
     let padded = format!(" {text} ");
     let (start, target) = match padded.split_once(" to ") {
         Some((start, target)) if start.trim().is_empty() => (None, Some(day(target)?)),

@@ -8,6 +8,9 @@ enum class Spot(val word: String) {
 
     /** The weeks this person decides on. */
     Approvals("approvals"),
+
+    /** The call this phone is in. */
+    Call("call"),
 }
 
 /** The page a notification or link leads to: a task, by its id or its [key], a chat with the thread it is in, or a [spot], for a timesheet in the week with [day]. */
@@ -34,12 +37,13 @@ fun target(workspace: String?, task: String? = null, channel: String? = null, th
     return if (spot != null && place == null) null else Target(workspace, task, channel, thread, spot = place, day = day)
 }
 
-private val Link = Regex("loomis://open/([^/]+)/([a-z]+|([A-Z0-9]+)-([0-9]+))/?")
+private val Link = Regex("loomis://open/([^/]+)/([a-z]+|([A-Z0-9]+)-([0-9]+)|channel-([^/]+))/?")
 
 /** The page behind `loomis://open/<workspace>/<what>`, the button of an email. Any page or app can open one, so it has to have this exact form and only ever shows something. */
 fun link(url: String): Target? {
-    val (workspace, what, key, number) = Link.matchEntire(url)?.destructured ?: return null
+    val (workspace, what, key, number, channel) = Link.matchEntire(url)?.destructured ?: return null
     if (!Id.matches(workspace)) return null
+    if (channel.isNotEmpty()) return target(workspace.lowercase(), channel = channel.lowercase())
     if (key.isEmpty()) return Spot.entries.find { it.word == what }?.let { Target(workspace.lowercase(), spot = it) }
     return number.toUIntOrNull()?.let { Target(workspace.lowercase(), key = what) }
 }
@@ -62,7 +66,9 @@ fun news(data: Map<String, String>): News? {
         "week_approved" -> if (by == null) "Your week was approved" else "$by approved your week"
         "week_rejected" -> if (by == null) "Your week was sent back" else "$by sent back your week"
         "reply" -> if (by == null) "New reply" else "New reply from $by"
-        "message" -> if (by == null) "New message" else "New message from $by"
+        "missed_call" -> if (by == null) "Missed call" else "Missed call from $by"
+        "message" -> if (data["reminder"] != null) (if (by == null) "Your reminder about a message" else "Your reminder about a message from $by")
+        else if (data["shout"] != null) "${by ?: "Someone"} wrote to you and others in a chat" else if (by == null) "New message" else "New message from $by"
         else -> return null
     }
     val workspace = data["workspace"]

@@ -264,5 +264,30 @@ pub fn place<Id: Copy + PartialEq>(
     SortKey::between(low, high).ok()
 }
 
+/// The sort keys that put `moving`, in its order, before the one at `slot` of `others`, which are
+/// in order and do not hold `moving`. Others that share a key with the one before the place get
+/// new ones too, so that the place is there.
+pub fn arrange<Id: Copy>(
+    others: &[(Id, &SortKey)],
+    moving: &[Id],
+    slot: usize,
+) -> Result<Vec<(Id, SortKey)>, DomainError> {
+    let (before, after) = others.split_at(slot.min(others.len()));
+    let mut low = before.last().map(|(_, key)| (*key).clone());
+    let tied = after
+        .iter()
+        .take_while(|(_, key)| low.as_ref().is_some_and(|low| *key <= low))
+        .count();
+    let high = after.get(tied).map(|(_, key)| *key);
+    let pushed = after[..tied].iter().map(|(id, _)| *id);
+    let mut keys = Vec::with_capacity(moving.len() + tied);
+    for id in moving.iter().copied().chain(pushed) {
+        let key = SortKey::between(low.as_ref(), high)?;
+        low = Some(key.clone());
+        keys.push((id, key));
+    }
+    Ok(keys)
+}
+
 #[cfg(test)]
 mod tests;

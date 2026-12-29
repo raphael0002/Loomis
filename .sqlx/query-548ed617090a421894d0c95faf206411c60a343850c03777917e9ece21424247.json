@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE inside AS (\n                   SELECT id, project_id FROM folders WHERE id = $1\n                   UNION\n                   SELECT f.id, f.project_id FROM folders f JOIN inside i ON f.parent_id = i.id\n               )\n               SELECT id AS \"id!\", project_id AS \"project_id!\" FROM inside",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "548ed617090a421894d0c95faf206411c60a343850c03777917e9ece21424247"
+}

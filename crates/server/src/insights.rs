@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use domain::{
     CycleId, CyclePhase, Day, Facts, IssueId, IssueNow, ProjectId, Rewind, StatusCategory, UserId,
     Was, Work, WorkflowStateId, burn_rate, cumulative_cost, cycle_hours, longest_in_status,
-    percentile, phase, time_in_status, weekly_throughput,
+    percentile, phase, running_since, time_in_status, weekly_throughput,
 };
 use protocol::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
@@ -370,7 +370,8 @@ async fn cycles(
     if cycles.is_empty() {
         return Ok(None);
     }
-    let at = |c: &&Cycle| phase(c.starts, c.ends, c.completed, today);
+    let running = running_since(cycles.iter().map(|c| (c.starts, c.completed)), today);
+    let at = |c: &&Cycle| phase(c.starts, c.completed, running);
     let current = cycles.iter().find(|c| at(c) == CyclePhase::Current);
     let ended: Vec<&Cycle> = cycles
         .iter()
@@ -393,14 +394,15 @@ fn count(n: i32) -> Result<u32, DbError> {
     u32::try_from(n).map_err(|_| DbError::Stored("cycle figure"))
 }
 
-/// The cycle's nightly days, then today's live figures while it runs. One completed today already
-/// has today's row.
+/// The cycle's nightly days, then today's live figures while it runs, which stand on its last day
+/// once that is over. One completed today already has today's row.
 async fn progress(
     tx: &mut Tx,
     cycle: &Cycle,
     today: Day,
     running: bool,
 ) -> Result<CycleProgress, DbError> {
+    let today = today.min(cycle.ends);
     let mut days = sqlx::query!(
         r#"SELECT day - DATE '1970-01-01' AS "day!", scope_points, done_points, scope_issues,
                done_issues
@@ -455,8 +457,8 @@ async fn progress(
     })
 }
 
-/// Per ended cycle, in order: the done issues in it completed by its last day, or by the day it
-/// was completed on, in the workspace's time zone.
+/// Per ended cycle, in order: the done issues in it completed by the day it was, in the workspace's
+/// time zone.
 async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbError> {
     let ids: Vec<Uuid> = ended.iter().map(|c| c.id.as_uuid()).collect();
     let totals: HashMap<Uuid, (i32, i32)> = sqlx::query!(
@@ -465,8 +467,7 @@ async fn finished(tx: &mut Tx, ended: &[&Cycle]) -> Result<Vec<CycleDone>, DbErr
            FROM cycles c
            LEFT JOIN issues i ON i.cycle_id = c.id AND i.archived_at IS NULL
                AND (i.completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
-                   <= least(c.ends_on, (c.completed_at AT TIME ZONE
-                                        (SELECT time_zone FROM workspaces))::date)
+                   <= (c.completed_at AT TIME ZONE (SELECT time_zone FROM workspaces))::date
                AND EXISTS (SELECT 1 FROM workflow_states s
                            WHERE s.id = i.state_id AND s.category = 'done')
            WHERE c.id = ANY($1)

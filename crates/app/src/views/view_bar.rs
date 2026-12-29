@@ -3,8 +3,8 @@
 //! grouping, order and layout that syncs to the owner's other devices.
 use crate::scale::px;
 use domain::{
-    DomainError, Facets, Filter, Grouping, MembershipStatus, Order, UserId, VIEW_NAME_MAX,
-    VIEWS_MAX, ViewId, priority_rank, view_name,
+    DomainError, Facets, Filter, Grouping, MembershipStatus, MilestoneId, MilestoneKind, Order,
+    ProjectId, UserId, VIEW_NAME_MAX, VIEWS_MAX, ViewId, priority_rank, view_name,
 };
 use gpui_kit::{
     ClickEvent, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Pixels, Point, Role,
@@ -40,8 +40,8 @@ use crate::{
 pub(super) struct ViewState {
     pub(super) filter: Filter,
     pub(super) grouping: Grouping,
-    /// Group by milestone instead of `grouping` (UX-06 D13). Not part of saved views.
-    pub(super) by_milestone: bool,
+    /// Group by milestone or by release instead of `grouping` (UX-06 D13). Not part of saved views.
+    pub(super) by_plan: Option<MilestoneKind>,
     pub(super) order: Order,
     /// The saved view these settings came from.
     pub(super) saved: Option<ViewId>,
@@ -63,17 +63,24 @@ pub(super) fn matches_query(query: &str, key: &str, issue: &IssueRow) -> bool {
             .contains(query)
 }
 
-pub(super) fn facets(issue: &IssueRow) -> Facets {
+pub(super) fn facets(issue: &IssueRow, model: &client::Model) -> Facets {
+    // A task keeps the id of an archived milestone; for people it has none.
+    let live = |id| model.milestone(id).is_some_and(|row| !row.archived);
     Facets {
         state: issue.state,
         priority: issue.priority,
         assignee: issue.assignee,
         issue_type: issue.issue_type,
+        milestone: issue.milestone.filter(|id| live(*id)),
+        release: issue.release.filter(|id| live(*id)),
     }
 }
 
 pub(super) struct Bar {
     filter: FocusHandle,
+    group: FocusHandle,
+    /// The assignee menu's last row, which opens the full filter.
+    more: FocusHandle,
     /// The Filter button's assignee menu while open: its people in join order.
     menu: Option<Vec<MenuRow>>,
     /// Where the press that closed the menu from outside went down: a press on the Filter
@@ -89,6 +96,8 @@ impl Bar {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             filter: cx.focus_handle().tab_stop(true),
+            group: cx.focus_handle().tab_stop(true),
+            more: cx.focus_handle().tab_stop(true),
             menu: None,
             closed_at: None,
             search: None,
@@ -133,6 +142,14 @@ const fn grouping_label(grouping: Grouping) -> &'static str {
         Grouping::Assignee => "Assignee",
         Grouping::Priority => "Priority",
         Grouping::None => "No grouping",
+    }
+}
+
+/// "Milestone" or "Release".
+const fn plan_label(kind: MilestoneKind) -> &'static str {
+    match kind {
+        MilestoneKind::Goal => "Milestone",
+        MilestoneKind::Release => "Release",
     }
 }
 
@@ -182,19 +199,22 @@ impl Workspace {
             Value::Priority(priority) => toggle(&mut view.filter.priorities, priority),
             Value::Assignee(user) => toggle(&mut view.filter.assignees, user),
             Value::Type(kind) => toggle(&mut view.filter.types, kind),
+            Value::Milestone(id) => toggle(&mut view.filter.milestones, id),
+            Value::Release(id) => toggle(&mut view.filter.releases, id),
             Value::Grouping(_)
             | Value::Order(_)
             | Value::ProjectRole(_)
             | Value::Reaction(_)
             | Value::Label(_)
             | Value::Parent(_)
-            | Value::Milestone(_)
             | Value::Cycle(_)
             | Value::Start(_)
             | Value::Due(_)
+            | Value::DueTime(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -204,6 +224,11 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
+            | Value::OpenPlan(_)
+            | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }
@@ -212,10 +237,11 @@ impl Workspace {
         self.change_view(cx, |view| match value {
             Value::Grouping(grouping) => {
                 view.grouping = grouping;
-                view.by_milestone = false;
+                view.by_plan = None;
             }
-            // The grouping picker offers milestones as "no milestone".
-            Value::Milestone(_) => view.by_milestone = true,
+            // The grouping picker offers them as "no milestone" and "no release".
+            Value::Milestone(_) => view.by_plan = Some(MilestoneKind::Goal),
+            Value::Release(_) => view.by_plan = Some(MilestoneKind::Release),
             Value::Order(order) => view.order = order,
             Value::State(_)
             | Value::Priority(_)
@@ -228,9 +254,11 @@ impl Workspace {
             | Value::Cycle(_)
             | Value::Start(_)
             | Value::Due(_)
+            | Value::DueTime(_)
             | Value::Estimate(_)
             | Value::Minutes(_)
             | Value::UsualDay(_)
+            | Value::Quiet(_)
             | Value::EntryBillable(_)
             | Value::RemoveEntry
             | Value::Zone(_)
@@ -240,6 +268,11 @@ impl Workspace {
             | Value::Health(_)
             | Value::Project(_)
             | Value::Channel(_)
+            | Value::Shelf(_)
+            | Value::OpenPlan(_)
+            | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }
@@ -251,7 +284,8 @@ impl Workspace {
         }
     }
 
-    /// F: every status, priority, assignee and type of the project; Enter toggles one.
+    /// F: every status, priority, assignee, type, milestone and release of the project; Enter
+    /// toggles one.
     pub(super) fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected else {
             return;
@@ -297,8 +331,20 @@ impl Workspace {
             )
         }));
         choices.extend(TYPES.map(|kind| choice(type_label(kind), Value::Type(kind), Some("Type"))));
-        drop(model);
         let filter = &self.view.filter;
+        choices.extend(planned_choices(
+            &model,
+            project,
+            MilestoneKind::Goal,
+            &filter.milestones,
+        ));
+        choices.extend(planned_choices(
+            &model,
+            project,
+            MilestoneKind::Release,
+            &filter.releases,
+        ));
+        drop(model);
         let checked: Vec<Value> = filter
             .states
             .iter()
@@ -306,6 +352,8 @@ impl Workspace {
             .chain(filter.priorities.iter().map(|p| Value::Priority(*p)))
             .chain(filter.assignees.iter().map(|a| Value::Assignee(*a)))
             .chain(filter.types.iter().map(|t| Value::Type(*t)))
+            .chain(filter.milestones.iter().map(|m| Value::Milestone(*m)))
+            .chain(filter.releases.iter().map(|r| Value::Release(*r)))
             .collect();
         let current = choices[0].value;
         self.show_picker(Aim::Filter, window, cx, |window, cx| {
@@ -323,10 +371,11 @@ impl Workspace {
         .map(|g| choice(grouping_label(g), Value::Grouping(g), None))
         .into();
         choices.insert(1, choice("Milestone", Value::Milestone(None), None));
-        let current = if self.view.by_milestone {
-            Value::Milestone(None)
-        } else {
-            Value::Grouping(self.view.grouping)
+        choices.insert(2, choice("Release", Value::Release(None), None));
+        let current = match self.view.by_plan {
+            Some(MilestoneKind::Goal) => Value::Milestone(None),
+            Some(MilestoneKind::Release) => Value::Release(None),
+            None => Value::Grouping(self.view.grouping),
         };
         self.show_picker(Aim::Grouping, window, cx, |window, cx| {
             Picker::new("Group by", choices, current, window, cx)
@@ -375,17 +424,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Saved view “name”.", and that milestone grouping stays behind (UX-06 D13).
+    /// "Saved view “name”.", and that grouping by milestone or release stays behind (UX-06 D13).
     fn saved_text(&self, verb: &str, name: &str) -> String {
         let text = format!("{verb} view “{name}”.");
-        if !self.view.by_milestone {
+        let Some(kind) = self.view.by_plan.map(plan_label) else {
             return text;
-        }
+        };
         let kept = grouping_label(self.view.grouping);
-        format!("{text} Milestone grouping is not saved; it opens as Group: {kept}.")
+        format!("{text} {kind} grouping is not saved; it opens as Group: {kept}.")
     }
 
-    fn save_op(&self, id: ViewId, project: domain::ProjectId, name: String) -> Op {
+    fn save_op(&self, id: ViewId, project: ProjectId, name: String) -> Op {
         Op::SaveView {
             id,
             project,
@@ -451,7 +500,7 @@ impl Workspace {
         self.change_view(cx, |view| {
             view.filter = saved.filter;
             view.grouping = saved.grouping;
-            view.by_milestone = false;
+            view.by_plan = None;
             view.query.clear();
             view.order = saved.order;
             view.saved = Some(id);
@@ -519,9 +568,45 @@ impl Workspace {
     }
 }
 
+/// The filter's milestones or releases: none, then each live one. An archived one stays offered
+/// while `named` still has it. A project without any offers nothing.
+fn planned_choices(
+    model: &client::Model,
+    project: ProjectId,
+    kind: MilestoneKind,
+    named: &[Option<MilestoneId>],
+) -> Vec<Choice> {
+    let value = |id| match kind {
+        MilestoneKind::Goal => Value::Milestone(id),
+        MilestoneKind::Release => Value::Release(id),
+    };
+    let live = model.planned(project, kind);
+    let gone = named.iter().filter_map(|id| model.milestone((*id)?));
+    let gone = gone.filter(|row| row.archived);
+    let label = plan_label(kind);
+    let mut choices: Vec<Choice> = live
+        .into_iter()
+        .chain(gone)
+        .map(|row| choice(row.name.clone(), value(Some(row.id)), Some(label)))
+        .collect();
+    if !choices.is_empty() || named.contains(&None) {
+        let none = match kind {
+            MilestoneKind::Goal => "No milestone",
+            MilestoneKind::Release => "No release",
+        };
+        choices.insert(0, choice(none, value(None), Some(label)));
+    }
+    choices
+}
+
 /// How many filter options are on: the "Filter · N" count.
 fn filter_count(filter: &Filter) -> usize {
-    filter.states.len() + filter.priorities.len() + filter.assignees.len() + filter.types.len()
+    filter.states.len()
+        + filter.priorities.len()
+        + filter.assignees.len()
+        + filter.types.len()
+        + filter.milestones.len()
+        + filter.releases.len()
 }
 
 impl Workspace {
@@ -558,6 +643,7 @@ pub(super) fn render(
     } else {
         format!("Filter · {on}")
     };
+    let more = this.bar.more.clone();
     let menu = this.bar.menu.clone().map(|rows| {
         rows.into_iter()
             .map(|row| {
@@ -580,15 +666,34 @@ pub(super) fn render(
             this.toggle_filter_menu(window, cx);
         }
     }));
+    // The board's columns are the statuses; only the list groups by something else.
+    let group = (this.layout == domain::Layout::List).then(|| {
+        let by = (this.view.by_plan).map_or_else(|| grouping_label(this.view.grouping), plan_label);
+        let button = menu_button(
+            "group",
+            format!("Group: {by}"),
+            Icon::List.path().into(),
+            &this.bar.group,
+            &page,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_grouping(window, cx)));
+        div()
+            .relative()
+            .flex_none()
+            .child(spots::name("group"))
+            .child(spots::spot(None))
+            .child(button)
+    });
     frame(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
         .children(search.map(|search| search_field(&search, &page)))
+        .children(group)
         .child(
             div()
                 .relative()
                 .flex_none()
                 .child(spots::name("filter"))
                 .child(filter)
-                .children(menu.map(|rows| filter_menu(rows, &p, cx))),
+                .children(menu.map(|rows| filter_menu(rows, &more, &p, cx))),
         )
 }
 
@@ -699,7 +804,7 @@ impl Workspace {
                         || self.view.filter.assignees.contains(&Some(m.user))
                 })
                 .map(|m| {
-                    let slot = slots.get(&m.user).copied().unwrap_or(0);
+                    let slot = slots.get(&m.user).copied().unwrap_or_default();
                     (slot, m.user, SharedString::from(m.name.clone()))
                 })
                 .collect();
@@ -738,7 +843,7 @@ impl Workspace {
 pub(super) struct MenuRow {
     user: UserId,
     name: SharedString,
-    slot: usize,
+    slot: ui::Face,
     focus: FocusHandle,
 }
 
@@ -757,7 +862,6 @@ fn menu_row(
         .next()
         .unwrap_or_default()
         .to_lowercase();
-    let (fill, ink) = tokens::avatar(row.slot, p.mode);
     let ticked = if on { Toggled::True } else { Toggled::False };
     menu::row(
         ("filter-person", at),
@@ -771,13 +875,7 @@ fn menu_row(
     .h(px(34.))
     .px(px(7.))
     .py_0()
-    .child(
-        ui::avatar(&row.name, 22., false, p)
-            .bg(fill)
-            .text_color(ink)
-            .text_size(px(9.5))
-            .font_weight(FontWeight::SEMIBOLD),
-    )
+    .child(ui::avatar(&row.name, Some(row.slot), 22., p))
     .child(div().flex_1().child(row.name))
     .child(list::tick_box(ticked, &page))
     .on_click(cx.listener(move |this, _, _, cx| {
@@ -789,6 +887,7 @@ fn menu_row(
 /// A press outside closes it; Esc does too, through the workspace's Dismiss.
 fn filter_menu(
     rows: Vec<(MenuRow, bool)>,
+    more: &FocusHandle,
     p: &theme::Palette,
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
@@ -800,7 +899,8 @@ fn filter_menu(
         .collect::<Vec<_>>();
     let walk: menu::Step = |this, forward, window, cx| {
         if let Some(rows) = &this.bar.menu {
-            menu::step(rows.iter().map(|row| &row.focus), forward, window, cx);
+            let rows = rows.iter().map(|row| &row.focus);
+            menu::step(rows.chain([&this.bar.more]), forward, window, cx);
         }
     };
     let panel = menu::surface("filter-menu", "Filter by assignee", 220., &page, walk, cx)
@@ -811,6 +911,28 @@ fn filter_menu(
             this.close_filter_menu(window, cx);
         }))
         .child(menu::title("Assignee", &page).px(px(8.)).py(px(6.)))
-        .children(rows);
+        .children(rows)
+        .child(div().h(px(1.)).mx(px(8.)).my(px(5.)).bg(page.b1))
+        .child(
+            menu::row(
+                "filter-more",
+                || "filter-more".to_owned(),
+                "Status, milestone and more",
+                Some(more),
+                &page,
+            )
+            .child(
+                svg()
+                    .path(IconName::ListFilter.path())
+                    .size(px(15.))
+                    .text_color(page.mu),
+            )
+            .child("Status, milestone and more")
+            .on_click(cx.listener(|this, _, window, cx| {
+                // This row goes with its menu; the filter hangs at the button.
+                spots::forget_press();
+                this.open_filter(window, cx);
+            })),
+        );
     menu::under(36., menu::Side::Right, panel)
 }

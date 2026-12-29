@@ -63,7 +63,7 @@ pub(super) type Slot<T> = fn(&mut Workspace) -> Option<&mut Asked<T>>;
 
 impl Workspace {
     /// Whether the server can be asked.
-    pub(super) fn online(&self) -> bool {
+    pub(in crate::views) fn online(&self) -> bool {
         self.engine.watch().borrow().connection == Connection::Online
     }
 
@@ -80,6 +80,23 @@ impl Workspace {
             Section::Security if people.devices.wanted(online) => self.ask_devices(cx),
             Section::AuditLog if people.log.found.wanted(online) => {
                 self.ask_log(Duration::ZERO, cx);
+            }
+            Section::Files => {
+                let storage = &people.storage;
+                let wanted = (
+                    storage.totals.wanted(online),
+                    storage.list.wanted(online),
+                    storage.rules.wanted(online),
+                );
+                if wanted.0 {
+                    self.ask_file_totals(Duration::ZERO, cx);
+                }
+                if wanted.1 {
+                    self.ask_file_list(Duration::ZERO, cx);
+                }
+                if wanted.2 {
+                    self.ask_file_rules(cx);
+                }
             }
             _ => {}
         }

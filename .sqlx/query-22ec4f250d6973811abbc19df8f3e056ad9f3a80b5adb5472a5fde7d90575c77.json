@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (extract(epoch FROM at) * 1000)::bigint AS \"at!\" FROM rings\n               WHERE by_id = $1 AND user_id = $2\n                 AND at > to_timestamp($3::bigint::float8 / 1000)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "22ec4f250d6973811abbc19df8f3e056ad9f3a80b5adb5472a5fde7d90575c77"
+}
