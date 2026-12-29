@@ -66,7 +66,13 @@ const ENDS: f32 = 84.;
 /// Whether `file` was moved to or out of the trash since the server listed it.
 pub(super) fn moved(model: &Model, file: &FileEntry) -> bool {
     let row = model.attachment(file.id);
-    row.is_some_and(|row| row.archived != file.archived_ms.is_some())
+    row.is_some_and(|row| model.file_trashed(row) != file.archived_ms.is_some())
+}
+
+/// Whether `file` is in the trash with a folder: it comes back, or is erased, only with it.
+fn with_folder(model: &Model, file: &FileEntry) -> bool {
+    let row = model.attachment(file.id);
+    file.archived_ms.is_some() && row.is_some_and(|row| !row.archived)
 }
 
 fn count_text(count: usize) -> String {
@@ -624,14 +630,16 @@ fn row(
     // What is in the trash is shown to nobody.
     let item = Item::listed(file).filter(|_| !trash);
     let slot = slots.get(&file.uploader).copied();
-    let (place, who) = {
+    let (place, who, with_folder) = {
         let model = this.engine.model();
-        (place(&model, file), person(&model, file.uploader))
+        let within = with_folder(&model, file);
+        (place(&model, file), person(&model, file.uploader), within)
     };
     let people = this.people.as_ref();
     let chosen = people.is_some_and(|people| people.storage.chosen.contains(&file.id));
     let day = date_text(day_at(file.archived_ms.unwrap_or(file.created_ms)), today());
     let when = if trash { format!("Deleted {day}") } else { day };
+    let with = if with_folder { " with its folder" } else { "" };
     let size = room(file.size);
     let picture = match &item {
         Some(item) => files::tile(this, item, (32., 8.), page, cx),
@@ -648,7 +656,10 @@ fn row(
         .id(SharedString::from(format!("files-row-{}", file.id)))
         .debug_selector(move || selector)
         .role(Role::ListItem)
-        .aria_label(format!("{}, {place}, {who}, {size}, {when}", file.name))
+        .aria_label(format!(
+            "{}, {place}, {who}, {size}, {when}{with}",
+            file.name
+        ))
         .min_h(px(50.))
         .px(px(16.))
         .py(px(7.))
@@ -660,7 +671,13 @@ fn row(
         .text_size(px(13.))
         .when(chosen, |row| row.bg(hov))
         .hover(move |row| row.bg(hov))
-        .child(tick(file, chosen, page, cx))
+        .map(|row| {
+            if with_folder {
+                row.child(div().flex_none().size(px(16.)))
+            } else {
+                row.child(tick(file, chosen, page, cx))
+            }
+        })
         .child(picture);
     let row = if narrow {
         let under = div()
@@ -684,7 +701,12 @@ fn row(
             .child(quiet(SIZE).child(size))
             .child(quiet(WHEN).child(when))
     };
-    let row = row.child(ends(file, item.as_ref(), trash, page, cx));
+    let row = row.child(if with_folder {
+        let quiet = kit::column(ENDS).justify_end().text_size(px(12.));
+        quiet.text_color(page.mu).child("With its folder")
+    } else {
+        ends(file, item.as_ref(), trash, page, cx)
+    });
     let Some(item) = item else {
         return row.into_any_element();
     };

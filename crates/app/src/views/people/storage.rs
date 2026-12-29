@@ -715,7 +715,7 @@ fn health(totals: &FileTotals, page: &PageColors) -> Option<Stateful<Div>> {
     }
     if totals.unmoved > 0 {
         parts.push(format!(
-            "{} are still in the database and move to the files folder one after the other.",
+            "{} still to move from the database to the files folder.",
             files_text(totals.unmoved)
         ));
     }

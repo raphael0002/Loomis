@@ -1,9 +1,9 @@
 //! Settings' Members: everyone, the invitations still waiting and who is suspended, with the menus
 //! that change a person's role, projects, team lead and access.
 use domain::{
-    FinanceDenied, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole,
-    RoleId, UserId, can_change_role, can_invite, can_lead, can_manage_member, can_set_lead,
-    can_set_project_role, finance_denied,
+    FinanceDenied, Held, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole,
+    RoleId, UserId, can_change_role, can_invite, can_invite_as, can_lead, can_manage_member,
+    can_set_lead, can_set_project_role, finance_denied,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful,
@@ -709,14 +709,31 @@ impl Workspace {
         }
     }
 
+    /// Whoever may give the role of an invitation may send it again or cancel it.
+    fn may_change_invitation(&self, id: InvitationId) -> bool {
+        let model = self.engine.model();
+        let role = model.invitation(id).and_then(|row| model.role(row.role));
+        (model.actor(None).zip(role)).is_some_and(|(me, role)| {
+            let held = Held {
+                kind: role.kind,
+                rights: role.rights,
+            };
+            can_invite_as(&me, &held)
+        })
+    }
+
     /// What the menu at a row's end offers.
     fn more_of(&self, who: Who) -> Vec<(Act, &'static str, Icon)> {
         let user = match who {
             Who::Member(user) => user,
             Who::Invitation(id) => {
+                let copy = (Act::CopyInvitation(id), "Copy invitation", Icon::Copy);
+                if !self.may_change_invitation(id) {
+                    return vec![copy];
+                }
                 return vec![
                     (Act::Resend(id), "Send again", Icon::Export),
-                    (Act::CopyInvitation(id), "Copy invitation", Icon::Copy),
+                    copy,
                     (Act::Cancel(id), "Cancel invitation", Icon::Trash),
                 ];
             }

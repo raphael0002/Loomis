@@ -32,6 +32,11 @@ impl Model {
         self.confirmed.folders.contains_key(&id)
     }
 
+    /// Whether a file is in the trash, on its own or with a folder it lies in.
+    pub fn file_trashed(&self, file: &AttachmentRow) -> bool {
+        file.archived || self.folders(file.project).in_trash(file.folder)
+    }
+
     /// How many files and folders lie right in each folder, also in one that was removed, without
     /// those that were removed on their own.
     pub fn folder_items(&self, project: ProjectId) -> HashMap<FolderId, u64> {

@@ -9,13 +9,14 @@ use super::{
     super::{
         super::{
             Workspace,
+            confirm::{self, Question},
             menu::{self, Side, Text},
         },
         Open, WALK, ask, kit, menu_rows, with_menu,
     },
     Pick, kind_name, room,
 };
-use crate::ui::tokens::PageColors;
+use crate::{icons::Icon, ui::tokens::PageColors};
 
 const MB: i64 = 1024 * 1024;
 const GB: i64 = 1024 * MB;
@@ -177,6 +178,33 @@ fn allowed_text(rules: &FileRules) -> String {
     }
 }
 
+impl Workspace {
+    /// Takes the rules, after a question when that erases files at the next clean-up.
+    fn choose_file_rules(&mut self, new: FileRules, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self
+            .people
+            .as_ref()
+            .and_then(|people| people.storage.rules.here());
+        if now.is_none_or(|now| new.trash_days >= now.rules.trash_days) {
+            return self.set_file_rules(new, cx);
+        }
+        let days = days_text(new.trash_days);
+        let question = Question {
+            title: format!("Keep deleted files for {days}?"),
+            text: format!(
+                "Files that were deleted more than {days} ago are erased for good, and nobody can \
+                 bring them back."
+            ),
+            verb: "Shorten the time",
+            icon: Icon::Trash,
+        };
+        let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.set_file_rules(new, cx);
+        };
+        confirm::ask(question, yes, window, cx);
+    }
+}
+
 /// `shown` in a button that opens `ways`.
 fn choice(
     this: &Workspace,
@@ -206,7 +234,7 @@ fn choice(
                 if pick != Pick::Allowed {
                     this.close_people_popup(window, cx);
                 }
-                this.set_file_rules(new.clone(), cx);
+                this.choose_file_rules(new.clone(), window, cx);
             });
             menu::item(format!("{id}-{at}"), Some(focus), text, holds, page).on_click(pick)
         });
