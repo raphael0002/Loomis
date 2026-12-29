@@ -126,6 +126,7 @@ sealed interface Over {
     data object NewProject : Over
     data object InvitePeople : Over
     data object InviteLink : Over
+    data object NewWorkspace : Over
     data object Switch : Over
     data object Alerts : Over
     data class Update(val found: Event.Update) : Over
@@ -176,6 +177,16 @@ interface Go {
 
     /** A role, or a new one that starts [from] another. */
     fun role(id: String?, from: String? = null)
+
+    /** This person's own name, job and hours, and from there their devices. */
+    fun profile()
+    fun devices()
+
+    /** What the workspace is called and how it counts, and from there the rest of its settings. */
+    fun workspace()
+    fun security()
+    fun auditLog()
+    fun connections()
     fun spot(spot: Spot, day: Int? = null)
 
     /** What a channel is, and what is kept in it. */
