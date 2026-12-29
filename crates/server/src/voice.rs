@@ -639,9 +639,14 @@ pub(crate) async fn join(
     let (me, sign_in) = (session.user, Some(session.id));
     let found = access(&mut tx, me, sign_in, ask.channel).await?;
     let mut found = found.ok_or(ApiError::NotFound)?;
-    let limited = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM call_limits WHERE channel_id = $1) AS "limited!""#,
-        ask.channel.as_uuid()
+    // Whoever is limited keeps it when they leave an empty call and come back: only someone else
+    // starts the next one.
+    let over = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM call_limits WHERE channel_id = $1)
+              AND NOT EXISTS (SELECT 1 FROM call_limits WHERE channel_id = $1 AND user_id = $2)
+              AS "over!""#,
+        ask.channel.as_uuid(),
+        me.as_uuid()
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -655,7 +660,7 @@ pub(crate) async fn join(
     let identity = me.to_string();
     let people = livekit.people(&room_name(place)).await.map_err(failed)?;
     // Nobody is in it: the last call is over, and what was taken from people there with it.
-    if limited
+    if over
         && people.is_empty()
         && !state
             .hub
