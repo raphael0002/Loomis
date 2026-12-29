@@ -176,6 +176,12 @@ private data class PlansRoute(val project: String)
 private data class SprintsRoute(val project: String)
 
 @Serializable
+private data object ProjectsRoute
+
+@Serializable
+private data class SettingsRoute(val project: String)
+
+@Serializable
 private data class ChannelRoute(val id: String)
 
 @Serializable
@@ -344,6 +350,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             }
             override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
             override fun sprints(project: String) = nav.navigate(SprintsRoute(project)) { launchSingleTop = true }
+            override fun projects() = nav.navigate(ProjectsRoute) { launchSingleTop = true }
+            override fun settings(project: String) = nav.navigate(SettingsRoute(project)) { launchSingleTop = true }
             override fun channel(id: String) = nav.navigate(ChannelRoute(id)) { launchSingleTop = true }
             override fun decisions() = nav.navigate(DecisionsRoute) { launchSingleTop = true }
             override fun spot(spot: Spot, day: Int?) {
@@ -411,6 +419,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Channel -> "That channel is no longer here".takeIf { entry.channel == screen.id }
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
                 is Screen.Sprints -> "That project is no longer here".takeIf { entry.sprints == screen.id }
+                is Screen.Settings -> "That project is no longer here".takeIf { entry.settings == screen.id }
                 is Screen.Project, is Screen.Timeline -> {
                     val id = (screen as? Screen.Project)?.id ?: (screen as Screen.Timeline).id
                     if (place.project == id) place.project = null
@@ -599,6 +608,7 @@ internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
 private val NavBackStackEntry.sprints: String? get() = if (destination.hasRoute<SprintsRoute>()) toRoute<SprintsRoute>().project else null
+private val NavBackStackEntry.settings: String? get() = if (destination.hasRoute<SettingsRoute>()) toRoute<SettingsRoute>().project else null
 private val NavBackStackEntry.channel: String? get() = if (destination.hasRoute<ChannelRoute>()) toRoute<ChannelRoute>().id else null
 private val NavBackStackEntry.chat: Screen.Chat? get() = if (destination.hasRoute<ChatRoute>()) toRoute<ChatRoute>().let { Screen.Chat(it.channel, it.thread) } else null
 
@@ -626,6 +636,8 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
         composable<SprintsRoute> { SprintsPage(it.toRoute<SprintsRoute>().project) }
+        composable<ProjectsRoute> { ProjectsPage() }
+        composable<SettingsRoute> { SettingsPage(it.toRoute<SettingsRoute>().project) }
         composable<ChatRoute> { entry ->
             val jump by entry.savedStateHandle.getStateFlow<String?>(JUMP, null).collectAsStateWithLifecycle()
             entry.toRoute<ChatRoute>().let { ChatPage(it.channel, it.thread, it.at, jump) { entry.savedStateHandle[JUMP] = null } }

@@ -154,6 +154,12 @@ interface Go {
 
     /** The sprints of a project, and what waits for one. */
     fun sprints(project: String)
+
+    /** Every project, archived ones too, to look after them. */
+    fun projects()
+
+    /** The name, lead, dates and people of a project. */
+    fun settings(project: String)
     fun spot(spot: Spot, day: Int? = null)
 
     /** What a channel is, and what is kept in it. */

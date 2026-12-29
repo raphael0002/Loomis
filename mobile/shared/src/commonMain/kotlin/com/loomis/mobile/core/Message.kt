@@ -22,6 +22,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.Provider
@@ -31,6 +32,7 @@ import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.SprintTo
+import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
@@ -252,6 +254,15 @@ sealed interface Call {
     @Serializable
     @SerialName("RemovePlan")
     data class RemovePlan(val id: String) : Call
+
+    @Serializable
+    @SerialName("EditProject")
+    data class EditProject(val id: String, val change: ProjectChange) : Call
+
+    /** Puts someone in a project, gives them another role there, or takes them out with none. */
+    @Serializable
+    @SerialName("SetProjectRole")
+    data class SetProjectRole(val project: String, val user: String, val role: ProjectRole?) : Call
 
     /** A new sprint, two weeks from the first free day. Replies with its id. */
     @Serializable
@@ -610,6 +621,35 @@ sealed interface Call {
 }
 
 @Serializable
+sealed interface ProjectChange {
+    @Serializable
+    @SerialName("Name")
+    data class Name(val value: String) : ProjectChange
+
+    @Serializable
+    @SerialName("Color")
+    data class Color(val value: String) : ProjectChange
+
+    /** They get the Lead role in it too. */
+    @Serializable
+    @SerialName("Lead")
+    data class Lead(val value: String?) : ProjectChange
+
+    /** Without one it is worked out from the dates. */
+    @Serializable
+    @SerialName("Health")
+    data class Health(val value: com.loomis.mobile.ui.model.Health?) : ProjectChange
+
+    @Serializable
+    @SerialName("Dates")
+    data class Dates(val start: Int?, val target: Int?) : ProjectChange
+
+    @Serializable
+    @SerialName("Archived")
+    data class Archived(val value: Boolean) : ProjectChange
+}
+
+@Serializable
 sealed interface TaskChange {
     @Serializable
     @SerialName("Title")
@@ -738,6 +778,11 @@ sealed interface Screen {
     @SerialName("Sprints")
     data class Sprints(val id: String, val order: WaitingOrder = WaitingOrder.Yours) : Screen
 
+    /** What a project is and who is in it. */
+    @Serializable
+    @SerialName("Settings")
+    data class Settings(val id: String) : Screen
+
     @Serializable
     @SerialName("Inbox")
     data object Inbox : Screen
@@ -831,6 +876,7 @@ sealed interface Event {
     data class Plans(val data: PlansData) : Event
 
     data class Sprints(val data: SprintsData) : Event
+    data class Settings(val data: SettingsData) : Event
     data class Inbox(val data: InboxData) : Event
     data class Chats(val data: ChatsData) : Event
     data class Chat(val data: ChatData) : Event
@@ -866,6 +912,7 @@ sealed interface Event {
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
+                "Settings" -> Settings(read(SettingsData.serializer()))
                 "Inbox" -> Inbox(read(InboxData.serializer()))
                 "Chats" -> Chats(read(ChatsData.serializer()))
                 "Chat" -> Chat(read(ChatData.serializer()))

@@ -100,6 +100,10 @@ internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
                     close()
                 }
             }
+            SheetRow("Projects", "Their names, leads, dates and people") {
+                go.projects()
+                close()
+            }
             session.workspaces.forEach { workspace ->
                 val here = workspace.id == session.workspace
                 SheetRow(workspace.name, chosen = here, mark = {
