@@ -29,9 +29,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,14 +43,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -77,10 +79,11 @@ import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
-import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Meter
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.ProjectMark
@@ -96,14 +99,16 @@ import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.entrance
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.label
+import com.loomis.mobile.ui.parts.points
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.stands
+import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.target
 import com.loomis.mobile.ui.parts.weekSpan
 import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.Haptics
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -118,6 +123,7 @@ internal fun ReportsScreen() {
     val go = LocalGo.current
     val data by LocalActions.current.loomis.reports.collectAsStateWithLifecycle()
     var back by remember { mutableStateOf<SentWeek?>(null) }
+    var sharing by rememberSaveable { mutableStateOf(false) }
     val reports = data
     TabPage("Reports", loaded = reports != null && LocalSession.current.loaded) {
         if (reports == null) return@TabPage
@@ -139,11 +145,24 @@ internal fun ReportsScreen() {
             }
         }
         if (reports.measures.isNotEmpty() && reports.weeks.isNotEmpty()) item("measures") { Measures(reports, Modifier.arrives()) }
+        item("more") {
+            Column(Modifier.arrives().padding(top = 18.dp)) {
+                LinkRow("Insights", "What stands out, and how work moves", { go.insights() }, end = { Onward() }) { Badge(Icons.Reports) }
+                LinkRow("Share a report", "As a file for a spreadsheet", { sharing = true }) { Badge(Icons.Share) }
+            }
+        }
         if (reports.projects.isNotEmpty()) item("projects") { Heading("Projects", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 4.dp)) }
         items(reports.projects, key = { it.project.id }) { StandingRow(it, Modifier.arrives()) { go.open(Over.Facts(it.project)) } }
     }
     back?.let { SendBackSheet(it) { back = null } }
+    if (sharing) ShareSheet(null, null, 8) { sharing = false }
 }
+
+@Composable
+private fun Badge(icon: ImageVector) = Box(Modifier.size(38.dp).background(LoomisTheme.colors.soft, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(19.dp), tint = LoomisTheme.colors.text2) }
+
+@Composable
+private fun Onward() = Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
 
 @Composable
 private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
@@ -219,47 +238,70 @@ private fun Measure.color(): Color = LoomisTheme.colors.chosen(
     },
 )
 
+/** The week a chart is read at. */
+@Stable
+internal class Week(chosen: MutableIntState, private val haptics: Haptics) {
+    var at by chosen
+        private set
+
+    fun pick(week: Int) {
+        if (week == at) return
+        haptics.tick()
+        at = week
+    }
+
+    fun name(weeks: List<Int>, today: Int): String = if (at == weeks.lastIndex) "This week" else "Week of ${shortDay(weeks[at], today)}"
+}
+
+@Composable
+internal fun rememberWeek(weeks: List<Int>): Week {
+    val haptics = LocalHaptics.current
+    val chosen = rememberSaveable(weeks) { mutableIntStateOf(weeks.lastIndex) }
+    return remember(chosen, haptics) { Week(chosen, haptics) }
+}
+
+internal class NumberTab<T>(val value: T, val name: String, val number: String, val enabled: Boolean = true)
+
+/** A few numbers of which one is shown in full below. */
+@Composable
+internal fun <T> NumberTabs(tabs: List<NumberTab<T>>, chosen: T, onChoose: (T) -> Unit) {
+    val colors = LoomisTheme.colors
+    val haptics = LocalHaptics.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+        tabs.forEach { tab ->
+            val on = tab.value == chosen
+            val edge by animateColorAsState(if (on) colors.text else colors.line, tween(150))
+            Column(
+                Modifier.weight(1f).press(
+                    {
+                        haptics.tick()
+                        onChoose(tab.value)
+                    },
+                    Corners.Control,
+                    enabled = tab.enabled,
+                    role = Role.Tab,
+                ).semantics { selected = on }.border(1.5.dp, edge, Corners.Control).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 11.dp),
+            ) {
+                Quiet(tab.name, size = 13f)
+                OneLine(tab.number, style = type(20f, Strong, -0.025f, figures = true))
+            }
+        }
+    }
+}
+
 /** The last weeks in one number at a time. Press a week, or draw a finger along, to read it. */
 @Composable
 private fun Measures(reports: ReportsData, modifier: Modifier) {
-    val colors = LoomisTheme.colors
-    val haptics = LocalHaptics.current
     var kind by rememberSaveable { mutableStateOf(MeasureKind.Finished) }
-    var at by rememberSaveable(reports.weeks) { mutableIntStateOf(reports.weeks.lastIndex) }
+    val at = rememberWeek(reports.weeks)
     val measure = reports.measures.find { it.kind == kind && it.values.isNotEmpty() } ?: reports.measures.first()
-    val monday = reports.weeks[at]
-    val pick = { week: Int ->
-        if (week != at) {
-            haptics.tick()
-            at = week
-        }
-    }
     Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Heading("Whole company", Modifier.weight(1f))
-            Quiet(if (at == reports.weeks.lastIndex) "This week" else "Week of ${shortDay(monday, reports.today)}", size = 13.5f)
+            Quiet(at.name(reports.weeks, reports.today), size = 13.5f)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
-            reports.measures.forEach { each ->
-                val on = each.kind == measure.kind
-                val edge by animateColorAsState(if (on) colors.text else colors.line, tween(150))
-                Column(
-                    Modifier.weight(1f).press(
-                        {
-                            haptics.tick()
-                            kind = each.kind
-                        },
-                        Corners.Control,
-                        enabled = each.values.isNotEmpty(),
-                        role = Role.Tab,
-                    ).semantics { selected = on }.border(1.5.dp, edge, Corners.Control).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 11.dp),
-                ) {
-                    Quiet(each.name, size = 13f)
-                    OneLine(each.shown.getOrElse(at) { "…" }, style = type(20f, Strong, -0.025f, figures = true))
-                }
-            }
-        }
-        Chart(measure, reports.weeks, reports.today, at, pick)
+        NumberTabs(reports.measures.map { NumberTab(it.kind, it.name, it.shown.getOrElse(at.at) { "…" }, it.values.isNotEmpty()) }, measure.kind) { kind = it }
+        Chart(measure.color(), measure.values, measure.shown, reports.weeks, reports.today, at)
     }
 }
 
@@ -282,26 +324,34 @@ private fun line(points: List<Offset>) = Path().apply {
     }
 }
 
+/** Which weeks have their name below: every second one is what fits, or each of a few. */
+internal fun named(i: Int, weeks: Int): Boolean = weeks <= 4 || i % 2 == 1
+
+/** A line through the [values] of the [weeks]; one that has none is left out. The [plan] is dashed. */
 @Composable
-private fun Chart(measure: Measure, weeks: List<Int>, today: Int, at: Int, onPick: (Int) -> Unit) {
+internal fun Chart(color: Color, values: List<Long?>, shown: List<String>, weeks: List<Int>, today: Int, week: Week, plan: List<Long> = emptyList()) {
     val colors = LoomisTheme.colors
-    val color = measure.color()
-    val most = (measure.values.maxOrNull() ?: 0L).coerceAtLeast(1L) * 1.12f
+    val at = week.at
+    val most = (values.filterNotNull() + plan).maxOrNull().let { it ?: 0L }.coerceAtLeast(1L) * 1.12f
     val part = { i: Int -> (i + 0.5f) / weeks.size }
-    val up = { i: Int -> (146f - (measure.values[i].coerceAtLeast(0L) / most) * 140f) / 150f }
+    val up = { value: Long? -> (146f - ((value ?: 0L).coerceAtLeast(0L) / most) * 140f) / 150f }
     val x by animateFloatAsState(part(at), moving.defaultEffectsSpec())
-    val y by animateFloatAsState(up(at), moving.defaultEffectsSpec())
+    val y by animateFloatAsState(up(values.getOrNull(at)), moving.defaultEffectsSpec())
     Entering {
         val along = entrance(900, CubicBezierEasing(0.4f, 0.1f, 0.2f, 1f))
         Box(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp).height(176.dp).pointerInput(weeks) {
-                detectHorizontalDragGestures { change, _ -> onPick((change.position.x / size.width * weeks.size).toInt().coerceIn(weeks.indices)) }
+                detectHorizontalDragGestures { change, _ -> week.pick((change.position.x / size.width * weeks.size).toInt().coerceIn(weeks.indices)) }
             },
         ) {
             Canvas(Modifier.fillMaxWidth().height(150.dp)) {
-                val points = weeks.indices.map { Offset(part(it) * size.width, up(it) * size.height) }
-                val all = listOf(Offset(0f, points.first().y)) + points + Offset(size.width, points.last().y)
-                val path = line(all)
+                fun through(values: List<Long?>): Path? {
+                    val points = weeks.indices.mapNotNull { i -> values.getOrNull(i)?.let { Offset(part(i) * size.width, up(it) * size.height) } }
+                    if (points.isEmpty()) return null
+                    return line(listOf(Offset(0f, points.first().y)) + points + Offset(size.width, points.last().y))
+                }
+                through(plan)?.let { drawPath(it, colors.quiet, style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())))) }
+                val path = through(values) ?: return@Canvas
                 clipRect(-9.dp.toPx(), -9.dp.toPx(), size.width * along() + 9.dp.toPx() * along(), size.height + 9.dp.toPx()) {
                     val area = Path().apply {
                         addPath(path)
@@ -312,6 +362,7 @@ private fun Chart(measure: Measure, weeks: List<Int>, today: Int, at: Int, onPic
                     drawPath(area, color, 0.14f)
                     drawPath(path, color, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
                 }
+                if (values.getOrNull(at) == null) return@Canvas
                 val dot = Offset(x * size.width, y * size.height)
                 drawCircle(color, 8.dp.toPx(), dot)
                 drawCircle(colors.ground, 4.dp.toPx(), dot)
@@ -319,12 +370,11 @@ private fun Chart(measure: Measure, weeks: List<Int>, today: Int, at: Int, onPic
             Row(Modifier.fillMaxSize().selectableGroup()) {
                 weeks.forEachIndexed { i, monday ->
                     Box(
-                        Modifier.weight(1f).fillMaxHeight().selectable(i == at, remember { MutableInteractionSource() }, null, role = Role.Tab) { onPick(i) }
-                            .semantics { contentDescription = "Week of ${shortDay(monday, today)}, ${measure.shown[i]}" },
+                        Modifier.weight(1f).fillMaxHeight().selectable(i == at, remember { MutableInteractionSource() }, null, role = Role.Tab) { week.pick(i) }
+                            .semantics { contentDescription = "Week of ${shortDay(monday, today)}, ${shown.getOrElse(i) { "None" }}" },
                         Alignment.BottomCenter,
                     ) {
-                        // Every second week has its name: that is what fits.
-                        if (i % 2 == 1) {
+                        if (named(i, weeks.size)) {
                             Text(
                                 shortDay(monday, today),
                                 Modifier.clearAndSetSemantics { }.wrapContentWidth(unbounded = true),
@@ -403,6 +453,8 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
                 SheetRow("Tasks finished", end = "${standing.progress.done} of ${standing.progress.total}", onClick = null)
                 standing.target?.let { SheetRow("Target date", end = shortDay(it, here.today), onClick = null) }
             }
+            if (LocalSession.current.seesMoney) SheetRow("Open the budget", mark = { ProjectMark(project) }) { close(); go.budget(project.id) }
+            SheetRow("See its insights", mark = { ProjectMark(project) }) { close(); go.insights(project.id) }
             SheetRow("Open the board", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Board) }
             SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.timeline(project.id) }
             SheetRow("Milestones & releases", mark = { ProjectMark(project) }) { close(); go.plans(project.id) }

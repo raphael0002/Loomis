@@ -96,6 +96,9 @@ interface Phone {
     /** Opens the file at [path] with another app; false when none can. */
     fun open(path: String): Boolean
 
+    /** Offers [text] as the file [name] to the other apps of the phone; false when it could not be written. */
+    fun share(name: String, text: String): Boolean
+
     /** Moves the file at [path] into the phone's downloads. */
     fun keep(path: String, then: (Boolean) -> Unit)
 

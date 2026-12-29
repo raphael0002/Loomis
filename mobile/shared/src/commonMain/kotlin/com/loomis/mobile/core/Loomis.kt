@@ -1,5 +1,6 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.model.BudgetData
 import com.loomis.mobile.ui.model.CallsData
 import com.loomis.mobile.ui.model.ChannelData
 import com.loomis.mobile.ui.model.ChatData
@@ -10,6 +11,7 @@ import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmojiBook
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
+import com.loomis.mobile.ui.model.InsightsData
 import com.loomis.mobile.ui.model.KeptData
 import com.loomis.mobile.ui.model.ListData
 import com.loomis.mobile.ui.model.MemberData
@@ -18,6 +20,7 @@ import com.loomis.mobile.ui.model.PersonData
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectsData
+import com.loomis.mobile.ui.model.RatesData
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RolesData
 import com.loomis.mobile.ui.model.SettingsData
@@ -70,6 +73,11 @@ interface Loomis {
     val openPlans: StateFlow<Map<String, PlansData>>
     val openDocuments: StateFlow<Map<String, DocumentsData>>
     val openSprints: StateFlow<Map<String, SprintsData>>
+    val openBudgets: StateFlow<Map<String, BudgetData>>
+    val rates: StateFlow<RatesData?>
+
+    /** By project, and under null those of all projects. */
+    val openInsights: StateFlow<Map<String?, InsightsData>>
     val openSettings: StateFlow<Map<String, SettingsData>>
     val everyone: StateFlow<PeopleData?>
     val openMembers: StateFlow<Map<String, MemberData>>
@@ -123,6 +131,9 @@ abstract class EventLoomis : Loomis {
     final override val openPlans = MutableStateFlow<Map<String, PlansData>>(emptyMap())
     final override val openDocuments = MutableStateFlow<Map<String, DocumentsData>>(emptyMap())
     final override val openSprints = MutableStateFlow<Map<String, SprintsData>>(emptyMap())
+    final override val openBudgets = MutableStateFlow<Map<String, BudgetData>>(emptyMap())
+    final override val rates = MutableStateFlow<RatesData?>(null)
+    final override val openInsights = MutableStateFlow<Map<String?, InsightsData>>(emptyMap())
     final override val openSettings = MutableStateFlow<Map<String, SettingsData>>(emptyMap())
     final override val everyone = MutableStateFlow<PeopleData?>(null)
     final override val openMembers = MutableStateFlow<Map<String, MemberData>>(emptyMap())
@@ -196,6 +207,9 @@ abstract class EventLoomis : Loomis {
             is Event.Plans -> openPlans.update { it + (event.data.project.id to event.data) }
             is Event.Documents -> openDocuments.update { it + (event.data.project.id to event.data) }
             is Event.Sprints -> openSprints.update { it + (event.data.project.id to event.data) }
+            is Event.Budget -> openBudgets.update { it + (event.data.project.id to event.data) }
+            is Event.Rates -> rates.value = event.data
+            is Event.Insights -> openInsights.update { it + (event.data.project?.id to event.data) }
             is Event.Settings -> openSettings.update { it + (event.data.project.id to event.data) }
             is Event.People -> everyone.value = event.data
             is Event.Member -> openMembers.update { it + (event.data.member.person.id to event.data) }
@@ -220,6 +234,9 @@ abstract class EventLoomis : Loomis {
                     is Screen.Plans -> openPlans.update { it - screen.id }
                     is Screen.Documents -> openDocuments.update { it - screen.id }
                     is Screen.Sprints -> openSprints.update { it - screen.id }
+                    is Screen.Budget -> openBudgets.update { it - screen.id }
+                    Screen.Rates -> rates.value = null
+                    is Screen.Insights -> openInsights.update { it - screen.project }
                     is Screen.Settings -> openSettings.update { it - screen.id }
                     is Screen.Member -> openMembers.update { it - screen.user }
                     is Screen.Chat -> openChats.update { it - screen }
@@ -252,6 +269,9 @@ abstract class EventLoomis : Loomis {
         openPlans.value = emptyMap()
         openDocuments.value = emptyMap()
         openSprints.value = emptyMap()
+        openBudgets.value = emptyMap()
+        rates.value = null
+        openInsights.value = emptyMap()
         openSettings.value = emptyMap()
         everyone.value = null
         openMembers.value = emptyMap()

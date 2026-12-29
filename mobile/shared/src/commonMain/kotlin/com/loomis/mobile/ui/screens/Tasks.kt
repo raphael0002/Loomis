@@ -154,6 +154,7 @@ private fun ProjectPages(project: String) {
         PageTile(Icons.Timeline, "Timeline") { go.timeline(project) }
         PageTile(Icons.Milestone, "Milestones", late) { go.plans(project) }
         PageTile(Icons.Folder, "Documents") { go.documents(project) }
+        if (LocalSession.current.seesMoney) PageTile(Icons.Coins, "Budget") { go.budget(project) }
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
     }
 }
