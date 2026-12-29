@@ -31,6 +31,7 @@ mod listing;
 mod plans;
 mod project;
 mod reports;
+mod setup;
 mod sprints;
 mod storage;
 mod team;
@@ -38,6 +39,7 @@ mod time;
 mod voice;
 
 pub(crate) use extras::enough;
+pub(crate) use setup::{known_hook, may_set_currency, may_set_own_week};
 pub(crate) use sprints::sprint_name;
 
 /// How many finished tasks a list shows.
@@ -131,6 +133,18 @@ impl<'a> View<'a> {
                 .member_data(user)
                 .map_or(Event::Gone { screen }, |data| Event::Member(Box::new(data))),
             Screen::Roles => Event::Roles(self.roles()),
+            Screen::Profile => self
+                .profile()
+                .map_or(Event::Gone { screen }, Event::Profile),
+            Screen::Workspace => self.workspace().map_or(Event::Gone { screen }, |data| {
+                Event::Workspace(Box::new(data))
+            }),
+            Screen::Security => self
+                .security()
+                .map_or(Event::Gone { screen }, Event::Security),
+            Screen::Connections => self
+                .connections()
+                .map_or(Event::Gone { screen }, Event::Connections),
             Screen::Settings { id } => self.settings(id).map_or(Event::Gone { screen }, |data| {
                 Event::Settings(Box::new(data))
             }),

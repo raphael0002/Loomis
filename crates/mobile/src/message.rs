@@ -6,7 +6,7 @@ use domain::{
     FileRules, FolderId, Health, InvitationId, IssueId, IssueType, LabelId, Layout, MessageId,
     MilestoneId, NotificationId, Notify, PictureId, Presence, Priority, ProjectId, ProjectRole,
     Reach, Reaction, RingsFrom, RoleId, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
-    ViewId, WorkflowStateId, WorkspaceId, usual_look,
+    ViewId, WorkflowStateId, WorkspaceId, WorkspaceRole, usual_look,
 };
 use protocol::{CallAction, EmailChoices, FileListing, InviteLinkChange, Provider};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ mod extras;
 mod files;
 mod listing;
 mod project;
+mod setup;
 mod sprints;
 mod storage;
 mod team;
@@ -29,6 +30,7 @@ pub use extras::*;
 pub use files::*;
 pub use listing::*;
 pub use project::*;
+pub use setup::*;
 pub use sprints::*;
 pub use storage::*;
 pub use team::*;
@@ -787,6 +789,8 @@ pub enum Call {
     Undo,
     #[serde(untagged)]
     Extra(Extra),
+    #[serde(untagged)]
+    Setup(Setup),
 }
 
 /// How one task belongs to another.
@@ -910,6 +914,14 @@ pub enum Screen {
         user: UserId,
     },
     Roles,
+    /// This person's own name, job and hours.
+    Profile,
+    /// What the workspace is called and how it counts days and money.
+    Workspace,
+    /// Who may sign in to it, and for how long.
+    Security,
+    /// Where task updates go besides here.
+    Connections,
     Inbox,
     Chats,
     /// A channel, or the answers to one message in it.
@@ -966,6 +978,10 @@ pub enum Event {
     People(PeopleData),
     Member(Box<MemberData>),
     Roles(RolesData),
+    Profile(ProfileData),
+    Workspace(Box<WorkspaceData>),
+    Security(SecurityData),
+    Connections(ConnectionsData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
@@ -1026,6 +1042,8 @@ pub enum Session {
         mark: Mark,
         /// Whether this person may change that mark.
         dresses: bool,
+        /// The settings this person has besides their own.
+        offers: Vec<Offer>,
         /// The workspace's own emoji, by name.
         #[serde(default)]
         emoji: Vec<OwnEmoji>,
@@ -1072,6 +1090,8 @@ pub struct WorkspaceChoice {
     pub id: WorkspaceId,
     pub name: String,
     pub mark: Mark,
+    /// Unknown until the server lists the workspaces.
+    pub role: Option<WorkspaceRole>,
 }
 
 /// What stands for a workspace: its picture, or the shape numbered `look` until that is here.

@@ -24,6 +24,7 @@ mod listing;
 mod people;
 mod plans;
 mod project;
+mod setup;
 mod shelves;
 mod sprints;
 mod tasks;
@@ -38,6 +39,7 @@ pub(crate) use documents::{clash, erase};
 pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
 pub(crate) use listing::save_view;
+pub(crate) use setup::{checked_name, setup_ops};
 pub(crate) use tasks::{make_label, ties};
 pub(crate) use team::save_role;
 
