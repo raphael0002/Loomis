@@ -26,14 +26,17 @@ pub use auth::{
 pub use chat::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
     JoinVoice, Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope,
-    SavedMessageRow, SharedMessage, VoicePass,
+    MessageSearch, MessagesFound, SavedMessageRow, SharedMessage, VoicePass,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
     encode_mutation, encode_row,
 };
 pub use envelope::{Envelope, PROTOCOL_VERSION, accepts};
-pub use files::{FileCopy, FileDetails, FileSettings, FileState};
+pub use files::{
+    FileCopy, FileDetails, FileEntry, FileHit, FileHits, FileListing, FileSearch, FileSettings,
+    FileShare, FileSort, FileState, FileTotals, HitPiece, ListedFiles,
+};
 pub use insights::{
     CycleDay, CycleDone, CyclePoint, CycleProgress, CycleReport, FlowDay, MoneyReport, Report,
     Series, StatusTime,

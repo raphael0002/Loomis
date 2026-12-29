@@ -40,17 +40,21 @@ use crate::{
 
 mod engine;
 mod helper;
+mod manage;
 mod pages;
 mod pictures;
 mod reader;
 mod rules;
+mod search;
 mod store;
 mod words;
 mod work;
 
 pub(crate) use engine::enter;
+pub(crate) use manage::{empty_trash, list, totals};
 pub use reader::help;
 pub(crate) use rules::{change_settings, settings};
+pub(crate) use search::{question, search};
 pub use store::{FileStore, StoreError};
 pub(crate) use store::{Held, Received, Sha};
 pub use work::run_due_file_work;

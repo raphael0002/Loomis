@@ -19,7 +19,7 @@ use super::{
     store::{FileStore, Folder, Held, Sha, StoreError, age, hash_of, mark, remove_folder, unhex},
 };
 use crate::{
-    db::{self, DbError},
+    db::{self, DbError, Tx},
     sync::Hub,
 };
 
@@ -34,7 +34,7 @@ const CHUNK: i32 = 1024 * 1024;
 /// seen: it may belong to a newer copy of the database, still to be restored.
 const UNKNOWN_KEPT: Duration = Duration::from_hours(7 * 24);
 /// Most rows one transaction erases.
-const BATCH: i64 = 500;
+pub(super) const BATCH: i64 = 500;
 
 /// Works on the folder for as long as the server runs.
 pub(crate) async fn work(store: FileStore, pool: PgPool) -> Infallible {
@@ -398,35 +398,10 @@ pub(crate) async fn erase_trash(
         if old.is_empty() {
             return Ok(());
         }
-        let ids: Vec<Uuid> = old.iter().map(|file| file.id).collect();
-        sqlx::query!(
-            "DELETE FROM attachment_blobs WHERE attachment_id = ANY($1)",
-            &ids
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!("DELETE FROM attachments WHERE id = ANY($1)", &ids)
-            .execute(&mut *tx)
-            .await?;
-        let mut changes = Vec::with_capacity(old.len());
-        for file in old {
-            let project = ProjectId::from_uuid(file.project_id);
-            let row = Row::FilePurged(FilePurgedRow {
-                id: AttachmentId::from_uuid(file.id),
-                project,
-            });
-            let sync_id = db::log_change(
-                &mut tx,
-                workspace,
-                Some(project),
-                None,
-                &row,
-                file.id,
-                "insert",
-            )
-            .await?;
-            changes.push(Change { sync_id, row });
-        }
+        let old: Vec<_> = (old.into_iter())
+            .map(|file| (file.id, ProjectId::from_uuid(file.project_id)))
+            .collect();
+        let changes = erase(&mut tx, workspace, &old).await?;
         let committed = tx.commit().await;
         if let Some(writer) = writer {
             if committed.is_ok() {
@@ -437,4 +412,33 @@ pub(crate) async fn erase_trash(
         }
         committed?;
     }
+}
+
+/// Erases files that are in the trash, for good. The apps are to be told what it answers.
+pub(super) async fn erase(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    files: &[(Uuid, ProjectId)],
+) -> Result<Vec<Change>, DbError> {
+    let ids: Vec<Uuid> = files.iter().map(|&(id, _)| id).collect();
+    sqlx::query!(
+        "DELETE FROM attachment_blobs WHERE attachment_id = ANY($1)",
+        &ids
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!("DELETE FROM attachments WHERE id = ANY($1)", &ids)
+        .execute(&mut **tx)
+        .await?;
+    let mut changes = Vec::with_capacity(files.len());
+    for &(id, project) in files {
+        let row = Row::FilePurged(FilePurgedRow {
+            id: AttachmentId::from_uuid(id),
+            project,
+        });
+        let sync_id =
+            db::log_change(tx, workspace, Some(project), None, &row, id, "insert").await?;
+        changes.push(Change { sync_id, row });
+    }
+    Ok(changes)
 }

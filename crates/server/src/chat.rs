@@ -19,6 +19,10 @@ use crate::{
     view::View,
 };
 
+mod search;
+
+pub(crate) use search::search;
+
 /// Encoded bytes of messages per reply, safely under the 1 MiB frame limit.
 const BUDGET: usize = 768 * 1024;
 /// Most decisions and messages with a file or a task sent when a channel is opened, besides its

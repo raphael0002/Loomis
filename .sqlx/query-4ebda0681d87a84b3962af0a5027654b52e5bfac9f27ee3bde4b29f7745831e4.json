@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"unread!\"\n           FROM attachments a\n           LEFT JOIN projects p ON p.id = a.project_id\n           LEFT JOIN issues i ON i.id = a.issue_id\n           LEFT JOIN messages m ON m.id = a.message_id\n           LEFT JOIN file_contents c ON c.sha256 = a.content\n           WHERE a.archived_at IS NULL AND ($3::uuid IS NULL OR a.id = $3)\n             AND (a.content IS NULL OR c.words = 'waiting')\n             AND ((a.project_id = ANY($1) AND p.archived_at IS NULL AND i.archived_at IS NULL)\n                  OR (a.channel_id = ANY($2) AND m.id IS NOT NULL AND m.deleted_at IS NULL))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unread!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4ebda0681d87a84b3962af0a5027654b52e5bfac9f27ee3bde4b29f7745831e4"
+}

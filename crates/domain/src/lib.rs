@@ -7,6 +7,7 @@ mod comment;
 mod cycles;
 mod day;
 mod error;
+mod file_search;
 mod files;
 mod gantt;
 mod github;
@@ -63,6 +64,7 @@ pub use cycles::{
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;
+pub use file_search::{FileWords, file_words};
 pub use files::{
     CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
     FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,

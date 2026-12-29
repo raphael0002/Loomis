@@ -292,5 +292,32 @@ pub enum MessageScope {
     Unknown,
 }
 
+/// `POST /workspaces/{id}/message-search`: messages with these words, or by someone or with files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSearch {
+    pub text: String,
+    #[serde(default)]
+    pub channel: Option<ChannelId>,
+    #[serde(default)]
+    pub from: Option<UserId>,
+    /// Only messages that have files.
+    #[serde(default)]
+    pub files: bool,
+    /// Written before this time, milliseconds since 1970.
+    #[serde(default)]
+    pub before_ms: Option<i64>,
+    /// As many of the newest are left out.
+    #[serde(default)]
+    pub skip: u32,
+}
+
+/// The newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesFound {
+    pub messages: Vec<MessageRow>,
+    /// There are older ones.
+    pub more: bool,
+}
+
 #[cfg(test)]
 mod tests;
