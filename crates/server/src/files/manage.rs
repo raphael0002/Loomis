@@ -109,9 +109,12 @@ pub(crate) async fn totals(
 /// One pass over the files, added up in each way the page shows.
 async fn add_up(tx: &mut Tx, view: &View) -> Result<FileTotals, DbError> {
     let (projects, channels) = reach(view);
+    let trashed = work::trashed_folders(tx).await?;
     let rows = sqlx::query!(
         r#"WITH kept AS (
-               SELECT a.size, a.project_id, a.uploader_id, a.archived_at IS NOT NULL AS trash,
+               SELECT a.size, a.project_id, a.uploader_id,
+                      a.archived_at IS NOT NULL
+                          OR COALESCE(a.folder_id = ANY($3), false) AS trash,
                       COALESCE(c.kind, a.mime) AS kind,
                       to_char(a.created_at, 'YYYY-MM') AS month,
                       NOT COALESCE(a.project_id = ANY($1) OR a.channel_id = ANY($2), false)
@@ -125,7 +128,8 @@ async fn add_up(tx: &mut Tx, view: &View) -> Result<FileTotals, DbError> {
            FROM kept
            GROUP BY GROUPING SETS ((kind), (project_id), (uploader_id), (month), (hidden), (trash))"#,
         &projects,
-        &channels
+        &channels,
+        &trashed
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -208,16 +212,21 @@ pub(crate) async fn list(
 
 async fn page(tx: &mut Tx, view: &View, asked: &FileListing) -> Result<Vec<FileEntry>, DbError> {
     let (projects, channels) = reach(view);
+    let trashed = work::trashed_folders(tx).await?;
     let name: String = asked.text.trim().to_lowercase().chars().take(200).collect();
     let rows = sqlx::query_as!(
         Kept,
         r#"SELECT a.id, a.filename, a.size, a.mime, c.kind AS "kind?", a.project_id, a.issue_id,
                   a.channel_id, a.message_id, a.uploader_id, a.archived_by,
                   (extract(epoch FROM a.created_at) * 1000)::bigint AS "created_ms!",
-                  (extract(epoch FROM a.archived_at) * 1000)::bigint AS archived_ms
+                  -- One that is in the trash with its folder has no time of its own.
+                  (extract(epoch FROM CASE WHEN $3 = 'trash'
+                       THEN COALESCE(a.archived_at, a.created_at) END) * 1000)::bigint
+                      AS archived_ms
            FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content
            WHERE (a.project_id = ANY($1) OR a.channel_id = ANY($2))
-             AND (a.archived_at IS NOT NULL) = ($3 = 'trash')
+             AND (a.archived_at IS NOT NULL OR COALESCE(a.folder_id = ANY($11), false))
+                 = ($3 = 'trash')
              AND ($3 <> 'unsent' OR (a.channel_id IS NOT NULL AND a.message_id IS NULL))
              AND ($3 <> 'failed' OR c.picture = 'failed' OR c.words = 'failed')
              AND ($4 = '' OR strpos(lower(a.filename), $4) > 0)
@@ -237,7 +246,8 @@ async fn page(tx: &mut Tx, view: &View, asked: &FileListing) -> Result<Vec<FileE
         asked.person.map(UserId::as_uuid),
         asked.days.map(i32::from),
         i64::try_from(PAGE + 1).unwrap_or(i64::MAX),
-        i64::from(asked.skip)
+        i64::from(asked.skip),
+        &trashed
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -309,7 +319,9 @@ async fn next_in_trash(tx: &mut Tx, projects: &[Uuid]) -> Result<Gone, ApiError>
     .fetch_optional(&mut **tx)
     .await?;
     Ok(match folder {
-        Some(folder) => Gone::with_folder(tx, FolderId::from_uuid(folder)).await?,
+        Some(folder) => {
+            Gone::with_folder(tx, FolderId::from_uuid(folder), Some(work::BATCH)).await?
+        }
         None => Gone::default(),
     })
 }

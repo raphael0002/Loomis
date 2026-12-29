@@ -328,7 +328,11 @@ impl Write {
         id: MessageId,
         at_ms: Option<i64>,
     ) -> Result<(), MutationError> {
-        let said = self.live_message(id).await?;
+        // A reminder can also be taken back once the channel is archived.
+        let said = match at_ms {
+            Some(_) => self.live_message(id).await?,
+            None => self.message(id).await?,
+        };
         let user = self.actor.user;
         let now_ms = calls::clock(&mut self.tx).await?;
         if let Some(at_ms) = at_ms {

@@ -196,7 +196,8 @@ impl View {
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
             Row::WeekNotice(notice) => notice.user == self.actor.user,
             Row::RingsFrom(row) => row.user == self.actor.user,
-            Row::ScheduledMessage(row) => self.owns_in(row.user, row.channel),
+            // Their own words, also when they left the channel since.
+            Row::ScheduledMessage(row) => row.user == self.actor.user,
             Row::Reminder(row) => self.owns_in(row.user, row.channel),
             Row::ChannelLayout(row) => row.user == self.actor.user,
             // The person it is about, and whoever can end it.

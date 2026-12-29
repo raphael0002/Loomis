@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH kept AS (\n               SELECT a.size, a.project_id, a.uploader_id, a.archived_at IS NOT NULL AS trash,\n                      COALESCE(c.kind, a.mime) AS kind,\n                      to_char(a.created_at, 'YYYY-MM') AS month,\n                      NOT COALESCE(a.project_id = ANY($1) OR a.channel_id = ANY($2), false)\n                          AS hidden\n               FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content\n           )\n           SELECT GROUPING(kind, project_id, uploader_id, month, hidden, trash) AS \"way!\",\n                  kind AS \"kind?\", project_id AS \"project_id?\", uploader_id AS \"uploader_id?\",\n                  month AS \"month?\", hidden AS \"hidden?\", trash AS \"trash?\",\n                  count(*) AS \"files!\", COALESCE(sum(size), 0)::bigint AS \"bytes!\"\n           FROM kept\n           GROUP BY GROUPING SETS ((kind), (project_id), (uploader_id), (month), (hidden), (trash))",
+  "query": "WITH kept AS (\n               SELECT a.size, a.project_id, a.uploader_id,\n                      a.archived_at IS NOT NULL\n                          OR COALESCE(a.folder_id = ANY($3), false) AS trash,\n                      COALESCE(c.kind, a.mime) AS kind,\n                      to_char(a.created_at, 'YYYY-MM') AS month,\n                      NOT COALESCE(a.project_id = ANY($1) OR a.channel_id = ANY($2), false)\n                          AS hidden\n               FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content\n           )\n           SELECT GROUPING(kind, project_id, uploader_id, month, hidden, trash) AS \"way!\",\n                  kind AS \"kind?\", project_id AS \"project_id?\", uploader_id AS \"uploader_id?\",\n                  month AS \"month?\", hidden AS \"hidden?\", trash AS \"trash?\",\n                  count(*) AS \"files!\", COALESCE(sum(size), 0)::bigint AS \"bytes!\"\n           FROM kept\n           GROUP BY GROUPING SETS ((kind), (project_id), (uploader_id), (month), (hidden), (trash))",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,7 @@
     "parameters": {
       "Left": [
         "UuidArray",
+        "UuidArray",
         "UuidArray"
       ]
     },
@@ -86,5 +87,5 @@
       null
     ]
   },
-  "hash": "a932f453ff4b9ac7a0b2781afea975a3b7c3346f98ce0bf2d35732835ece2435"
+  "hash": "b1e2b8b62a494ebb01baff77b67e7be3bdfe59815dd0d85f9e66edc67d78f166"
 }

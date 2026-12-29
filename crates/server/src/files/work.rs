@@ -431,9 +431,25 @@ async fn old_trash(tx: &mut Tx, days: i32) -> Result<Gone, DbError> {
     .fetch_optional(&mut **tx)
     .await?;
     match folder {
-        Some(folder) => Gone::with_folder(tx, FolderId::from_uuid(folder)).await,
+        Some(folder) => Gone::with_folder(tx, FolderId::from_uuid(folder), Some(BATCH)).await,
         None => Ok(Gone::default()),
     }
+}
+
+/// The folders in the trash and those inside them: what lies in one is in the trash too, though
+/// it is not marked.
+pub(crate) async fn trashed_folders(tx: &mut Tx) -> Result<Vec<Uuid>, DbError> {
+    let folders = sqlx::query_scalar!(
+        r#"WITH RECURSIVE trashed AS (
+               SELECT id FROM folders WHERE archived_at IS NOT NULL
+               UNION
+               SELECT f.id FROM folders f JOIN trashed t ON f.parent_id = t.id
+           )
+           SELECT id AS "id!" FROM trashed"#
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(folders)
 }
 
 /// What is to be erased for good.
@@ -444,8 +460,13 @@ pub(crate) struct Gone {
 }
 
 impl Gone {
-    /// A folder and everything in it, at any depth.
-    pub(crate) async fn with_folder(tx: &mut Tx, folder: FolderId) -> Result<Self, DbError> {
+    /// A folder and everything in it, at any depth. When it holds `most` files or more, only that
+    /// many of them: the folder goes once the others have.
+    pub(crate) async fn with_folder(
+        tx: &mut Tx,
+        folder: FolderId,
+        most: Option<i64>,
+    ) -> Result<Self, DbError> {
         let folders = sqlx::query!(
             r#"WITH RECURSIVE inside AS (
                    SELECT id, project_id FROM folders WHERE id = $1
@@ -460,15 +481,19 @@ impl Gone {
         let ids: Vec<Uuid> = folders.iter().map(|folder| folder.id).collect();
         let files = sqlx::query!(
             r#"SELECT id, project_id AS "project_id!" FROM attachments
-               WHERE folder_id = ANY($1)"#,
-            &ids
+               WHERE folder_id = ANY($1) LIMIT $2"#,
+            &ids,
+            most
         )
         .fetch_all(&mut **tx)
         .await?;
         let of = ProjectId::from_uuid;
+        let files: Vec<_> = files.iter().map(|f| (f.id, of(f.project_id))).collect();
+        let others = most.is_some_and(|most| i64::try_from(files.len()).is_ok_and(|n| n >= most));
+        let folders = folders.iter().filter(|_| !others);
         Ok(Self {
-            files: files.iter().map(|f| (f.id, of(f.project_id))).collect(),
-            folders: folders.iter().map(|f| (f.id, of(f.project_id))).collect(),
+            folders: folders.map(|f| (f.id, of(f.project_id))).collect(),
+            files,
         })
     }
 }

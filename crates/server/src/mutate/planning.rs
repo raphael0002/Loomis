@@ -624,13 +624,14 @@ impl Write {
         Ok((project, found.archived))
     }
 
-    /// Moves a file to the trash, or brings it back.
+    /// Moves a file to the trash, or brings it back: to the top when its folder is in the trash.
     pub(super) async fn archive_attachment(
         &mut self,
         id: AttachmentId,
         archived: bool,
     ) -> Result<(), MutationError> {
         let (project, _) = self.changeable_file(id).await?;
+        let trashed = files::trashed_folders(&mut self.tx).await?;
         let record = sqlx::query_as!(
             AttachmentRecord,
             r#"UPDATE attachments
@@ -638,14 +639,16 @@ impl Write {
                    archived_by = CASE
                        WHEN $2 AND archived_at IS NULL THEN $3
                        WHEN $2 THEN archived_by
-                   END
+                   END,
+                   folder_id = CASE WHEN $2 OR folder_id <> ALL($4) THEN folder_id END
                WHERE id = $1
                RETURNING id, issue_id, project_id AS "project_id!", filename, size, mime, uploader_id,
                    (extract(epoch FROM created_at) * 1000)::bigint AS "created_ms!",
                    archived_at IS NOT NULL AS "archived!", folder_id"#,
             id.as_uuid(),
             archived,
-            self.actor.user.as_uuid()
+            self.actor.user.as_uuid(),
+            &trashed
         )
         .fetch_one(&mut *self.tx)
         .await?;
@@ -685,7 +688,7 @@ impl Write {
             return Err(reject(RejectCode::Forbidden));
         }
         let (project, archived) = self.changeable_file(id).await?;
-        if !archived {
+        if !archived && !self.lies_in_trash(id).await? {
             return Err(reject(RejectCode::Invalid));
         }
         let gone = files::Gone {
@@ -693,6 +696,18 @@ impl Write {
             ..files::Gone::default()
         };
         self.erase(&gone).await
+    }
+
+    /// Whether the file is in the trash with its folder.
+    async fn lies_in_trash(&mut self, id: AttachmentId) -> Result<bool, MutationError> {
+        let trashed = files::trashed_folders(&mut self.tx).await?;
+        let lies = sqlx::query_scalar!(
+            r#"SELECT COALESCE(folder_id = ANY($2), false) AS "lies!"
+               FROM attachments WHERE id = $1"#,
+            id.as_uuid(),
+            &trashed
+        );
+        Ok(lies.fetch_one(&mut *self.tx).await?)
     }
 
     /// Erases files and folders and tells the apps.

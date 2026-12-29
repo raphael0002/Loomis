@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE trashed AS (\n               SELECT id FROM folders WHERE archived_at IS NOT NULL\n               UNION\n               SELECT f.id FROM folders f JOIN trashed t ON f.parent_id = t.id\n           )\n           SELECT id AS \"id!\" FROM trashed",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3f0ba646b1495559dcf316ef180cd4ad5f7697b34113ad32c02ef62017ff6cae"
+}
