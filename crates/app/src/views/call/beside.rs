@@ -130,6 +130,8 @@ pub(super) fn open<V: Render>(
         }) {
             unseen::bare(handle);
         }
+        #[cfg(not(windows))]
+        let _ = cx;
         Ok(opened.into())
     })
 }

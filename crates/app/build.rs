@@ -1,4 +1,7 @@
-//! Windows only: puts `assets/app.ico` into the executable as icon resource 1, which GPUI uses
+//! On a Mac: asks the linker for all of the Objective-C code in the sound library. Calls need it, and
+//! what the library's own build script asks for does not reach the app.
+//!
+//! On Windows: puts `assets/app.ico` into the executable as icon resource 1, which GPUI uses
 //! for the window and taskbar and Explorer shows for the file. The `.res` file is written here
 //! directly (its format is fixed since Win32), so no resource compiler is needed.
 use std::{env, error::Error, fs, path::PathBuf};
@@ -11,9 +14,12 @@ const LANG_EN_US: u16 = 0x0409;
 const MOVEABLE_PURE_DISCARDABLE: u16 = 0x1030;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    let system = env::var("CARGO_CFG_TARGET_OS")?;
+    if system == "macos" {
+        println!("cargo:rustc-link-arg-bins=-ObjC");
+    }
     let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|target| target == "msvc");
-    if !(windows && msvc) {
+    if !(system == "windows" && msvc) {
         return Ok(());
     }
     let (path, group, first) = ICON;
