@@ -202,10 +202,11 @@ private fun figures(data: BudgetData): List<Tile> {
         } else {
             Tile("At the end", ending.cost, ending.left?.let { "$it ${if (ending.over) "over budget" else "to spare"}" } ?: "If it goes on like this", bad.takeIf { ending.over })
         },
-        if (gain == null) {
+        // Without revenue there is no profit yet, and work for yourselves makes no loss.
+        if (gain?.margin == null) {
             Tile("Profit", "–", "No revenue yet")
         } else {
-            Tile(if (gain.loss) "Loss" else "Profit", gain.profit, "${gain.margin?.let { "$it% of " } ?: "From "}${gain.revenue}", bad.takeIf { gain.loss })
+            Tile("Profit", gain.profit, "${gain.margin}% margin on ${gain.revenue}", bad.takeIf { gain.loss })
         },
     )
 }

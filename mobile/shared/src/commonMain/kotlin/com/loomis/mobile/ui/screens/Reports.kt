@@ -147,7 +147,7 @@ internal fun ReportsScreen() {
         if (reports.measures.isNotEmpty() && reports.weeks.isNotEmpty()) item("measures") { Measures(reports, Modifier.arrives()) }
         item("more") {
             Column(Modifier.arrives().padding(top = 18.dp)) {
-                LinkRow("Insights", "What stands out, and how work moves", { go.insights() }, end = { Onward() }) { Badge(Icons.Reports) }
+                LinkRow("Insights", "What stands out", { go.insights() }, end = { Onward() }) { Badge(Icons.Reports) }
                 LinkRow("Share a report", "As a file for a spreadsheet", { sharing = true }) { Badge(Icons.Share) }
             }
         }
@@ -282,7 +282,7 @@ internal fun <T> NumberTabs(tabs: List<NumberTab<T>>, chosen: T, onChoose: (T) -
                     role = Role.Tab,
                 ).semantics { selected = on }.border(1.5.dp, edge, Corners.Control).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 11.dp),
             ) {
-                Quiet(tab.name, size = 13f)
+                OneLine(tab.name, style = type(13f), color = colors.quiet)
                 OneLine(tab.number, style = type(20f, Strong, -0.025f, figures = true))
             }
         }

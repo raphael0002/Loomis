@@ -272,7 +272,8 @@ private fun Burns(burns: List<Spending>, data: InsightsData) {
             Heading(if (data.project == null) "Used so far, all projects" else "Used so far")
             if (burns.size > 1) Segments(listOf(false to "Hours", true to "Cost"), burn.money, { money = it })
             Column {
-                Quiet("${at.name(data.weeks, data.today)}: ${burn.shown.getOrElse(at.at) { "None" }}", size = 13.5f)
+                val used = burn.shown.getOrElse(at.at) { "None" }
+                Quiet(if (at.at == data.weeks.lastIndex) "$used by today" else "$used by the end of the week of ${shortDay(data.weeks[at.at], data.today)}", size = 13.5f)
                 burn.words(data.today).forEach { Quiet(it, size = 13.5f) }
             }
         }
@@ -399,7 +400,7 @@ private fun PartRow(part: TimePart) {
             Text(part.name, Modifier.weight(1f), style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Quiet("${part.shown}, ${part.percent}%", size = 13.5f)
         }
-        Meter(part.percent / 100f, part.project?.let { colors.chosen(it.color) } ?: if (part.person == null) colors.quiet else colors.accent)
+        Meter(part.percent / 100f, part.project?.let { colors.chosen(it.color) } ?: if (part.person == null) colors.quiet else colors.accent, Modifier.fillMaxWidth())
     }
 }
 
@@ -417,8 +418,8 @@ private fun GainRow(gain: ProjectGain) {
             Quiet("${gain.revenue} in, ${gain.cost} out. ${gain.ending} at the end", size = 13f)
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(gain.profit, color = if (gain.loss) LoomisTheme.colors.bad.text else LoomisTheme.colors.text, style = type(15.5f, Strong, figures = true))
-            Quiet(listOfNotNull(if (gain.loss) "Loss" else "Profit", gain.margin?.let { "$it%" }).joinToString(", "), size = 13f)
+            Text(gain.profit, color = if (gain.loss && gain.margin != null) LoomisTheme.colors.bad.text else LoomisTheme.colors.text, style = type(15.5f, Strong, figures = true))
+            Quiet(gain.margin?.let { "$it% margin" } ?: "No revenue yet", size = 13f)
         }
     }
 }

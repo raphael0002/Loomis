@@ -100,9 +100,12 @@ internal fun RatesPage() {
                     val own = earner.rates.mapNotNull { it.project?.id }.distinct().size
                     LinkRow(
                         earner.person.name,
-                        (now?.words() ?: "No rate yet") + if (own > 0) ". Own rate in ${count(own, "project")}" else "",
+                        now?.words() ?: "No rate yet",
                         { sheets.show(if (earner.rates.isEmpty()) RateOver.One(earner.person.id, null) else RateOver.Of(earner.person.id)) },
-                        end = { if (now == null) Dot(LoomisTheme.colors.warn.mark, size = 8.dp) else Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet) },
+                        end = {
+                            if (own > 0) Quiet("+${count(own, "project")}", size = 13f)
+                            if (now == null) Dot(LoomisTheme.colors.warn.mark, size = 8.dp) else Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
+                        },
                     ) { Avatar(earner.person, size = 36.dp) }
                 }
             }
