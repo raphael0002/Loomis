@@ -45,6 +45,9 @@ import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.Picked
 import java.io.File
 import java.io.IOException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,7 +133,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     override fun photo(then: (Picked) -> Unit) = camera { yes -> if (yes) shoot(then) }
 
     private fun shoot(then: (Picked) -> Unit) {
-        val file = File(folder(), "photo-${System.currentTimeMillis()}.jpg")
+        val file = File(folder(), "Photo ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss", Locale.ROOT))}.jpg")
         shot = file
         open(shutter, shared(file), then)
     }
