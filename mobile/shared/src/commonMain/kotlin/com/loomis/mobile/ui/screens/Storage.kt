@@ -232,7 +232,7 @@ private const val FULL = 95
 private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.padding(top = 14.dp)) {
     val go = LocalGo.current
     val next = @Composable { Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet) }
-    LinkRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", { go.stored(Listing()) }, end = { next() }) { }
+    LinkRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", { go.stored(Listing(StoredList.Newest)) }, end = { next() }) { }
     LinkRow("Largest files", "What to look at when room runs out", { go.stored(Listing(StoredList.Largest)) }, end = { next() }) { }
     LinkRow(
         "Trash",

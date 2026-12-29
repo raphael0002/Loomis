@@ -347,6 +347,8 @@ private fun LazyListScope.documents(data: DocumentsData, across: Int, chosen: Li
         }
         return
     }
+    // Cards bring no space above them, as rows do.
+    item("cards") { Spacer(Modifier.height(8.dp)) }
     items(data.items.chunked(across), key = { it.first().id }) { row ->
         Row(moves().padding(horizontal = 20.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
             row.forEach { one ->

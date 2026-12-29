@@ -62,7 +62,7 @@ enum class StoredList {
 /** Which files of the workspace to list. */
 @Serializable
 data class Listing(
-    val list: StoredList = StoredList.Newest,
+    val list: StoredList,
     val text: String = "",
     val kind: FileKind? = null,
     val project: String? = null,
