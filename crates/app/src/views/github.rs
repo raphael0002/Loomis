@@ -6,14 +6,15 @@
 mod activity;
 mod charts;
 mod connect;
+mod link;
 
 pub(in crate::views) use connect::Connect;
+pub(in crate::views) use link::{Development, Pulls};
 
-use crate::keys::hint;
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{Action, GitLinkId, ProjectId, RepoId, Target, branch_name, can, repo_name};
+use domain::{Action, GitLinkId, ProjectId, RepoId, Target, can, repo_name};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful,
     Subscription, Window,
@@ -23,7 +24,7 @@ use gpui_kit::{
     prelude::*,
     svg,
 };
-use protocol::{GitKind, GitState, IssueRow, Op, Secret};
+use protocol::{GitChecks, GitKind, GitState, IssueRow, Op, Secret};
 use uuid::Uuid;
 
 use super::{
@@ -358,17 +359,7 @@ impl Workspace {
         let Some(issue) = self.target() else {
             return;
         };
-        let found = {
-            let model = self.engine.model();
-            model.issue(issue).and_then(|row| {
-                let key = &model.project(row.project)?.key;
-                Some((
-                    branch_name(key, row.number, &row.title),
-                    format!("{key}-{}", row.number),
-                ))
-            })
-        };
-        let Some((branch, key)) = found else {
+        let Some((branch, key)) = self.branch_of(issue) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(branch.clone()));
@@ -389,6 +380,7 @@ pub(super) struct Line {
     meta: String,
     url: String,
     state: GitState,
+    checks: Option<GitChecks>,
 }
 
 impl Line {
@@ -434,6 +426,7 @@ pub(super) fn section(model: &client::Model, issue: &IssueRow) -> Vec<Line> {
                 meta,
                 url: link.url.clone(),
                 state: link.state,
+                checks: link.checks,
             }
         })
         .collect()
@@ -449,73 +442,6 @@ fn kind_icon(kind: GitKind) -> (&'static str, IconName) {
 
 /// Development: a card per link that opens it on GitHub, or, with none, the dashed note and the
 /// button that copies a branch name for the issue (Shift+B; `Main.dc.html:251-260`).
-pub(super) fn render_section(
-    lines: Vec<Line>,
-    focus: &mut HashMap<Uuid, FocusHandle>,
-    p: &theme::Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let page = tokens::page(p.mode);
-    let empty = lines.is_empty();
-    let cards: Vec<AnyElement> = lines
-        .into_iter()
-        .map(|line| {
-            let handle = focus
-                .entry(line.id.as_uuid())
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            link_card(line, &handle, p)
-        })
-        .collect();
-    div()
-        .id("git-links")
-        .role(Role::List)
-        .aria_label("Development")
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.tx)
-                .child("Development"),
-        )
-        .children(cards)
-        .when(empty, |section| {
-            section.child(
-                div()
-                    .p(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(page.b2)
-                    .rounded(px(12.))
-                    .text_size(px(13.))
-                    .text_color(page.mu)
-                    .child(div().flex_1().child("No branch or pull request yet."))
-                    .child(
-                        ui::sheet_button(
-                            "copy-branch",
-                            hint("Copy branch name, Shift+B"),
-                            false,
-                            p,
-                        )
-                        .h(px(30.))
-                        .px(px(10.))
-                        .rounded(px(8.))
-                        .text_size(px(12.5))
-                        .child(ui::words("Copy branch name"))
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_branch(cx))),
-                    ),
-            )
-        })
-        .into_any_element()
-}
-
-/// A link as one row, its state in words and colour, for a narrow place.
 pub(super) fn link_row(line: Line, focus: &FocusHandle, p: &theme::Palette) -> AnyElement {
     let page = tokens::page(p.mode);
     let (kind, icon) = kind_icon(line.kind);
@@ -566,73 +492,6 @@ pub(super) fn link_row(line: Line, focus: &FocusHandle, p: &theme::Palette) -> A
             .text_color(ink)
             .child(line.meta),
     )
-    .into_any_element()
-}
-
-/// A link as the design's card: its icon on a green tile, title and state, and an arrow out.
-fn link_card(line: Line, focus: &FocusHandle, p: &theme::Palette) -> AnyElement {
-    let page = tokens::page(p.mode);
-    let (kind, icon) = kind_icon(line.kind);
-    let (tile, ink) = if line.state == GitState::Closed {
-        (page.seg, page.mu)
-    } else {
-        (page.ok_bg, page.ok_fg)
-    };
-    let (edge, lift) = (page.b4, ui::hovered(p));
-    let url = line.url;
-    control(
-        SharedString::from(format!("git-{}", line.id)),
-        Role::Link,
-        format!("{kind} {}, {}", line.title, line.meta),
-        focus,
-        p,
-    )
-    .p(px(12.))
-    .flex()
-    .items_center()
-    .gap(px(12.))
-    .rounded(px(12.))
-    .border_color(page.b1)
-    .text_color(page.tx)
-    .hover(move |card| card.border_color(edge).shadow(lift.clone()))
-    .on_click(move |_, _, cx| {
-        if shell::browsable(&url) {
-            cx.open_url(&url);
-        }
-    })
-    .child(
-        div()
-            .flex_none()
-            .size(px(30.))
-            .rounded(px(9.))
-            .bg(tile)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(svg().path(icon.path()).size(px(15.)).text_color(ink)),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(line.title),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(page.mu)
-                    .child(line.meta),
-            ),
-    )
-    .child(ui::icon(Icon::Outward, 14., page.mu))
     .into_any_element()
 }
 

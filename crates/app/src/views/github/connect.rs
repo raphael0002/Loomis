@@ -24,6 +24,7 @@ use super::{
         confirm::{self, Question},
     },
     Setup,
+    link::Found,
 };
 use crate::{icons::Icon, shell::Profile, theme, ui};
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _};
@@ -58,6 +59,8 @@ pub(in crate::views) struct Connect {
     hooking: bool,
     search: Entity<InputState>,
     query: String,
+    /// What the open picker of the GitHub page of a task offers to link.
+    pub(super) found: Vec<Found>,
     _search: Subscription,
 }
 
@@ -163,6 +166,7 @@ impl Workspace {
             hooking: false,
             search,
             query: String::new(),
+            found: Vec::new(),
             _search: events,
         });
         if signed_in {
@@ -193,6 +197,36 @@ impl Workspace {
         let _ = connect.profile.github.clear();
         connect.token = None;
         self.set_link(Link::Failed(GitHubError::SignedOut.to_string()), cx);
+    }
+
+    /// Asks GitHub with this person's own sign-in and hands the answer to `then`; nothing
+    /// happens while they are not signed in.
+    pub(super) fn ask_github<T, A>(
+        &self,
+        ask: impl FnOnce(Arc<GitHub>, String) -> A,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        A: Future<Output = Result<T, GitHubError>> + Send + 'static,
+    {
+        let Some(connect) = &self.github_connect else {
+            return;
+        };
+        let Some(token) = connect.token.clone() else {
+            return;
+        };
+        let asked = (connect.profile.runtime).spawn(ask(connect.api.clone(), token));
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(answer, Ok(Err(GitHubError::SignedOut))) {
+                    this.github_signed_out(cx);
+                }
+                then(this, settled(answer), cx);
+            });
+        })
+        .detach();
     }
 
     /// Connect with GitHub: gets a code, puts it on the clipboard, opens GitHub to enter it, then

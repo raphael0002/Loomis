@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::scale::px;
 use domain::{
     ChannelId, CycleId, Day, FolderId, Grouping, Health, IssueId, IssueType, LabelId, MilestoneId,
-    MilestoneKind, Order, Priority, ProjectId, ProjectRole, Reaction, TemplateId, UserId,
+    MilestoneKind, Order, Priority, ProjectId, ProjectRole, Reaction, RepoId, TemplateId, UserId,
     WorkflowStateId,
 };
 use gpui_kit::{
@@ -91,6 +91,10 @@ pub(super) enum Value {
     Invite,
     /// Go to the page of milestones or releases.
     OpenPlan(MilestoneKind),
+    /// A connected repo.
+    Repo(RepoId),
+    /// Something on GitHub, by its place in the list that was loaded.
+    Git(u16),
 }
 
 pub(super) struct Choice {
@@ -218,6 +222,20 @@ impl Picker {
         self
     }
 
+    /// Puts in choices that came after it opened, under `hint` for what may be typed.
+    pub(super) fn fill(
+        &mut self,
+        choices: Vec<Choice>,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.choices = choices;
+        if let Some(typed) = &mut self.typed {
+            typed.hint = hint;
+        }
+        self.search(cx);
+    }
+
     /// Starts with `text` in its field, to change rather than type again.
     pub(super) fn holding(self, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         self.query
@@ -263,31 +281,36 @@ impl Picker {
         cx.emit(PickerEvent::Picked(value));
     }
 
+    /// Shows the choices that match what is typed.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let text = self.query.read(cx).value();
+        let labels: Vec<String> = self
+            .choices
+            .iter()
+            .map(|c| match c.detail {
+                Some(detail) => format!("{} {detail}", c.label),
+                None => c.label.to_string(),
+            })
+            .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.shown = matches(&labels, &text);
+        self.follow_typed(&text, cx);
+        self.ask_again(cx);
+        self.active = 0;
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
     fn query_event(
         &mut self,
-        query: &Entity<InputState>,
+        _: &Entity<InputState>,
         event: &InputEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             InputEvent::Change => {
-                let text = query.read(cx).value();
-                let labels: Vec<String> = self
-                    .choices
-                    .iter()
-                    .map(|c| match c.detail {
-                        Some(detail) => format!("{} {detail}", c.label),
-                        None => c.label.to_string(),
-                    })
-                    .collect();
-                let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-                self.shown = matches(&labels, &text);
-                self.follow_typed(&text, cx);
-                self.ask_again(cx);
-                self.active = 0;
-                self.scroll.scroll_to_item(0);
-                cx.notify();
+                self.search(cx);
             }
             InputEvent::PressEnter { .. } => {
                 if let Some(&index) = self.shown.get(self.active) {

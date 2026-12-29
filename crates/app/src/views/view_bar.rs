@@ -210,6 +210,8 @@ impl Workspace {
             | Value::Shelf(_)
             | Value::OpenPlan(_)
             | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }
@@ -252,6 +254,8 @@ impl Workspace {
             | Value::Shelf(_)
             | Value::OpenPlan(_)
             | Value::Folder(_)
+            | Value::Repo(_)
+            | Value::Git(_)
             | Value::Invite => {}
         });
     }

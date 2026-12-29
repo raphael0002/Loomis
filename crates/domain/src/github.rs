@@ -238,6 +238,44 @@ pub fn repo_name(text: &str) -> Option<&str> {
     (owner_ok && repo_ok).then_some(name)
 }
 
+/// What a page on GitHub shows of a repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitPlace<'a> {
+    /// A pull request, by its number.
+    Pull(&'a str),
+    Branch(&'a str),
+    /// A commit, by its whole hash.
+    Commit(&'a str),
+}
+
+/// The repo ("owner/name") and the pull request, branch or commit that a pasted GitHub address
+/// is of. `None` for any other text.
+pub fn git_address(text: &str) -> Option<(&str, GitPlace<'_>)> {
+    let text = text.trim();
+    let path = text.strip_prefix("https://").unwrap_or(text);
+    let path = path.strip_prefix("github.com/")?;
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let mut parts = path.splitn(4, '/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    let (kind, rest) = (parts.next()?, parts.next()?);
+    let repo = repo_name(&path[..=owner.len() + repo.len()])?;
+    let first = rest.split('/').next()?;
+    let place = match kind {
+        "pull" => {
+            let number = first.parse::<u64>().ok().filter(|number| *number > 0)?;
+            (number.to_string() == first).then_some(GitPlace::Pull(first))?
+        }
+        // An address writes odd letters as "%23": such a branch is found by its name instead.
+        "tree" if !rest.contains(['%', ' ']) => GitPlace::Branch(rest),
+        "commit" => {
+            let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+            (first.len() == 40 && first.bytes().all(hex)).then_some(GitPlace::Commit(first))?
+        }
+        _ => return None,
+    };
+    Some((repo, place))
+}
+
 /// When a connected repo's webhook last delivered and last failed, in milliseconds since 1970.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HookHealth {
