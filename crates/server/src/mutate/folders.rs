@@ -181,7 +181,7 @@ impl Write {
         if !self.folder(id).await?.0.archived {
             return Err(reject(RejectCode::Invalid));
         }
-        let gone = files::Gone::with_folder(&mut self.tx, id).await?;
+        let gone = files::Gone::with_folder(&mut self.tx, id, None).await?;
         self.erase(&gone).await
     }
 

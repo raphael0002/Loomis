@@ -238,7 +238,7 @@ impl Picker {
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Add a time"));
         if let Some(minute) = minute {
             field.update(cx, |field, cx| {
-                field.set_value(day_clock_text(minute), window, cx)
+                field.set_value(day_clock_text(minute), window, cx);
             });
         }
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {

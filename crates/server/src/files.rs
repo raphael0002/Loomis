@@ -58,7 +58,7 @@ pub(crate) use search::{question, search};
 pub use store::{FileStore, StoreError};
 pub(crate) use store::{Held, Received, Sha};
 pub use work::run_due_file_work;
-pub(crate) use work::{Gone, erase, erase_trash, work};
+pub(crate) use work::{Gone, erase, erase_trash, trashed_folders, work};
 
 use self::{
     engine::{Wish, sha, store_failure},

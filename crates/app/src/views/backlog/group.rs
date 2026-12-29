@@ -88,20 +88,26 @@ pub(super) fn render(
         .children(add)
         .children(ui::corners(14., page.b1, page.bg))
         .when(may.0, |card| {
+            let theirs = own.clone();
             card.drag_over::<DraggedCard>(move |card, dragged, _, _| {
-                if own.contains(&dragged.id) {
+                if theirs.contains(&dragged.id) {
                     card
                 } else {
                     card.border_color(ink)
                 }
             })
-            .on_drop::<DraggedCard>(cx.listener(move |this, card, _, cx| {
-                let to = Place {
-                    sprint: id,
-                    before: None,
-                };
-                this.drop_items(card, to, cx);
-            }))
+            .on_drop::<DraggedCard>(cx.listener(
+                move |this, card: &DraggedCard, _, cx| {
+                    let to = Place {
+                        sprint: id,
+                        before: None,
+                    };
+                    // Let go beside the tasks of its own group, it stays where it was.
+                    if !own.contains(&card.id) {
+                        this.drop_items(card, to, cx);
+                    }
+                },
+            ))
         });
     motion::rise_over(("backlog-group-in", at), card, 0, motion::RISE).into_any_element()
 }

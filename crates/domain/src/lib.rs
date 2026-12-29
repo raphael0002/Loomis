@@ -64,8 +64,8 @@ pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
     SprintPoints, backlog_rank, behind_tenths, can_complete, cycle_dates, cycle_goal, cycle_name,
     held_days, ideal_remaining, ideal_tenths, in_backlog, next_sprint_start, over_capacity,
-    overlaps, phase, plan_target, rounded_percent, sprint_day, sprints_left, unfinished,
-    velocity_tenths,
+    overlaps, phase, plan_target, rounded_percent, running_since, sprint_day, sprints_left,
+    unfinished, velocity_tenths,
 };
 pub use day::{Day, parse_day};
 pub use error::DomainError;

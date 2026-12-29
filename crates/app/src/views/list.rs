@@ -39,7 +39,12 @@ use super::{
     sprints::kit::nothing,
     view_bar::{self, ViewState, facets},
 };
-use crate::{components::menu::row, icons::Icon, spots, theme, ui, ui::tokens};
+use crate::{
+    components::menu::row,
+    icons::Icon,
+    spots, theme,
+    ui::{self, Clickable as _, tokens},
+};
 use columns::Columns;
 pub(super) use columns::plan_names;
 
@@ -1415,7 +1420,7 @@ fn check_box(
         .debug_selector(move || selector.clone())
         .aria_label(label)
         .aria_toggled(ticked)
-        .cursor_pointer()
+        .clickable()
 }
 
 /// The 16 px box alone, for rows that carry the check role themselves (the Filter menu).
@@ -1696,7 +1701,7 @@ fn cell(
         .justify_center()
         .rounded(px(4.))
         .relative()
-        .cursor_pointer()
+        .clickable()
         .on_click(cx.listener(move |this, _, window, cx| {
             // The row underneath would open the panel too.
             cx.stop_propagation();

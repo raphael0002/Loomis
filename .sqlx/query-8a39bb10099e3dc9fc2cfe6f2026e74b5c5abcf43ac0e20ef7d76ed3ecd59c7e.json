@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, a.filename, a.size, a.mime, c.kind AS \"kind?\", a.project_id, a.issue_id,\n                  a.channel_id, a.message_id, a.uploader_id, a.archived_by,\n                  (extract(epoch FROM a.created_at) * 1000)::bigint AS \"created_ms!\",\n                  (extract(epoch FROM a.archived_at) * 1000)::bigint AS archived_ms\n           FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content\n           WHERE (a.project_id = ANY($1) OR a.channel_id = ANY($2))\n             AND (a.archived_at IS NOT NULL) = ($3 = 'trash')\n             AND ($3 <> 'unsent' OR (a.channel_id IS NOT NULL AND a.message_id IS NULL))\n             AND ($3 <> 'failed' OR c.picture = 'failed' OR c.words = 'failed')\n             AND ($4 = '' OR strpos(lower(a.filename), $4) > 0)\n             AND ($5::text IS NULL OR c.kind = $5)\n             AND ($6::uuid IS NULL OR a.project_id = $6)\n             AND ($7::uuid IS NULL OR a.uploader_id = $7)\n             AND ($8::integer IS NULL OR a.created_at > now() - make_interval(days => $8))\n           ORDER BY CASE WHEN $3 = 'largest' THEN a.size END DESC,\n                    COALESCE(a.archived_at, a.created_at) DESC, a.id DESC\n           LIMIT $9 OFFSET $10",
+  "query": "SELECT a.id, a.filename, a.size, a.mime, c.kind AS \"kind?\", a.project_id, a.issue_id,\n                  a.channel_id, a.message_id, a.uploader_id, a.archived_by,\n                  (extract(epoch FROM a.created_at) * 1000)::bigint AS \"created_ms!\",\n                  -- One that is in the trash with its folder has no time of its own.\n                  (extract(epoch FROM CASE WHEN $3 = 'trash'\n                       THEN COALESCE(a.archived_at, a.created_at) END) * 1000)::bigint\n                      AS archived_ms\n           FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content\n           WHERE (a.project_id = ANY($1) OR a.channel_id = ANY($2))\n             AND (a.archived_at IS NOT NULL OR COALESCE(a.folder_id = ANY($11), false))\n                 = ($3 = 'trash')\n             AND ($3 <> 'unsent' OR (a.channel_id IS NOT NULL AND a.message_id IS NULL))\n             AND ($3 <> 'failed' OR c.picture = 'failed' OR c.words = 'failed')\n             AND ($4 = '' OR strpos(lower(a.filename), $4) > 0)\n             AND ($5::text IS NULL OR c.kind = $5)\n             AND ($6::uuid IS NULL OR a.project_id = $6)\n             AND ($7::uuid IS NULL OR a.uploader_id = $7)\n             AND ($8::integer IS NULL OR a.created_at > now() - make_interval(days => $8))\n           ORDER BY CASE WHEN $3 = 'largest' THEN a.size END DESC,\n                    COALESCE(a.archived_at, a.created_at) DESC, a.id DESC\n           LIMIT $9 OFFSET $10",
   "describe": {
     "columns": [
       {
@@ -148,7 +148,8 @@
         "Uuid",
         "Int4",
         "Int8",
-        "Int8"
+        "Int8",
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -167,5 +168,5 @@
       null
     ]
   },
-  "hash": "e6df9699215a244a5cbf5f75b6fd432c4e0aba760e866b25f3be06f738a110a3"
+  "hash": "8a39bb10099e3dc9fc2cfe6f2026e74b5c5abcf43ac0e20ef7d76ed3ecd59c7e"
 }

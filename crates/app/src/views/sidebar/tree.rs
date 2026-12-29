@@ -1,5 +1,5 @@
-//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to Board, Timeline,
-//! Sprints, Backlog, Milestones & releases, Documents, GitHub, Time & budget and Reports, then its milestones. Right opens
+//! The workspace's projects as a tree (`Sidebar.dc.html:37`): each opens to its pages, then its
+//! milestones. Right opens
 //! a project from the keyboard, Left closes it.
 use crate::keys::hint;
 use crate::ui::Clickable as _;
@@ -29,12 +29,11 @@ use crate::{
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    /// The board or list, whichever the header's tab last chose.
+    /// The board or list, whichever the tabs last chose.
     Board,
     Timeline,
-    Sprints,
-    /// Opens Sprints until the Backlog page lands (UX-06 step 6).
     Backlog,
+    Sprints,
     /// The milestones and releases.
     Planned,
     Docs,
@@ -399,8 +398,8 @@ fn pages(
     let list = [
         (Page::Board, "Board"),
         (Page::Timeline, "Timeline"),
-        (Page::Sprints, "Sprints"),
         (Page::Backlog, "Backlog"),
+        (Page::Sprints, "Sprints"),
         (Page::Planned, "Milestones & releases"),
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),

@@ -351,11 +351,11 @@ impl Workspace {
             let done = |this: &mut Self, hits: Option<protocol::FileHits>, cx: &mut Context<_>| {
                 if let Some(shown) = &mut this.palette {
                     shown.looking = None;
-                    shown.found = hits.map(|hits| hits.hits).unwrap_or_default();
+                    shown.found = hits.map_or_else(Vec::new, |hits| hits.hits);
                     this.refresh_palette(cx);
                 }
             };
-            self.look_in_files(asked, done, cx)
+            Self::look_in_files(asked, done, cx)
         });
         if let Some(shown) = &mut self.palette {
             shown.found.clear();

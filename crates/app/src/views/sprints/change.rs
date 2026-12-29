@@ -7,7 +7,7 @@ use std::{collections::HashMap, rc::Rc};
 use domain::{
     CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CycleId, CyclePhase, Day, ProjectId,
     StatusCategory, cycle_dates, cycle_goal, cycle_name, held_days, over_capacity, overlaps,
-    parse_dates, phase,
+    parse_dates,
 };
 use gpui_kit::{
     AnyElement, BoxShadow, ClickEvent, Div, FocusHandle, FontWeight, Role, SharedString, Toggled,
@@ -333,10 +333,11 @@ impl Workspace {
             return self.show_toast("Only project leads can complete sprints.", cx);
         }
         let sprints = self.read_sprints(project);
-        let Some(current) = sprints.current else {
+        let Some(current) = &sprints.current else {
             return self.show_toast("No sprint is running.", cx);
         };
-        let to = sprints.next.map_or(To::Backlog, |next| To::Sprint(next.id));
+        let next = sprints.next.as_ref();
+        let to = next.map_or(To::Backlog, |next| To::Sprint(next.id));
         let chosen = cx.focus_handle().tab_stop(true);
         let complete = cx.focus_handle().tab_stop(true);
         let nothing_left = self.engine.model().unfinished_in(current.id).is_empty();
@@ -475,21 +476,11 @@ impl Workspace {
         let usual = self.velocity_points(sprint.project);
         let model = self.engine.model();
         let day = today();
-        let states: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
         let cycles = model.cycles(sprint.project).into_iter();
-        let coming = cycles.filter(|cycle| {
-            phase(cycle.starts, cycle.ends, cycle.completed, day) == CyclePhase::Upcoming
-        });
+        let coming = cycles.filter(|cycle| model.cycle_phase(cycle, day) == CyclePhase::Upcoming);
         let mut places: Vec<_> = coming
             .map(|cycle| {
-                let points = model
-                    .issues()
-                    .filter(|issue| issue.cycle == Some(cycle.id) && !issue.archived)
-                    .filter(|issue| states.get(&issue.state) != Some(&StatusCategory::Canceled))
-                    .filter_map(|issue| issue.estimate)
-                    .map(u32::from)
-                    .sum::<u32>()
-                    + left;
+                let points = self.planned_in(cycle.id).committed + left;
                 let pace = usual.map_or_else(String::new, |usual| {
                     over_capacity(points, usual).map_or_else(
                         || ", within the usual pace".to_owned(),
@@ -662,13 +653,15 @@ fn ask_text((points, tasks): (u32, usize), open: usize, left: u32) -> String {
 /// The dialog over the dimmed window, while it is open and its sprint still runs.
 pub(in crate::views) fn layer(
     this: &mut Workspace,
+    window: &Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let sprint = this.closing.as_ref()?.sprint;
     let cycle = this.engine.model().cycle(sprint).cloned();
     let Some(cycle) = cycle.filter(|cycle| !cycle.archived && cycle.completed.is_none()) else {
         // Someone else ended it first.
-        this.closing = None;
+        let back = this.closing.take().and_then(|closing| closing.back);
+        super::give_back(back, window, cx);
         return None;
     };
     let (done, open, left) = this.tally(sprint);

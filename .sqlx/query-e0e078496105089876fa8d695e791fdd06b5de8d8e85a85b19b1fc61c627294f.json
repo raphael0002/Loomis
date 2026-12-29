@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE attachments\n               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END,\n                   archived_by = CASE\n                       WHEN $2 AND archived_at IS NULL THEN $3\n                       WHEN $2 THEN archived_by\n                   END\n               WHERE id = $1\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   archived_at IS NOT NULL AS \"archived!\", folder_id",
+  "query": "UPDATE attachments\n               SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END,\n                   archived_by = CASE\n                       WHEN $2 AND archived_at IS NULL THEN $3\n                       WHEN $2 THEN archived_by\n                   END,\n                   folder_id = CASE WHEN $2 OR folder_id <> ALL($4) THEN folder_id END\n               WHERE id = $1\n               RETURNING id, issue_id, project_id AS \"project_id!\", filename, size, mime, uploader_id,\n                   (extract(epoch FROM created_at) * 1000)::bigint AS \"created_ms!\",\n                   archived_at IS NOT NULL AS \"archived!\", folder_id",
   "describe": {
     "columns": [
       {
@@ -108,7 +108,8 @@
       "Left": [
         "Uuid",
         "Bool",
-        "Uuid"
+        "Uuid",
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -124,5 +125,5 @@
       true
     ]
   },
-  "hash": "08aa3abd813bfe35cf5dadda2298069bedd21548a6df9307e275d9e0e3e3ab82"
+  "hash": "e0e078496105089876fa8d695e791fdd06b5de8d8e85a85b19b1fc61c627294f"
 }

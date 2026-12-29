@@ -368,7 +368,7 @@ pub(crate) struct Workspace {
     view: view_bar::ViewState,
     bar: view_bar::Bar,
     /// The tabs under the project's name, and More.
-    layout_tabs: [FocusHandle; project_tabs::TABS.len() + 1],
+    layout_tabs: [FocusHandle; project_tabs::TABS.len()],
     /// The menus of the pages that keep none of their own: the board, the list and Documents.
     page_menu: sprints::menu::Menus,
     panel: Option<panel::Panel>,
@@ -435,6 +435,8 @@ pub(crate) struct Workspace {
     /// The current sprint's progress, the next one and the ended ones, shown instead of the
     /// issues while open.
     sprints: Option<sprints::Screen>,
+    /// The sprints as last read, and from what.
+    sprints_read: sprints::Kept,
     /// The dialogs that start and complete a sprint, over any page.
     starting: Option<sprints::start::Starting>,
     closing: Option<sprints::change::Closing>,
@@ -603,8 +605,7 @@ impl Workspace {
             layout: Layout::List,
             view: view_bar::ViewState::default(),
             bar: view_bar::Bar::new(cx),
-            layout_tabs: [(); project_tabs::TABS.len() + 1]
-                .map(|()| cx.focus_handle().tab_stop(true)),
+            layout_tabs: [(); project_tabs::TABS.len()].map(|()| cx.focus_handle().tab_stop(true)),
             page_menu: sprints::menu::Menus::default(),
             panel: None,
             comments: HashMap::new(),
@@ -640,6 +641,7 @@ impl Workspace {
             github_connect: None,
             backlog: None,
             sprints: None,
+            sprints_read: sprints::Kept::default(),
             starting: None,
             closing: None,
             finished: None,
@@ -2332,7 +2334,7 @@ impl Render for Workspace {
             .children(self.dialog_layer())
             .children(chat::popups(self, window, cx).into_iter().flatten())
             .children(thread::layer(self, window))
-            .children(sprints::change::layer(self, cx))
+            .children(sprints::change::layer(self, window, cx))
             .children(sprints::start::layer(self, window, cx))
             .children(sprints::finished::layer(self, window, cx))
             .children(milestones::layer(self, window, cx))

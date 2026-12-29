@@ -66,6 +66,10 @@ struct Choice {
     names: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent thing about the poll"
+)]
 pub(super) struct Shown {
     choices: Vec<Choice>,
     many: bool,
@@ -159,7 +163,6 @@ impl Workspace {
     }
 
     fn poll_option(
-        &mut self,
         at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -193,7 +196,7 @@ impl Workspace {
             )];
         let mut options = Vec::new();
         for at in 0..POLL_OPTIONS_MIN {
-            let (option, heard) = self.poll_option(at, window, cx);
+            let (option, heard) = Self::poll_option(at, window, cx);
             options.push(option);
             events.push(heard);
         }
@@ -230,7 +233,7 @@ impl Workspace {
         let count = dialog.options.len();
         let full = |option: &Entity<InputState>| !option.read(cx).value().trim().is_empty();
         if count < POLL_OPTIONS_MAX && dialog.options.iter().all(full) {
-            let (option, heard) = self.poll_option(count, window, cx);
+            let (option, heard) = Self::poll_option(count, window, cx);
             if let Some(dialog) = self.polling() {
                 dialog.options.push(option);
                 dialog.events.push(heard);
@@ -501,6 +504,40 @@ fn option_row(
         })
 }
 
+/// How the poll being made is answered.
+fn rules(dialog: &Dialog, page: &PageColors, cx: &mut Context<Workspace>) -> [AnyElement; 2] {
+    let many = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        if let Some(dialog) = this.polling() {
+            dialog.many = !dialog.many;
+            cx.notify();
+        }
+    };
+    let secret = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        if let Some(dialog) = this.polling() {
+            dialog.secret = !dialog.secret;
+            cx.notify();
+        }
+    };
+    let many = setting(
+        ("poll-many", dialog.many),
+        ("Several answers", "People can choose more than one option."),
+        page,
+        many,
+        cx,
+    );
+    let secret = setting(
+        ("poll-secret", dialog.secret),
+        (
+            "Hide names",
+            "Everyone sees the numbers, nobody sees who chose what.",
+        ),
+        page,
+        secret,
+        cx,
+    );
+    [many.into_any_element(), secret.into_any_element()]
+}
+
 /// The dialog that makes a poll, over the page.
 pub(super) fn layer(
     this: &mut Workspace,
@@ -528,18 +565,6 @@ pub(super) fn layer(
         };
         kit::button("poll-no-end", "No end time", &page, press, cx).child("No end time")
     });
-    let many = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-        if let Some(dialog) = this.polling() {
-            dialog.many = !dialog.many;
-            cx.notify();
-        }
-    };
-    let secret = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-        if let Some(dialog) = this.polling() {
-            dialog.secret = !dialog.secret;
-            cx.notify();
-        }
-    };
     let foot = div()
         .flex()
         .justify_end()
@@ -559,23 +584,7 @@ pub(super) fn layer(
             "Options",
             div().flex().flex_col().gap(px(6.)).children(options),
         ))
-        .child(setting(
-            ("poll-many", dialog.many),
-            ("Several answers", "People can choose more than one option."),
-            &page,
-            many,
-            cx,
-        ))
-        .child(setting(
-            ("poll-secret", dialog.secret),
-            (
-                "Hide names",
-                "Everyone sees the numbers, nobody sees who chose what.",
-            ),
-            &page,
-            secret,
-            cx,
-        ))
+        .children(rules(dialog, &page, cx))
         .child(labelled(
             "Ends",
             div()

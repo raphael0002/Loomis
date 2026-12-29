@@ -699,6 +699,16 @@ impl Element for Line {
     }
 }
 
+/// What the pointer learns over the parts that answer a press.
+fn told(pressed: &[(Range<usize>, Mark)]) -> Vec<(Range<usize>, SharedString)> {
+    let told = pressed.iter().filter_map(|(range, mark)| match mark {
+        Mark::Words(url) => Some((range.clone(), url.clone().into())),
+        Mark::Hidden(_) => Some((range.clone(), "Click to show".into())),
+        _ => None,
+    });
+    told.collect()
+}
+
 fn draw_line(id: impl Into<ElementId>, rich: &Rich, drawn: &Drawn<'_>) -> Div {
     let page = drawn.page;
     let closed: Vec<&(Range<usize>, usize)> = rich
@@ -772,14 +782,7 @@ fn draw_line(id: impl Into<ElementId>, rich: &Rich, drawn: &Drawn<'_>) -> Div {
         .map(|(at, which)| (at.clone(), Mark::Hidden(*which)));
     pressed.extend(hidden);
     let ranges = pressed.iter().map(|(range, _)| range.clone()).collect();
-    let told: Vec<(Range<usize>, SharedString)> = pressed
-        .iter()
-        .filter_map(|(range, mark)| match mark {
-            Mark::Words(url) => Some((range.clone(), url.clone().into())),
-            Mark::Hidden(_) => Some((range.clone(), "Click to show".into())),
-            _ => None,
-        })
-        .collect();
+    let told = told(&pressed);
     let open = Rc::clone(&drawn.open);
     let mut text = InteractiveText::new(id, text).on_click(ranges, move |at, window, cx| {
         if let Some((_, mark)) = pressed.get(at) {

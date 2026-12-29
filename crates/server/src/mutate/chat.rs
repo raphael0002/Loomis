@@ -148,7 +148,7 @@ impl Write {
         Ok(place)
     }
 
-    async fn message(&mut self, id: MessageId) -> Result<Said, MutationError> {
+    pub(super) async fn message(&mut self, id: MessageId) -> Result<Said, MutationError> {
         let found = sqlx::query!(
             r#"SELECT channel_id, author_id, number, thread_id, deleted_by,
                    event,

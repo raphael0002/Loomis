@@ -148,6 +148,34 @@ fn unread_dot(p: &Palette) -> Div {
         .border_color(tokens::sidebar(p.mode).bg)
 }
 
+/// How the Inbox and the Chat are named, by whether something is unread there.
+const fn told(inbox: bool, chat: bool) -> [&'static str; 2] {
+    [
+        if inbox {
+            "Inbox, unread, G then I"
+        } else {
+            "Inbox, G then I"
+        },
+        if chat {
+            "Chat, unread, G then C"
+        } else {
+            "Chat, G then C"
+        },
+    ]
+}
+
+fn people(on: bool, stop: &FocusHandle, p: &Palette) -> Stateful<Div> {
+    let button = button(
+        "rail-people",
+        "People, G then P",
+        Icon::NavMembers,
+        on,
+        stop,
+        p,
+    );
+    button.on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWork), cx))
+}
+
 /// The main pages, one Tab stop.
 fn pages(
     this: &Workspace,
@@ -158,17 +186,10 @@ fn pages(
     let stops = page_stops(this, &this.sidebar.rail_pages, window);
     let counts = this.waiting_counts();
     let (unread, to_me) = (counts.activity > 0, counts.to_me > 0);
-    let people = this.has_work_page().then(|| {
-        button(
-            "rail-people",
-            "People, G then P",
-            Icon::NavMembers,
-            this.work.is_some(),
-            &stops[PEOPLE_PAGE],
-            p,
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWork), cx))
-    });
+    let told = told(unread, to_me);
+    let people = this
+        .has_work_page()
+        .then(|| people(this.work.is_some(), &stops[PEOPLE_PAGE], p));
     let nav = [
         button(
             "rail-home",
@@ -181,11 +202,7 @@ fn pages(
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHome), cx)),
         button(
             "rail-inbox",
-            if unread {
-                "Inbox, unread, G then I"
-            } else {
-                "Inbox, G then I"
-            },
+            told[0],
             Icon::Inbox,
             this.on_inbox(),
             &stops[1],
@@ -195,11 +212,7 @@ fn pages(
         .when(unread, |b| b.child(unread_dot(p))),
         button(
             "rail-chat",
-            if to_me {
-                "Chat, unread, G then C"
-            } else {
-                "Chat, G then C"
-            },
+            told[1],
             Icon::Chat,
             this.on_chat(),
             &stops[2],

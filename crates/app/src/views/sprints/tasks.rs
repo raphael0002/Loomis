@@ -173,7 +173,8 @@ impl Workspace {
         let Some((cycle, name)) = self
             .read_sprints(project)
             .current
-            .map(|sprint| (sprint.id, sprint.name))
+            .as_ref()
+            .map(|sprint| (sprint.id, sprint.name.clone()))
         else {
             return;
         };
@@ -235,7 +236,11 @@ pub(super) fn add_rows(this: &Workspace, slot: Option<usize>) -> Vec<Row> {
     let Some(project) = this.selected else {
         return Vec::new();
     };
-    let current = this.read_sprints(project).current.map(|sprint| sprint.id);
+    let current = this
+        .read_sprints(project)
+        .current
+        .as_ref()
+        .map(|sprint| sprint.id);
     let model = this.engine.model();
     let states: std::collections::HashMap<_, _> =
         model.states().map(|s| (s.id, s.category)).collect();
@@ -256,7 +261,7 @@ pub(super) fn add_rows(this: &Workspace, slot: Option<usize>) -> Vec<Row> {
     waiting.sort_by(|a, b| {
         (backlog_rank(a.priority), &a.sort_key).cmp(&(backlog_rank(b.priority), &b.sort_key))
     });
-    let open = open_sprints(&model.cycles(project), today());
+    let open = open_sprints(&model.cycles(project));
     let unplanned = waiting
         .iter()
         .filter(|issue| !issue.cycle.is_some_and(|cycle| open.contains(&cycle)))

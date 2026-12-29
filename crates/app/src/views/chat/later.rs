@@ -5,8 +5,8 @@ use std::rc::Rc;
 use client::now_ms;
 use domain::{Day, LATER_MAX_MS, MessageId, Moment, parse_clock, parse_moment};
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Role, SharedString, Window, div, prelude::*,
-    transparent_black,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, Role, SharedString, Window, div,
+    prelude::*, transparent_black,
 };
 use protocol::{Op, ScheduledMessageRow};
 
@@ -152,6 +152,11 @@ impl Workspace {
         let op = self.written(place, cx)?;
         let alone = matches!(&op, Op::PostMessage { files, card: None, reply_to: None, .. }
             if files.is_empty());
+        if matches!(&op, Op::PostMessage { shout: Some(_), .. }) {
+            let text = "@everyone and @here only work in a message sent now.";
+            self.show_toast(text, cx);
+            return None;
+        }
         if !alone {
             let text = "Only words can wait. Take off the files, the task or the reply first.";
             self.show_toast(text, cx);
@@ -244,6 +249,12 @@ impl Workspace {
             return;
         }
         let place = (row.channel, row.thread);
+        if self.engine.model().channel(row.channel).is_none() {
+            cx.write_to_clipboard(ClipboardItem::new_string(row.text));
+            let text = "You are no longer in that conversation. What you wrote is copied: paste \
+                        it somewhere else.";
+            return self.show_toast(text, cx);
+        }
         match row.thread {
             Some(first) => self.go_to_message(first, window, cx),
             None => self.open_channel(row.channel, window, cx),
@@ -420,7 +431,8 @@ fn row_tools(id: MessageId, p: &Palette, cx: &mut Context<Workspace>) -> Div {
         move |this, _, cx| this.drop_scheduled(id, cx),
         cx,
     );
-    let tools = [now, time, edit, drop].map(|tool| tool.size(px(26.)));
+    let tools = vec![now, time, edit, drop];
+    let tools = tools.into_iter().map(|tool| tool.size(px(26.)));
     div().ml(px(-6.)).flex().gap(px(2.)).children(tools)
 }
 

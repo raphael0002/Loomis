@@ -111,8 +111,7 @@ internal fun sprintDays(starts: Int, ends: Int): String {
 
 internal fun daysLeft(ends: Int, today: Int): String = when (val left = ends - today) {
     0 -> "Last day"
-    1 -> "1 day left"
-    else -> "$left days left"
+    else -> if (left > 0) "${count(left, "day")} left" else "${count(-left, "day")} over"
 }
 
 /** "12 points" or "3 tasks", whichever the work is measured in. */

@@ -544,7 +544,7 @@ pub(super) fn render(
     let known = |id: &RepoId| repos.iter().any(|repo| repo.id == *id);
     screen.rows.retain(|id, _| known(id));
     screen.repo = screen.repo.filter(known);
-    let header = project_header::top(this, project, ("github-team", None), window, &p, cx);
+    let header = project_header::top(this, project, ("github-team", None), &p, cx);
     let connected = !repos.is_empty();
     let width = this.page_width(window);
     let lists = activity::render(this, project, may, window, &p, cx)?;

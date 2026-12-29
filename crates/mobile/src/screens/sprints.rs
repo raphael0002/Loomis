@@ -5,7 +5,7 @@ use client::{Insights, InsightsOf};
 use domain::{
     Action, BacklogOrder, CycleId, CyclePhase, Day, ProjectId, REVIEW_STATE, SprintPoints,
     StatusCategory, UserId, behind_tenths, held_days, ideal_tenths, in_backlog, next_sprint_start,
-    over_capacity, phase, plan_target, rounded_percent, sprint_day, unfinished, velocity_tenths,
+    over_capacity, plan_target, rounded_percent, sprint_day, unfinished, velocity_tenths,
 };
 use protocol::{CycleDay, CycleRow, IssueRow};
 
@@ -91,7 +91,7 @@ impl View<'_> {
     }
 
     pub(crate) fn phase(&self, cycle: &CycleRow) -> CyclePhase {
-        phase(cycle.starts, cycle.ends, cycle.completed, self.today)
+        self.model.cycle_phase(cycle, self.today)
     }
 
     /// The days a new sprint gets: two weeks from the first free one.

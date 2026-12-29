@@ -948,10 +948,18 @@ impl Workspace {
     pub(super) fn open_told(&mut self, about: Told, window: &mut Window, cx: &mut Context<Self>) {
         front::bring(window, cx);
         match about {
-            Told::Notice(id) => self.open_notification(id, window, cx),
+            Told::Notice(id) => {
+                let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_notification(id, window, cx);
+                };
+                self.after_unsaved(open, window, cx);
+            }
             Told::Message(id) => {
-                self.open_chat(window, cx);
-                self.go_to_message(id, window, cx);
+                let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_chat(window, cx);
+                    this.go_to_message(id, window, cx);
+                };
+                self.after_unsaved(open, window, cx);
             }
             Told::Loomis => {}
         }

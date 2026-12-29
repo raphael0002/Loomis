@@ -208,7 +208,7 @@ impl Workspace {
         }
     }
 
-    fn ask_empty_trash(&mut self, trash: FileShare, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_empty_trash(trash: FileShare, window: &mut Window, cx: &mut Context<Self>) {
         let question = Question {
             title: "Empty the trash?".to_owned(),
             text: format!(
@@ -430,8 +430,8 @@ fn tiles(totals: &FileTotals, page: &PageColors, cx: &mut Context<Workspace>) ->
     );
     let trash = totals.trash;
     let emptied = (trash.files > 0).then(|| {
-        let press = move |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
-            this.ask_empty_trash(trash, window, cx);
+        let press = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+            Workspace::ask_empty_trash(trash, window, cx);
         };
         kit::button("files-empty-trash", "Empty the trash", page, press, cx)
             .h(px(30.))

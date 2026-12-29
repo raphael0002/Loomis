@@ -64,7 +64,7 @@ impl Section {
 
     const fn shelf(self) -> Option<Shelf> {
         match self {
-            Self::Own(shelf) => Some(shelf),
+            Self::Own(of) => Some(of),
             _ => None,
         }
     }
@@ -179,8 +179,8 @@ impl Listed {
             Section::Directs => "Direct messages".to_owned(),
             Section::More => "More channels".to_owned(),
             Section::Voice => "Voice".to_owned(),
-            Section::Own(shelf) => {
-                let own = self.own.iter().find(|(of, ..)| *of == shelf);
+            Section::Own(spot) => {
+                let own = self.own.iter().find(|(of, ..)| *of == spot);
                 own.map_or_else(String::new, |(_, name, _)| name.clone())
             }
         }
@@ -192,8 +192,8 @@ impl Listed {
             Section::Directs => &self.directs,
             Section::More => &self.more,
             Section::Voice => &self.voice,
-            Section::Own(shelf) => {
-                let own = self.own.iter().find(|(of, ..)| *of == shelf);
+            Section::Own(spot) => {
+                let own = self.own.iter().find(|(of, ..)| *of == spot);
                 own.map_or(&[], |(.., entries)| entries)
             }
         }
@@ -438,9 +438,9 @@ fn channels(
         };
         let empty = rows.is_empty() && section.shelf().is_some() && unfolded;
         let hint = empty.then(|| groups::hint(&tokens::page(p.mode)));
-        let head = section_head(section, name, unfolded, may_start, p, cx);
+        let head = section_head(section, &name, unfolded, may_start, p, cx);
         let part = div().pb(px(10.)).child(head).children(rows).children(hint);
-        groups::takes(part, section.key(), (section.shelf(), None), p, cx).into_any_element()
+        groups::takes(part, &section.key(), (section.shelf(), None), p, cx).into_any_element()
     });
     decisions
         .map(IntoElement::into_any_element)
@@ -461,7 +461,7 @@ fn tab_stop(chat: &super::Chat, window: &Window) -> Option<ChannelId> {
 
 fn section_head(
     section: Section,
-    name: String,
+    name: &str,
     open: bool,
     may_start: bool,
     p: &Palette,
@@ -481,7 +481,7 @@ fn section_head(
                 .id(selector)
                 .debug_selector(move || key)
                 .role(Role::Button)
-                .aria_label(name.clone())
+                .aria_label(name.to_owned())
                 .min_w_0()
                 .aria_expanded(open)
                 .tab_index(0)
@@ -501,7 +501,7 @@ fn section_head(
                 .hover(move |button| button.text_color(page.tx2))
                 .focus_visible(|button| button.border_color(tokens::FOCUS_RING))
                 .on_click(cx.listener(move |this, _, _, cx| this.fold_section(section, cx)))
-                .child(div().min_w_0().truncate().child(name.clone()))
+                .child(div().min_w_0().truncate().child(name.to_owned()))
                 .child(motion::fold(SharedString::from(fold), open, 11., page.mu)),
         )
         .child(div().flex_1())
@@ -548,6 +548,31 @@ fn section_head(
                 )
             },
         )
+}
+
+/// What a row says after its name: words not sent yet, that it is muted, a call going on.
+fn signs(entry: &Entry, open: bool, page: &PageColors) -> [Option<Div>; 3] {
+    // The open one shows the text itself.
+    let draft = (entry.draft && !open).then(|| {
+        div()
+            .debug_selector(|| "channel-draft".to_owned())
+            .flex_none()
+            .child(ui::icon(Icon::Edit, 12., page.mu))
+    });
+    let muted = entry.muted.then(|| {
+        div()
+            .flex_none()
+            .text_size(px(11.5))
+            .text_color(page.mu)
+            .child("Muted")
+    });
+    let calls = (entry.other.is_some() && !entry.talking.is_empty()).then(|| {
+        div()
+            .debug_selector(|| "channel-calls".to_owned())
+            .flex_none()
+            .child(ui::icon(Icon::Phone, 13., page.ok_fg))
+    });
+    [draft, muted, calls]
 }
 
 fn row(
@@ -642,28 +667,7 @@ fn row(
                 .when(entry.kind == ChannelKind::Client, |row| {
                     row.child(client_pill("Client", &page).h(px(18.)).text_size(px(11.)))
                 })
-                // The open one shows the text itself.
-                .when(entry.draft && !open, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(|| "channel-draft".to_owned())
-                            .flex_none()
-                            .child(ui::icon(Icon::Edit, 12., page.mu)),
-                    )
-                })
-                .when(entry.muted, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.5))
-                            .text_color(page.mu)
-                            .child("Muted"),
-                    )
-                })
-                .when(entry.other.is_some() && !entry.talking.is_empty(), |row| {
-                    let sign = div().debug_selector(|| "channel-calls".to_owned());
-                    row.child(sign.flex_none().child(ui::icon(Icon::Phone, 13., page.ok_fg)))
-                })
+                .children(signs(entry, open, &page).into_iter().flatten())
                 .children(places(entry, &page))
                 .when(unread, |row| row.child(badge(entry, &page)))
                 .when(voice, |row| row.child(only_chat(entry, p, cx))),

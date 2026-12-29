@@ -76,14 +76,27 @@ pub enum CyclePhase {
     Ended,
 }
 
-/// A completed cycle has ended, whatever its days.
-pub fn phase(starts: Day, ends: Day, completed: Option<Day>, today: Day) -> CyclePhase {
-    if completed.is_some() || today > ends {
+/// The first day of the cycle that runs on `today`: of those that have begun and nobody completed,
+/// given with their first days, the oldest. It runs past its last day, until someone completes it.
+pub fn running_since(
+    cycles: impl IntoIterator<Item = (Day, Option<Day>)>,
+    today: Day,
+) -> Option<Day> {
+    let open = cycles.into_iter().filter(|(_, done)| done.is_none());
+    open.map(|(starts, _)| starts)
+        .filter(|starts| *starts <= today)
+        .min()
+}
+
+/// Where a cycle stands beside the one that is `running` since a day. Cycles share no day, so its
+/// first one tells which that is.
+pub fn phase(starts: Day, completed: Option<Day>, running: Option<Day>) -> CyclePhase {
+    if completed.is_some() {
         CyclePhase::Ended
-    } else if today < starts {
-        CyclePhase::Upcoming
-    } else {
+    } else if running == Some(starts) {
         CyclePhase::Current
+    } else {
+        CyclePhase::Upcoming
     }
 }
 

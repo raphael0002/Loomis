@@ -1,10 +1,10 @@
 //! The dialog that starts a sprint: its name, its goal and its last day, with the work planned
 //! into it against what the team usually finishes.
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 use domain::{
-    CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CycleId, CyclePhase, Day, ProjectId, StatusCategory,
-    cycle_goal, cycle_name, over_capacity, parse_day, phase,
+    CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CycleId, CyclePhase, Day, ProjectId, SprintPoints,
+    StatusCategory, cycle_goal, cycle_name, over_capacity, parse_day,
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FocusHandle, Focusable as _, FontWeight, Role, SharedString,
@@ -68,7 +68,7 @@ impl Workspace {
         let (model, day) = (self.engine.model(), today());
         let cycles = model.cycles(project).into_iter();
         cycles
-            .filter(|cycle| phase(cycle.starts, cycle.ends, cycle.completed, day) == wanted)
+            .filter(|cycle| model.cycle_phase(cycle, day) == wanted)
             .min_by_key(|cycle| cycle.starts)
             .map(|cycle| cycle.id)
     }
@@ -255,7 +255,7 @@ impl Workspace {
                 return cx.notify();
             }
         };
-        let (planned, _) = self.planned_in(id);
+        let planned = self.planned_in(id).committed;
         let name = patch.name.clone().filter(|name| !name.is_empty());
         let name = name.or_else(|| self.engine.model().cycle(id).map(sprint_name));
         let text = format!(
@@ -270,22 +270,18 @@ impl Workspace {
     }
 
     /// The points and the tasks planned into sprint `id`.
-    fn planned_in(&self, id: CycleId) -> (u32, usize) {
+    pub(super) fn planned_in(&self, id: CycleId) -> SprintPoints {
         let model = self.engine.model();
-        let canceled: HashSet<_> = model
-            .states()
-            .filter(|state| state.category == StatusCategory::Canceled)
-            .map(|state| state.id)
-            .collect();
-        let held = model.issues().filter(|issue| {
-            issue.cycle == Some(id)
-                && !issue.archived
-                && issue.parent.is_none()
-                && !canceled.contains(&issue.state)
-        });
-        held.fold((0, 0), |(points, tasks), issue| {
-            (points + u32::from(issue.estimate.unwrap_or(0)), tasks + 1)
-        })
+        let states: HashMap<_, _> = model.states().map(|s| (s.id, s.category)).collect();
+        let mut sums = SprintPoints::default();
+        for issue in model.issues() {
+            if issue.cycle == Some(id) && !issue.archived {
+                let category = states.get(&issue.state).copied();
+                let category = category.unwrap_or(StatusCategory::Todo);
+                sums.add(category, false, issue.estimate);
+            }
+        }
+        sums
     }
 }
 
@@ -299,11 +295,13 @@ pub(in crate::views) fn layer(
     let cycle = this.engine.model().cycle(id).cloned();
     let Some(cycle) = cycle.filter(|cycle| !cycle.archived && cycle.completed.is_none()) else {
         // Someone else removed it first.
-        this.starting = None;
+        let back = this.starting.take().and_then(|starting| starting.back);
+        super::give_back(back, window, cx);
         return None;
     };
     let usual = this.read_sprints(cycle.project).velocity.map(whole);
-    let (points, tasks) = this.planned_in(id);
+    let sums = this.planned_in(id);
+    let (points, tasks) = (sums.committed, sums.tasks);
     let dialog = this.starting.as_ref()?;
     let p = theme::palette(cx);
     let page = tokens::page(p.mode);
@@ -389,7 +387,7 @@ fn heading(title: &str, day: Day, page: &PageColors) -> Stateful<Div> {
 }
 
 /// What is planned into it, and whether that is more than usual. Too much is said, not refused.
-fn work(points: u32, tasks: usize, usual: Option<u32>, page: &PageColors) -> Stateful<Div> {
+fn work(points: u32, tasks: u32, usual: Option<u32>, page: &PageColors) -> Stateful<Div> {
     let tasks = match tasks {
         1 => "1 task".to_owned(),
         tasks => format!("{tasks} tasks"),

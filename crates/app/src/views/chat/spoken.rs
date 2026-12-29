@@ -169,7 +169,7 @@ impl Workspace {
         let looks = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK).await;
-                let goes_on = this.update(cx, |this, cx| this.look_at_talk(cx));
+                let goes_on = this.update(cx, Self::look_at_talk);
                 if !matches!(goes_on, Ok(true)) {
                     return;
                 }
@@ -376,15 +376,20 @@ impl Workspace {
         if !self.mutate(op, cx) {
             return;
         }
+        let send = self.chat.as_mut().map(|chat| chat.place(SEND, cx));
         self.end_talk();
         if let Some(chat) = &mut self.chat {
             chat.log(side_of(place)).to_end();
         }
-        self.write_message(side_of(place), window, cx);
+        // Whoever went on elsewhere meanwhile keeps the keyboard there.
+        let free = window.focused(cx).is_none_or(|focus| Some(focus) == send);
+        if free && self.chat_shown() {
+            self.write_message(side_of(place), window, cx);
+        }
     }
 
     /// Stops what is heard and remembers where.
-    fn quiet_voice(&mut self) {
+    pub(super) fn quiet_voice(&mut self) {
         let Some(voice) = self.voice() else {
             return;
         };
@@ -825,7 +830,7 @@ fn recording(
         .rounded_full()
         .bg(page.bad_fg)
         // On and off once a second.
-        .opacity(if ms / 500 % 2 == 0 { 1. } else { 0.35 });
+        .opacity(if (ms / 500).is_multiple_of(2) { 1. } else { 0.35 });
     let time = div()
         .id("chat-voice-runs")
         .debug_selector(|| "chat-voice-time".to_owned())

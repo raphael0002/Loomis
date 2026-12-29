@@ -39,18 +39,17 @@ pub(super) fn render(
             .into_any_element()
     });
     frame()
-        .child(top(this, project, ("project-people", new), window, p, cx))
+        .child(top(this, project, ("project-people", new), p, cx))
         .child(figures(this, project, p))
         .child(bar)
 }
 
 /// The top of every page of a project: its name with its menu and health, its people, Invite and
-/// the page's own main button, then the tabs.
+/// the page's own main button, then Board and List where its tasks are.
 pub(super) fn top(
     this: &mut Workspace,
     project: ProjectId,
     (people, main): (&'static str, Option<AnyElement>),
-    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -59,7 +58,7 @@ pub(super) fn top(
         .flex_col()
         .gap(px(14.))
         .child(title(this, project, (people, main), p, cx))
-        .child(project_tabs::render(this, window, p, cx))
+        .children(project_tabs::render(this, p, cx))
 }
 
 /// The top of a page of tasks: the title, the figures and the toolbar go in it.
@@ -188,11 +187,24 @@ fn title(
                 .items_center()
                 .gap(px(8.))
                 .child(name_of(name))
+                .children(page_name(this).map(|name| {
+                    let page = tokens::page(p.mode);
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(20.))
+                        .line_height(px(30.))
+                        .text_color(page.mu)
+                        .child(ui::icon(Icon::Chevron, 14., page.mu))
+                        .child(name)
+                }))
                 .children(menu)
                 .children(health.map(|health| health_pill(health, p))),
         )
         .child(
-            // As high as a main button, so the tabs stay in place on a page without one.
+            // As high as a main button, so what is under it stays in place on a page without one.
             div()
                 .flex_none()
                 .h(px(36.))
@@ -203,6 +215,20 @@ fn title(
                 .child(invite)
                 .children(main),
         )
+}
+
+/// What stands beside the project's name on its pages that show no tasks.
+fn page_name(this: &Workspace) -> Option<&'static str> {
+    [
+        (this.timeline.is_some(), "Timeline"),
+        (this.backlog.is_some(), "Backlog"),
+        (this.sprints.is_some(), "Sprints"),
+        (this.milestones.is_some(), "Milestones & releases"),
+        (this.docs.is_some(), "Documents"),
+        (this.github.is_some(), "GitHub"),
+    ]
+    .into_iter()
+    .find_map(|(open, name)| open.then_some(name))
 }
 
 /// The page's name; the commands' popups open under it.

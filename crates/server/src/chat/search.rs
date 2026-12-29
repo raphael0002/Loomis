@@ -79,7 +79,13 @@ async fn ids(
         "SELECT m.id FROM messages m \
          WHERE m.channel_id = ANY($2) AND m.deleted_at IS NULL AND m.event IS NULL \
            AND ($1::text IS NULL OR m.id IN \
-                (SELECT w.message_id FROM message_words w WHERE w.words @@ $1::text::tsquery)) \
+                (SELECT w.message_id FROM message_words w WHERE w.words @@ $1::text::tsquery) \
+                -- A forward of what was deleted since has only its own words left.
+                AND (m.shared_id IS NULL \
+                     OR EXISTS (SELECT FROM messages s \
+                                WHERE s.id = m.shared_id AND s.deleted_at IS NULL) \
+                     OR (to_tsvector('simple', m.body) || to_tsvector('english', m.body)) \
+                        @@ $1::text::tsquery)) \
            AND ($3::uuid IS NULL OR m.author_id = $3) \
            AND (NOT $4 OR EXISTS (SELECT FROM attachments a \
                                   WHERE a.message_id = m.id AND a.archived_at IS NULL)) \

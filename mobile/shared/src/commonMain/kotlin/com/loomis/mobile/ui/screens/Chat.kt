@@ -467,6 +467,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
 
     /** Asks when to send what is written: only words can wait. */
     fun askLater() {
+        if (data?.shout != null && shoutIn(words.text.toString()) != null) return actions.refuse("@everyone and @here only work in a message sent now.")
         if (about != null || linked?.let { it.second in words.text } == true) return actions.refuse("Only words can wait. Take off the task or the reply first.")
         haptics.dragStart()
         sheets.show(ChatOver.Later)

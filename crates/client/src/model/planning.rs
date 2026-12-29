@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use domain::{
-    AttachmentId, CycleId, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind, ProjectId,
-    held_days, issue_labels, milestone_about, milestone_name, overlaps, progress_step, unfinished,
+    AttachmentId, CycleId, CyclePhase, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind,
+    ProjectId, held_days, issue_labels, milestone_about, milestone_name, overlaps, phase,
+    progress_step, running_since, unfinished,
 };
 use protocol::{
     Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
@@ -253,6 +254,14 @@ impl Model {
             .collect();
         cycles.sort_by_key(|c| (c.starts, c.id));
         cycles
+    }
+
+    /// Where `cycle` stands on `today`, beside the others of its project.
+    pub fn cycle_phase(&self, cycle: &CycleRow, today: Day) -> CyclePhase {
+        let all = self.shown.cycles.values();
+        let mates = all.filter(|other| other.project == cycle.project && !other.archived);
+        let running = running_since(mates.map(|c| (c.starts, c.completed)), today);
+        phase(cycle.starts, cycle.completed, running)
     }
 
     pub fn cycle(&self, id: CycleId) -> Option<&CycleRow> {

@@ -4,10 +4,9 @@ use std::{cell::RefCell, collections::HashMap};
 
 use crate::scale::px;
 use domain::{
-    Action, CYCLE_DAYS_MAX, CycleId, CyclePhase, Day, IssueId, LabelId, MilestoneId, MilestoneKind,
-    Reach, SortKey, Target, can, can_purge, creates_cycle, cycle_dates, day_clock_text, due_as,
-    estimate, is_late, issue_labels, label_name, milestone_name, milestone_reach, parse_dates,
-    phase,
+    Action, CYCLE_DAYS_MAX, CycleId, Day, IssueId, LabelId, MilestoneId, MilestoneKind, Reach,
+    SortKey, Target, can, can_purge, creates_cycle, cycle_dates, day_clock_text, due_as, estimate,
+    is_late, issue_labels, label_name, milestone_name, milestone_reach, parse_dates,
 };
 use gpui_kit::{SharedString, Window, div, prelude::*};
 use protocol::{AttachTo, CycleRow, IssuePatch, IssueRow, Op, Set};
@@ -533,10 +532,7 @@ impl Workspace {
                     model
                         .cycles(issue.project)
                         .into_iter()
-                        .filter(|c| {
-                            phase(c.starts, c.ends, c.completed, today) != CyclePhase::Ended
-                                || issue.cycle == Some(c.id)
-                        })
+                        .filter(|c| c.completed.is_none() || issue.cycle == Some(c.id))
                         .map(|c| plain(cycle_text(c, today), Value::Cycle(Some(c.id)))),
                 );
                 let typed = Typed {

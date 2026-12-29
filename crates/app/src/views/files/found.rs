@@ -56,7 +56,6 @@ impl Workspace {
     /// Looks for words inside the files one may open, once typing rests. `done` gets `None` when
     /// the server could not be asked. Dropping the task drops the answer.
     pub(in crate::views) fn look_in_files(
-        &mut self,
         asked: FileSearch,
         done: impl FnOnce(&mut Self, Option<FileHits>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,

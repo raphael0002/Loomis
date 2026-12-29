@@ -8,7 +8,7 @@ use domain::{AttachmentId, ChannelId, ProjectId, WorkspaceId, file_words};
 use protocol::{FileEntry, FileHit, FileHits, FileSearch, HitPiece};
 use uuid::Uuid;
 
-use super::manage::Kept;
+use super::{manage::Kept, work};
 use crate::{
     api::ApiError,
     db::{self, DbError, Tx},
@@ -79,13 +79,28 @@ async fn find(
         .filter(|_| asked.project.is_none())
         .map(ChannelId::as_uuid)
         .collect();
+    // They can neither be opened nor found where they lie.
+    let trashed = work::trashed_folders(tx).await?;
     let file = asked.file.map(AttachmentId::as_uuid);
     let most = if file.is_some() { PAGES } else { FILES };
-    let mut hits = passages(tx, workspace, &question, (&projects, &channels), file, most).await?;
+    let reach = Reach {
+        projects,
+        channels,
+        trashed,
+    };
+    let mut hits = passages(tx, workspace, &question, &reach, file, most).await?;
     let more = hits.len() > most;
     hits.truncate(most);
-    let unread = unread(tx, &projects, &channels, file).await?;
+    let unread = unread(tx, &reach, file).await?;
     Ok(FileHits { hits, more, unread })
+}
+
+/// Where whoever asks may look.
+struct Reach {
+    projects: Vec<Uuid>,
+    channels: Vec<Uuid>,
+    /// Folders that hold nothing for them.
+    trashed: Vec<Uuid>,
 }
 
 /// The best place in each file, best file first, or every page of `file` that has the words.
@@ -93,7 +108,7 @@ async fn passages(
     tx: &mut Tx,
     workspace: WorkspaceId,
     question: &str,
-    (projects, channels): (&[Uuid], &[Uuid]),
+    reach: &Reach,
     file: Option<Uuid>,
     most: usize,
 ) -> Result<Vec<FileHit>, DbError> {
@@ -105,6 +120,7 @@ async fn passages(
                LEFT JOIN issues i ON i.id = a.issue_id
                LEFT JOIN messages m ON m.id = a.message_id
                WHERE a.archived_at IS NULL AND a.content IS NOT NULL
+                 AND NOT COALESCE(a.folder_id = ANY($8), false)
                  AND ($5::uuid IS NULL OR a.id = $5)
                  AND ((a.project_id = ANY($3) AND p.archived_at IS NULL
                        AND i.archived_at IS NULL)
@@ -141,11 +157,12 @@ async fn passages(
            ORDER BY top.place, top.fit DESC, top.created_at DESC, top.id"#,
         workspace.as_uuid(),
         question,
-        projects,
-        channels,
+        &reach.projects,
+        &reach.channels,
         file,
         i64::try_from(most + 1).unwrap_or(i64::MAX),
         format!("StartSel={FROM}, StopSel={TO}, MaxFragments=1, MaxWords=26, MinWords=12"),
+        &reach.trashed,
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -172,12 +189,7 @@ async fn passages(
 }
 
 /// How many of the files that could be in the answer the server has not read yet.
-async fn unread(
-    tx: &mut Tx,
-    projects: &[Uuid],
-    channels: &[Uuid],
-    file: Option<Uuid>,
-) -> Result<u32, DbError> {
+async fn unread(tx: &mut Tx, reach: &Reach, file: Option<Uuid>) -> Result<u32, DbError> {
     let unread = sqlx::query_scalar!(
         r#"SELECT count(*) AS "unread!"
            FROM attachments a
@@ -186,12 +198,14 @@ async fn unread(
            LEFT JOIN messages m ON m.id = a.message_id
            LEFT JOIN file_contents c ON c.sha256 = a.content
            WHERE a.archived_at IS NULL AND ($3::uuid IS NULL OR a.id = $3)
+             AND NOT COALESCE(a.folder_id = ANY($4), false)
              AND (a.content IS NULL OR c.words = 'waiting')
              AND ((a.project_id = ANY($1) AND p.archived_at IS NULL AND i.archived_at IS NULL)
                   OR (a.channel_id = ANY($2) AND m.id IS NOT NULL AND m.deleted_at IS NULL))"#,
-        projects,
-        channels,
-        file
+        &reach.projects,
+        &reach.channels,
+        file,
+        &reach.trashed
     )
     .fetch_one(&mut **tx)
     .await?;
