@@ -477,7 +477,7 @@ pub(super) fn render(
     };
     // Past sprints are not about the running one.
     let shown = (sprints.current.as_ref()).filter(|_| tab == Tab::Active);
-    let header = header(this, project, (&sprints, shown), &p, cx);
+    let header = header(this, project, (&sprints, shown), window, &p, cx);
     let toolbar = toolbar::bar(this, &sprints, project, window, &p, cx);
     let bar = (tab == Tab::Active)
         .then(|| {
@@ -684,6 +684,7 @@ fn header(
     this: &mut Workspace,
     project: ProjectId,
     (sprints, shown): (&Sprints, Option<&Sprint>),
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -691,7 +692,7 @@ fn header(
     let running = sprints.current.is_some();
     let complete = running.then(|| change::complete_button(this, project, p, cx));
     let complete = complete.flatten().map(IntoElement::into_any_element);
-    let top = project_header::top(this, project, ("sprints-team", complete), p, cx);
+    let top = project_header::top(this, project, ("sprints-team", complete), window, p, cx);
     let named = shown.map(|sprint| {
         div()
             .flex()

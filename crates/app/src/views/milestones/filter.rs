@@ -145,13 +145,15 @@ pub(super) fn bar(
     cx: &mut Context<Workspace>,
 ) -> Vec<Div> {
     let page = tokens::page(p.mode);
-    let sort = sort_button(this, p, cx);
+    // All of it stays on one row in a narrow page.
+    let tight = this.page_width(window) < 900.;
+    let sort = sort_button(this, tight, p, cx);
     let Some(screen) = &this.milestones else {
         return Vec::new();
     };
     let search = kit::search_field(
         ("milestones-search", "Search by name"),
-        (&screen.search, 200.),
+        (&screen.search, if tight { 130. } else { 200. }),
         window,
         &page,
         cx,
@@ -191,7 +193,7 @@ pub(super) fn bar(
     vec![search, div().flex_none().child(track), sort]
 }
 
-fn sort_button(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+fn sort_button(this: &mut Workspace, tight: bool, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let page = tokens::page(p.mode);
     let Some(screen) = &this.milestones else {
         return div();
@@ -226,7 +228,10 @@ fn sort_button(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -
             this.press_menu(&"milestones-sort".into(), event, window, cx);
         }))
         .child(ui::icon(Icon::Sort, 15., page.tx))
-        .child(ui::words(order.name()))
-        .child(ui::icon(Icon::ChevronDown, 12., page.tx));
+        .when(!tight, |button| {
+            button
+                .child(ui::words(order.name()))
+                .child(ui::icon(Icon::ChevronDown, 12., page.tx))
+        });
     div().relative().flex_none().child(button).children(menu)
 }

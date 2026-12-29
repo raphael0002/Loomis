@@ -143,12 +143,12 @@ fn head(
                 .text_color(page.tx3)
                 .child(goal)
         });
-    let line = div()
+    let named = div()
+        .flex_1()
+        .min_w(px(300.))
         .flex()
-        .flex_wrap()
         .items_center()
-        .gap_x(px(10.))
-        .gap_y(px(6.))
+        .gap(px(10.))
         .child(title)
         .children(sprint.map(|sprint| phase_pill(sprint.phase, &page)))
         .children(sprint.map(|sprint| {
@@ -157,10 +157,24 @@ fn head(
                 .text_size(px(13.))
                 .text_color(page.mu)
                 .child(dates(sprint.starts, sprint.ends))
-        }))
-        .child(div().flex_1())
-        .child(size(group, at, shown.capacity, p))
-        .children(actions);
+        }));
+    // The size and the buttons go under the name together, never the buttons alone.
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(10.))
+        .gap_y(px(6.))
+        .child(named)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(size(group, at, shown.capacity, p))
+                .children(actions),
+        );
     div()
         .id(("backlog-head", at))
         .p(px(9.))

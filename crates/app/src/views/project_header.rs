@@ -47,7 +47,7 @@ pub(super) fn render(
     let row = div().flex().items_center().gap(px(10.)).child(layouts);
     let fit = Fit::of(this.page_width(window), 740.);
     frame()
-        .child(top(this, project, ("project-people", new), p, cx))
+        .child(top(this, project, ("project-people", new), window, p, cx))
         .child(figures(this, project, p))
         .child(tool_rows(row, bar, None, fit))
 }
@@ -136,11 +136,13 @@ pub(super) fn end_button(
 }
 
 /// The top of every page of a project: its name with its menu and health, its people, Invite and
-/// the page's own main button.
+/// the page's own main button. A narrow page gives the names the room of the health and of Invite's
+/// word, which the board's top still shows.
 pub(super) fn top(
     this: &mut Workspace,
     project: ProjectId,
     (people, main): (&'static str, Option<AnyElement>),
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -152,6 +154,8 @@ pub(super) fn top(
             project_health(&model, project),
         )
     };
+    let tight = page_name(this).is_some() && this.page_width(window) < 980.;
+    let health = health.filter(|_| !tight);
     let invite = this.sidebar.keyed(&SharedString::from("invite"), cx);
     let stack = team::stack(this, project, people, p, cx);
     let menu = this.may_manage(project).then(|| {
@@ -164,7 +168,7 @@ pub(super) fn top(
     let invite = end_button("invite", "Invite people", &invite, p)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPeople), cx))
         .child(ui::icon(Icon::UserPlus, 15., p.text))
-        .child(ui::words("Invite"));
+        .when(!tight, |invite| invite.child(ui::words("Invite")));
     div()
         .flex()
         .flex_wrap()

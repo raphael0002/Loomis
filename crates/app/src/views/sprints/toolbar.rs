@@ -68,6 +68,8 @@ pub(super) fn bar(
     let (search, add) = (screen.search.clone(), screen.add.clone());
     let (shows, focus) = screen.insights.clone();
     let may = this.may_plan(project).0;
+    // All of it stays on one row in a narrow page.
+    let tight = this.page_width(window) < 900.;
     let insights = ui::outlined("sprints-insights", "Insights", &focus, p)
         .px(px(12.))
         .rounded(px(10.))
@@ -81,7 +83,7 @@ pub(super) fn bar(
             }
         }))
         .child(ui::icon(Icon::Trend, 15., page.tx))
-        .child(ui::words("Insights"));
+        .when(!tight, |button| button.child(ui::words("Insights")));
     let everyone = everyone(this, current, p, cx);
     let look = Look {
         title: "Add from the backlog".into(),
@@ -93,7 +95,7 @@ pub(super) fn bar(
     let menu = menu::under(this, "sprints-add", &look, rows, p, cx);
     let search = kit::search_field(
         ("sprints-search", "Search this sprint"),
-        (&search, 180.),
+        (&search, if tight { 140. } else { 180. }),
         window,
         &page,
         cx,
@@ -103,7 +105,11 @@ pub(super) fn bar(
             this.press_menu(&"sprints-add".into(), event, window, cx);
         }))
         .child(ui::icon(Icon::Plus, 14., page.onpri))
-        .child(ui::words("Add from backlog"));
+        .child(ui::words(if tight {
+            "Add tasks"
+        } else {
+            "Add from backlog"
+        }));
     bar.child(search)
         .child(everyone)
         .child(insights)

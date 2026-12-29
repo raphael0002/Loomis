@@ -544,7 +544,7 @@ pub(super) fn render(
             .child(ui::words("Create sprint"))
             .into_any_element()
     });
-    let header = project_header::top(this, project, ("backlog-team", create), &p, cx);
+    let header = project_header::top(this, project, ("backlog-team", create), window, &p, cx);
     let none = (plan.groups.len() == 1).then(|| no_sprint(may.1, &tokens::page(p.mode)));
     let mut listed = Vec::new();
     let mut groups = Vec::new();

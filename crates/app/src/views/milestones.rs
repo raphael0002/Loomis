@@ -384,7 +384,7 @@ pub(super) fn render(
     let may = this.may_set_dates(project);
     let plan = this.milestone_plan(kind)?;
     let new = may.then(|| new_button("milestones-new", kind, &page, cx).into_any_element());
-    let header = project_header::top(this, project, ("milestones-team", new), &p, cx);
+    let header = project_header::top(this, project, ("milestones-team", new), window, &p, cx);
     let none = plan.all.is_empty();
     let mut bar = tabs(this, kind, plan.counts, &p, cx);
     if !none {
