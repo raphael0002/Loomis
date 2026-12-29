@@ -14,11 +14,13 @@ use uuid::Uuid;
 mod channel;
 mod files;
 mod listing;
+mod sprints;
 mod voice;
 
 pub use channel::*;
 pub use files::*;
 pub use listing::*;
+pub use sprints::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +232,33 @@ pub enum Call {
     /// Its tasks stay, without it.
     RemovePlan {
         id: MilestoneId,
+    },
+    /// A new sprint, two weeks from the first free day. Replies with its id.
+    MakeSprint {
+        project: ProjectId,
+    },
+    /// It runs from today.
+    StartSprint {
+        id: CycleId,
+        name: String,
+        goal: String,
+        ends: Day,
+    },
+    EditSprint {
+        id: CycleId,
+        /// Empty when it goes by its number.
+        name: String,
+        goal: String,
+        starts: Day,
+        ends: Day,
+    },
+    CompleteSprint {
+        id: CycleId,
+        to: SprintTo,
+    },
+    /// Its tasks go back to the backlog.
+    RemoveSprint {
+        id: CycleId,
     },
     /// A release went out today. Its unfinished tasks go to `rest`: another release, this one
     /// again to stay, or none.
@@ -718,6 +747,11 @@ pub enum Screen {
     Plans {
         id: ProjectId,
     },
+    Sprints {
+        id: ProjectId,
+        #[serde(default)]
+        order: WaitingOrder,
+    },
     Inbox,
     Chats,
     /// A channel, or the answers to one message in it.
@@ -768,6 +802,7 @@ pub enum Event {
     Task(Box<TaskData>),
     Timeline(TimelineData),
     Plans(PlansData),
+    Sprints(SprintsData),
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),

@@ -151,6 +151,9 @@ interface Go {
 
     /** The milestones and releases of a project. */
     fun plans(project: String)
+
+    /** The sprints of a project, and what waits for one. */
+    fun sprints(project: String)
     fun spot(spot: Spot, day: Int? = null)
 
     /** What a channel is, and what is kept in it. */

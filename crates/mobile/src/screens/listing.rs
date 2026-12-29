@@ -2,7 +2,7 @@
 use domain::{Facets, Grouping, MembershipStatus, Priority, ProjectId, Ranked, priority_rank};
 use protocol::{CycleRow, IssueRow, ViewRow};
 
-use super::{View, due, project_ref, state_of};
+use super::{View, due, project_ref, sprint_name, state_of};
 use crate::message::{GroupBy, ListData, ListGroup, SavedView, Showing, SprintRef};
 
 const PRIORITIES: [Priority; 5] = [
@@ -140,15 +140,6 @@ impl View<'_> {
             ends: cycle.ends,
             now: (cycle.starts..=cycle.ends).contains(&self.today),
         }
-    }
-}
-
-/// Its number stands for one without a name, once the server has given it one.
-fn sprint_name(cycle: &CycleRow) -> String {
-    match cycle.number {
-        _ if !cycle.name.is_empty() => cycle.name.clone(),
-        0 => "Sprint …".to_owned(),
-        number => format!("Sprint {number}"),
     }
 }
 
