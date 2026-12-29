@@ -175,6 +175,15 @@ private data class TaskRoute(val id: String)
 private data class PlansRoute(val project: String)
 
 @Serializable
+private data class TriageRoute(val project: String)
+
+@Serializable
+private data class TemplatesRoute(val project: String)
+
+@Serializable
+private data class GitHubRoute(val project: String)
+
+@Serializable
 private data class TimelineRoute(val project: String)
 
 @Serializable
@@ -417,6 +426,9 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             }
             override fun timeline(project: String) = nav.navigate(TimelineRoute(project)) { launchSingleTop = true }
             override fun plans(project: String) = nav.navigate(PlansRoute(project)) { launchSingleTop = true }
+            override fun triage(project: String) = nav.navigate(TriageRoute(project)) { launchSingleTop = true }
+            override fun templates(project: String) = nav.navigate(TemplatesRoute(project)) { launchSingleTop = true }
+            override fun github(project: String) = nav.navigate(GitHubRoute(project)) { launchSingleTop = true }
             override fun sprints(project: String) = nav.navigate(SprintsRoute(project)) { launchSingleTop = true }
             override fun budget(project: String) = nav.navigate(BudgetRoute(project)) { launchSingleTop = true }
             override fun rates() = nav.navigate(RatesRoute) { launchSingleTop = true }
@@ -502,6 +514,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 is Screen.Chat -> "That chat is no longer here".takeIf { entry.chat == screen }
                 is Screen.Channel -> "That channel is no longer here".takeIf { entry.channel == screen.id }
                 is Screen.Plans -> "That project is no longer here".takeIf { entry.plans == screen.id }
+                is Screen.Triage -> "That project is no longer here".takeIf { entry.triage == screen.id }
+                is Screen.GitHub -> "That project is no longer here".takeIf { entry.github == screen.id }
                 is Screen.Sprints -> "That project is no longer here".takeIf { entry.sprints == screen.id }
                 is Screen.Budget -> "You can no longer see that budget".takeIf { entry.budget == screen.id }
                 Screen.Rates -> "You can no longer see the rates".takeIf { entry.destination.hasRoute<RatesRoute>() }
@@ -625,6 +639,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 Over.OwnEmoji -> OwnEmojiSheet(closed)
                 Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
+                is Over.Dates -> DatesSheet(sheet.project, sheet.id, closed)
+                is Over.TaskGit -> TaskGitSheet(sheet.task, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, sheet.parent, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
                 is Over.Share -> ShareSheet(sheet.task, closed)
@@ -708,6 +724,13 @@ internal fun wayTo(chat: Screen.Chat, at: String?, top: Screen.Chat?) = if (chat
 private val NavBackStackEntry.taskId: String? get() = if (destination.hasRoute<TaskRoute>()) toRoute<TaskRoute>().id else null
 private val NavBackStackEntry.timeline: String? get() = if (destination.hasRoute<TimelineRoute>()) toRoute<TimelineRoute>().project else null
 private val NavBackStackEntry.plans: String? get() = if (destination.hasRoute<PlansRoute>()) toRoute<PlansRoute>().project else null
+private val NavBackStackEntry.github: String? get() = if (destination.hasRoute<GitHubRoute>()) toRoute<GitHubRoute>().project else null
+private val NavBackStackEntry.triage: String?
+    get() = when {
+        destination.hasRoute<TriageRoute>() -> toRoute<TriageRoute>().project
+        destination.hasRoute<TemplatesRoute>() -> toRoute<TemplatesRoute>().project
+        else -> null
+    }
 private val NavBackStackEntry.documents: String? get() = if (destination.hasRoute<DocumentsRoute>()) toRoute<DocumentsRoute>().project else null
 private val NavBackStackEntry.filesOf: String? get() = if (destination.hasRoute<FilesRoute>()) toRoute<FilesRoute>().project else null
 private val NavBackStackEntry.sprints: String? get() = if (destination.hasRoute<SprintsRoute>()) toRoute<SprintsRoute>().project else null
@@ -740,6 +763,9 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<TaskRoute> { TaskPage(it.toRoute<TaskRoute>().id) }
         composable<TimelineRoute> { TimelinePage(it.toRoute<TimelineRoute>().project) }
         composable<PlansRoute> { PlansPage(it.toRoute<PlansRoute>().project) }
+        composable<TriageRoute> { TriagePage(it.toRoute<TriageRoute>().project) }
+        composable<TemplatesRoute> { TemplatesPage(it.toRoute<TemplatesRoute>().project) }
+        composable<GitHubRoute> { GitHubPage(it.toRoute<GitHubRoute>().project) }
         composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
         composable<StorageRoute> { StoragePage() }
         composable<StoredRoute> { StoredPage(LoomisJson.decodeFromString(it.toRoute<StoredRoute>().listing)) }

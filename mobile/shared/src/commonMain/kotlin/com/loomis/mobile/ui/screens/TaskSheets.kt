@@ -20,6 +20,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.core.TriageAction
+import com.loomis.mobile.core.TriageCall
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.parts.Confirm
@@ -58,6 +60,8 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, parent: Task
     val here = LocalHere.current
     val home by actions.loomis.home.collectAsStateWithLifecycle()
     val timer = home?.timer?.takeIf { it.task == task.id }
+    val open by actions.loomis.openTasks.collectAsStateWithLifecycle()
+    val data = open[task.id].takeIf { page && !archived }
     var asking by rememberSaveable { mutableStateOf(false) }
     if (asking) {
         return Confirm(
@@ -88,6 +92,10 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, parent: Task
             }
             if (task.canTrack) SheetRow("Log time", onClick = after { go.logTime(task.id) })
             if (page && task.canEdit && !archived) SheetRow("Link to another task", onClick = after { go.open(Over.Link(task, parent)) })
+            if (page && !archived) SheetRow("Dates and links", onClick = after { go.open(Over.Dates(task.project.id, task.id)) })
+            if (data != null && task.canEdit && !data.triage) SheetRow("Send to triage", onClick = after { actions.triage(task, TriageAction.Send) })
+            // Whoever may add tasks may add labels, and save templates.
+            if (data?.options?.canLabel == true) SheetRow("Save as template", onClick = after { actions.send(TriageCall.SaveTemplate(task.id), "Saved as a template") })
             SheetRow("Share in chat", onClick = after { go.open(Over.Share(task)) })
             if (!task.canEdit) return@SheetRows
             if (archived) {

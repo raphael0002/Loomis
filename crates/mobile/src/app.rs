@@ -10,9 +10,9 @@ use std::{
 };
 
 use client::{
-    Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, HOSTED_SERVER, InsightsOf,
-    LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, UploadError, Way, address, asks_now,
-    cache_path, forget, keep_fresh, keep_put_off, put_off,
+    Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, GitHub, HOSTED_SERVER,
+    InsightsOf, LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, UploadError, Way, address,
+    asks_now, cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
@@ -87,8 +87,11 @@ mod documents;
 mod emoji;
 mod extras;
 mod files;
+mod github;
+mod schedule;
 mod setup;
 mod storage;
+mod triage;
 mod voice;
 
 pub struct App {
@@ -130,6 +133,7 @@ impl App {
             choosing: None,
             updates: None,
             looked: None,
+            hub: github::Hub::default(),
         };
         std::thread::Builder::new()
             .name("loomis".into())
@@ -142,6 +146,11 @@ impl App {
     /// front.
     pub fn follow_updates(&self, updates: Updates) {
         let _ = self.mail.send(Mail::Updates(updates));
+    }
+
+    /// From now on, asks this GitHub instead of github.com.
+    pub fn use_github(&self, github: GitHub) {
+        let _ = self.mail.send(Mail::GitHub(github));
     }
 
     /// Takes a `Call` as JSON; `Host::reply` gets the answer under the same `id`.
@@ -211,6 +220,7 @@ enum Mail {
     /// Something on a screen may have changed.
     Changed,
     Updates(Updates),
+    GitHub(GitHub),
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
     Token(u64, String),
@@ -333,6 +343,7 @@ struct Desk {
     updates: Option<Updates>,
     /// When it last looked for a newer version. After a failure it tries again the next day.
     looked: Option<SystemTime>,
+    hub: github::Hub,
 }
 
 /// Where notifications for this app go.
@@ -430,6 +441,7 @@ impl Desk {
                 }
             }
             Mail::Answer(id, answer) => self.answer(id, answer),
+            Mail::GitHub(github) => self.hub.api = Some(Arc::new(github)),
             Mail::Rest(id, rest) => {
                 let answer = rest(self);
                 self.answer(id, answer);
@@ -768,6 +780,7 @@ impl Desk {
     /// Ends the session on this phone. One the server ended gives a `reason` and leaves what the
     /// server never got, for the same person's next sign-in.
     fn close(&mut self, reason: Option<String>) {
+        let github = self.forget_github();
         let Some(account) = self.leave() else {
             return;
         };
@@ -778,7 +791,7 @@ impl Desk {
         // A missing file is the goal; any other failure leaves only names behind.
         let _ = LastSession::remove(&self.dir);
         let site = &account.site;
-        let mut forgotten = site.tokens.clear().is_ok();
+        let mut forgotten = site.tokens.clear().is_ok() && github;
         let spaces = account.workspaces.iter().map(|space| space.id);
         let mut spaces: Vec<_> = spaces.chain(open).collect();
         spaces.dedup();
@@ -1082,6 +1095,9 @@ impl Desk {
             Call::ChangeInviteLink { change } => self.invite_link(id, Some(change)).err().map(Err),
             Call::Extra(call) => self.extra(id, call),
             Call::Setup(call) => self.of_setup(id, call),
+            Call::Triage(call) => Some(self.triage(call)),
+            Call::Schedule(call) => Some(self.schedule(call)),
+            Call::GitHub(call) => self.github(id, call),
             other => Some(self.act(other)),
         }
     }

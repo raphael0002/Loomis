@@ -26,6 +26,7 @@ mod channel;
 mod chat;
 mod documents;
 mod extras;
+mod github;
 pub(crate) mod home;
 mod insights;
 mod listing;
@@ -33,11 +34,13 @@ mod money;
 mod plans;
 mod project;
 mod reports;
+mod schedule;
 mod setup;
 mod sprints;
 mod storage;
 mod team;
 mod time;
+mod triage;
 mod voice;
 
 pub(crate) use extras::enough;
@@ -130,6 +133,18 @@ impl<'a> View<'a> {
             Screen::Sprints { id, order } => self
                 .sprints(id, order)
                 .map_or(Event::Gone { screen }, Event::Sprints),
+            Screen::GitHub { id } => self
+                .github(id)
+                .map_or(Event::Gone { screen }, Event::GitHub),
+            Screen::TaskGit { id } => self
+                .task_git(id)
+                .map_or(Event::Gone { screen }, Event::TaskGit),
+            Screen::Schedule { id } => self
+                .schedule(id)
+                .map_or(Event::Gone { screen }, Event::Schedule),
+            Screen::Triage { id } => self
+                .triage(id)
+                .map_or(Event::Gone { screen }, Event::Triage),
             Screen::People => Event::People(self.everyone()),
             Screen::Member { user } => self
                 .member_data(user)
@@ -502,6 +517,7 @@ impl<'a> View<'a> {
             milestone: self.named_plan(issue.milestone),
             release: self.named_plan(issue.release),
             archived: issue.archived,
+            triage: issue.triage,
             parent: issue.parent.and_then(|parent| self.known(parent)),
             subtasks: self
                 .model

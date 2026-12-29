@@ -13,6 +13,7 @@ import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.FileKind
+import com.loomis.mobile.ui.model.GitHubData
 import com.loomis.mobile.ui.model.Grant
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
@@ -48,6 +49,7 @@ import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.RolesData
 import com.loomis.mobile.ui.model.Same
+import com.loomis.mobile.ui.model.ScheduleData
 import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
@@ -56,6 +58,7 @@ import com.loomis.mobile.ui.model.SprintTo
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
 import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.model.TaskKind
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TasksTo
@@ -64,6 +67,7 @@ import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
+import com.loomis.mobile.ui.model.TriageData
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.model.WaitingOrder
@@ -950,6 +954,26 @@ sealed interface Screen {
     @SerialName("Plans")
     data class Plans(val id: String) : Screen
 
+    /** What waits on a project's triage, its templates, and what repeats. */
+    @Serializable
+    @SerialName("Triage")
+    data class Triage(val id: String) : Screen
+
+    /** What waits for what in a project's plan, and when. */
+    @Serializable
+    @SerialName("Schedule")
+    data class Schedule(val id: String) : Screen
+
+    /** The repositories of a project, and what happened in them. */
+    @Serializable
+    @SerialName("GitHub")
+    data class GitHub(val id: String) : Screen
+
+    /** What GitHub has of a task. */
+    @Serializable
+    @SerialName("TaskGit")
+    data class TaskGit(val id: String) : Screen
+
     /** A project's documents, shown as [Call.ShowDocuments] says. */
     @Serializable
     @SerialName("Documents")
@@ -1113,6 +1137,10 @@ sealed interface Event {
     data class List(val data: ListData) : Event
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
+    data class Triage(val data: TriageData) : Event
+    data class Schedule(val data: ScheduleData) : Event
+    data class GitHub(val data: GitHubData) : Event
+    data class TaskGit(val data: TaskGitData) : Event
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
     data class Budget(val data: BudgetData) : Event
@@ -1160,6 +1188,10 @@ sealed interface Event {
                 "List" -> List(read(ListData.serializer()))
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
+                "Triage" -> Triage(read(TriageData.serializer()))
+                "Schedule" -> Schedule(read(ScheduleData.serializer()))
+                "GitHub" -> GitHub(read(GitHubData.serializer()))
+                "TaskGit" -> TaskGit(read(TaskGitData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Budget" -> Budget(read(BudgetData.serializer()))

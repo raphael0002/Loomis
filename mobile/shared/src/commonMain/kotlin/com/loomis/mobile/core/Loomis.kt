@@ -10,6 +10,7 @@ import com.loomis.mobile.ui.model.ConnectionsData
 import com.loomis.mobile.ui.model.DecisionsData
 import com.loomis.mobile.ui.model.DocumentsData
 import com.loomis.mobile.ui.model.EmojiBook
+import com.loomis.mobile.ui.model.GitHubData
 import com.loomis.mobile.ui.model.HomeData
 import com.loomis.mobile.ui.model.InboxData
 import com.loomis.mobile.ui.model.InsightsData
@@ -25,14 +26,17 @@ import com.loomis.mobile.ui.model.ProjectsData
 import com.loomis.mobile.ui.model.RatesData
 import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.ScheduleData
 import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.TaskData
+import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimelineData
 import com.loomis.mobile.ui.model.Tone
+import com.loomis.mobile.ui.model.TriageData
 import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.model.WorkspaceData
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +79,10 @@ interface Loomis {
     val openLists: StateFlow<Map<String, ListData>>
     val openTimelines: StateFlow<Map<String, TimelineData>>
     val openPlans: StateFlow<Map<String, PlansData>>
+    val openTriage: StateFlow<Map<String, TriageData>>
+    val openSchedules: StateFlow<Map<String, ScheduleData>>
+    val openGitHub: StateFlow<Map<String, GitHubData>>
+    val openTaskGit: StateFlow<Map<String, TaskGitData>>
     val openDocuments: StateFlow<Map<String, DocumentsData>>
     val openSprints: StateFlow<Map<String, SprintsData>>
     val openBudgets: StateFlow<Map<String, BudgetData>>
@@ -137,6 +145,10 @@ abstract class EventLoomis : Loomis {
     final override val openLists = MutableStateFlow<Map<String, ListData>>(emptyMap())
     final override val openTimelines = MutableStateFlow<Map<String, TimelineData>>(emptyMap())
     final override val openPlans = MutableStateFlow<Map<String, PlansData>>(emptyMap())
+    final override val openTriage = MutableStateFlow<Map<String, TriageData>>(emptyMap())
+    final override val openSchedules = MutableStateFlow<Map<String, ScheduleData>>(emptyMap())
+    final override val openGitHub = MutableStateFlow<Map<String, GitHubData>>(emptyMap())
+    final override val openTaskGit = MutableStateFlow<Map<String, TaskGitData>>(emptyMap())
     final override val openDocuments = MutableStateFlow<Map<String, DocumentsData>>(emptyMap())
     final override val openSprints = MutableStateFlow<Map<String, SprintsData>>(emptyMap())
     final override val openBudgets = MutableStateFlow<Map<String, BudgetData>>(emptyMap())
@@ -217,6 +229,10 @@ abstract class EventLoomis : Loomis {
             is Event.List -> openLists.update { it + (event.data.project.id to event.data) }
             is Event.Timeline -> openTimelines.update { it + (event.data.project.id to event.data) }
             is Event.Plans -> openPlans.update { it + (event.data.project.id to event.data) }
+            is Event.Triage -> openTriage.update { it + (event.data.project.id to event.data) }
+            is Event.Schedule -> openSchedules.update { it + (event.data.project.id to event.data) }
+            is Event.GitHub -> openGitHub.update { it + (event.data.project.id to event.data) }
+            is Event.TaskGit -> openTaskGit.update { it + (event.data.task to event.data) }
             is Event.Documents -> openDocuments.update { it + (event.data.project.id to event.data) }
             is Event.Sprints -> openSprints.update { it + (event.data.project.id to event.data) }
             is Event.Budget -> openBudgets.update { it + (event.data.project.id to event.data) }
@@ -248,6 +264,10 @@ abstract class EventLoomis : Loomis {
                     is Screen.List -> openLists.update { it - screen.id }
                     is Screen.Timeline -> openTimelines.update { it - screen.id }
                     is Screen.Plans -> openPlans.update { it - screen.id }
+                    is Screen.Triage -> openTriage.update { it - screen.id }
+                    is Screen.Schedule -> openSchedules.update { it - screen.id }
+                    is Screen.GitHub -> openGitHub.update { it - screen.id }
+                    is Screen.TaskGit -> openTaskGit.update { it - screen.id }
                     is Screen.Documents -> openDocuments.update { it - screen.id }
                     is Screen.Sprints -> openSprints.update { it - screen.id }
                     is Screen.Budget -> openBudgets.update { it - screen.id }
@@ -286,6 +306,10 @@ abstract class EventLoomis : Loomis {
         openLists.value = emptyMap()
         openTimelines.value = emptyMap()
         openPlans.value = emptyMap()
+        openTriage.value = emptyMap()
+        openSchedules.value = emptyMap()
+        openGitHub.value = emptyMap()
+        openTaskGit.value = emptyMap()
         openDocuments.value = emptyMap()
         openSprints.value = emptyMap()
         openBudgets.value = emptyMap()

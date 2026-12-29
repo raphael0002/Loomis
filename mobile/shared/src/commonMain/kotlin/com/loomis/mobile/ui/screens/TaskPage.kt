@@ -170,6 +170,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TaskPage(id: String) {
     Watch(Screen.Task(id))
+    Watch(Screen.TaskGit(id))
     val go = LocalGo.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -337,6 +338,8 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
     val ties = task.canEdit && !data.archived
+    val gits by actions.loomis.openTaskGit.collectAsStateWithLifecycle()
+    val git = gits[task.id]
     val cut = { tie: Tie -> if (ties) ({ other: Task -> actions.send(tie.cut(task, other), "Link to ${other.key} removed", task.id) }) else null }
     fun save(edit: Edit, text: String, change: TaskChange) = actions.send(Call.EditTask(task.id, change), task = task.id, failed = edit::refuse) { edit.saved(text) }
     LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp)) {
@@ -352,6 +355,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
                 NotSaved(title, task.title, save)
             }
         }
+        if (data.triage && !data.archived) item("triage") { OnTriage(data) }
         item("act") { Acts(data) }
         item("facts") { Facts(data) }
         item("description") {
@@ -377,6 +381,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
             items(data.subtasks, key = { "step ${it.id}" }) { StepRow(it, moves()) }
             if (task.canEdit && !data.archived) item("add") { AddStep(task) }
         }
+        git(git, task, go)
         files(data, sheets)
         item("comments") { Heading("Comments", Modifier.padding(top = 24.dp, bottom = 8.dp)) }
         if (data.olderComments) {
@@ -384,6 +389,16 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
         }
         if (data.commentsLoaded && data.comments.isEmpty()) item("none") { Quiet("No comments yet.", size = 14.5f) }
         items(threaded(data.comments), key = { it.id }) { CommentRow(it, data.canComment, { onComment(it) }, moves()) }
+    }
+}
+
+/** Says that the task waits, with the two answers for whoever may give one. */
+@Composable
+private fun OnTriage(data: TaskData) {
+    Column(Modifier.padding(bottom = 14.dp).fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(16.dp)) {
+        Text("Waits on triage", style = type(16f, Strong, -0.01f))
+        Quiet("It is not on the board or in the lists until someone accepts it.", size = 14f)
+        if (data.task.canEdit) Decide(data.task, Modifier.padding(top = 9.dp))
     }
 }
 

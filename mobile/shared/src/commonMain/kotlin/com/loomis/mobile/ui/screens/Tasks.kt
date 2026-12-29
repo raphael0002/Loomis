@@ -157,6 +157,9 @@ private fun ProjectPages(project: String) {
         PageTile(Icons.Folder, "Documents") { go.documents(project) }
         if (money) PageTile(Icons.Coins, "Budget") { go.budget(project) }
         PageTile(Icons.Settings, "Settings") { go.settings(project) }
+        PageTile(Icons.Tick, "Triage") { go.triage(project) }
+        PageTile(Icons.Copy, "Templates") { go.templates(project) }
+        PageTile(Icons.GitHub, "GitHub") { go.github(project) }
     }
 }
 

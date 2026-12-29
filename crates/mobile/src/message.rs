@@ -16,28 +16,34 @@ mod channel;
 mod documents;
 mod extras;
 mod files;
+mod github;
 mod insights;
 mod listing;
 mod money;
 mod project;
+mod schedule;
 mod setup;
 mod sprints;
 mod storage;
 mod team;
+mod triage;
 mod voice;
 
 pub use channel::*;
 pub use documents::*;
 pub use extras::*;
 pub use files::*;
+pub use github::*;
 pub use insights::*;
 pub use listing::*;
 pub use money::*;
 pub use project::*;
+pub use schedule::*;
 pub use setup::*;
 pub use sprints::*;
 pub use storage::*;
 pub use team::*;
+pub use triage::*;
 pub use voice::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -837,6 +843,12 @@ pub enum Call {
     Extra(Extra),
     #[serde(untagged)]
     Setup(Setup),
+    #[serde(untagged)]
+    Triage(Triage),
+    #[serde(untagged)]
+    Schedule(Schedule),
+    #[serde(untagged)]
+    GitHub(GitHubCall),
 }
 
 /// How one task belongs to another.
@@ -949,6 +961,22 @@ pub enum Screen {
         #[serde(default)]
         order: WaitingOrder,
     },
+    /// The repositories of a project, and what happened in them.
+    GitHub {
+        id: ProjectId,
+    },
+    /// What GitHub has of a task.
+    TaskGit {
+        id: IssueId,
+    },
+    /// What waits for what in a project's plan, and when.
+    Schedule {
+        id: ProjectId,
+    },
+    /// What waits on a project's triage, its templates and what repeats.
+    Triage {
+        id: ProjectId,
+    },
     /// What a project is and who is in it.
     Settings {
         id: ProjectId,
@@ -1032,6 +1060,10 @@ pub enum Event {
     Plans(PlansData),
     Documents(DocumentsData),
     Sprints(SprintsData),
+    Triage(TriageData),
+    Schedule(ScheduleData),
+    GitHub(GitHubData),
+    TaskGit(TaskGitData),
     Settings(Box<SettingsData>),
     People(PeopleData),
     Member(Box<MemberData>),
@@ -1547,6 +1579,8 @@ pub struct TaskData {
     pub milestone: Option<PlanRef>,
     pub release: Option<PlanRef>,
     pub archived: bool,
+    /// Whether it waits on triage.
+    pub triage: bool,
     pub parent: Option<Task>,
     pub subtasks: Vec<Task>,
     pub blocked_by: Vec<Task>,

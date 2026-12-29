@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::scale::px;
-use client::{AuthError, Connection, Device, GitHub, GitHubError, GitHubRepo};
+use client::{AuthError, Connection, Device, GitHub, GitHubError, GitHubRepo, local_address};
 use domain::{ProjectId, RepoId};
 use gpui_kit::{
     AnyElement, ClipboardItem, Div, Entity, FontWeight, Role, SharedString, Subscription, Task,
@@ -103,19 +103,6 @@ fn settled<T, E: std::fmt::Display>(joined: Result<Result<T, E>, JoinError>) -> 
     joined
         .map_err(|_| "Loomis stopped.".to_owned())
         .and_then(|done| done.map_err(|error| error.to_string()))
-}
-
-/// Whether `url` names this machine, which GitHub cannot post to.
-pub(super) fn local(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split('/').next().unwrap_or(rest);
-    let host = host
-        .rsplit_once(':')
-        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(host, |(name, _)| name);
-    ["127.0.0.1", "localhost", "[::1]"]
-        .iter()
-        .any(|name| host.eq_ignore_ascii_case(name))
 }
 
 impl Workspace {
@@ -375,7 +362,7 @@ impl Workspace {
         if self.engine.watch().borrow().connection != Connection::Online {
             return self.show_toast("Loomis is offline. Connect repos once it is back.", cx);
         }
-        if local(&self.engine.hook_url(RepoId::from_uuid(uuid::Uuid::nil()))) {
+        if local_address(&self.engine.hook_url(RepoId::from_uuid(uuid::Uuid::nil()))) {
             return self.show_toast(
                 "GitHub cannot reach this Loomis server, because it runs on this computer only. \
                  Put the server on a public address, then connect repos.",

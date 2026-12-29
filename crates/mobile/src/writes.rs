@@ -20,17 +20,20 @@ mod chat;
 mod documents;
 mod extras;
 mod files;
+mod github;
 mod listing;
 mod money;
 mod people;
 mod plans;
 mod project;
+mod schedule;
 mod setup;
 mod shelves;
 mod sprints;
 mod tasks;
 mod team;
 mod time;
+mod triage;
 
 pub(crate) use channel::call_name;
 pub(crate) use chat::{
@@ -39,10 +42,16 @@ pub(crate) use chat::{
 pub(crate) use documents::{clash, erase};
 pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
+pub(crate) use github::{
+    branch_in, connect_repo, disconnect_repo, found_at, link_git, may_connect, task_repos,
+    unlink_git,
+};
 pub(crate) use listing::save_view;
+pub(crate) use schedule::schedule_op;
 pub(crate) use setup::{checked_name, setup_ops};
 pub(crate) use tasks::{make_label, ties};
 pub(crate) use team::save_role;
+pub(crate) use triage::triage_ops;
 
 pub(crate) const NOT_ALLOWED: &str = "You're not allowed to do that here.";
 pub(crate) const GONE: &str = "That item no longer exists.";

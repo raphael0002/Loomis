@@ -103,6 +103,19 @@ struct HookConfig {
     url: String,
 }
 
+/// Whether `url` names this machine, which GitHub cannot post to.
+pub fn local_address(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(host, |(name, _)| name);
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|name| host.eq_ignore_ascii_case(name))
+}
+
 /// GitHub's sign-in and REST API.
 pub struct GitHub {
     http: reqwest::Client,

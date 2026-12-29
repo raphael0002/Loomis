@@ -89,7 +89,7 @@ impl Setup {
     /// The clipboard text that sets the webhook up by hand on GitHub.
     fn text(&self) -> String {
         let Self { name, url, secret } = self;
-        let warning = if connect::local(url) {
+        let warning = if client::local_address(url) {
             "GitHub cannot reach that address: it is this computer. Use the server's public one.\n"
         } else {
             ""

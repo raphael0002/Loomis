@@ -409,6 +409,8 @@ data class TaskData(
     val going: List<Going> = emptyList(),
     val kind: TaskKind = TaskKind.Task,
     val sprint: SprintRef? = null,
+    /** Whether it waits on triage. */
+    val triage: Boolean = false,
 )
 
 /** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
