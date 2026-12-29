@@ -1932,6 +1932,7 @@ fn knows(model: &client::Model, file: domain::AttachmentId) -> bool {
 
 /// False when the row an undo op targets is gone: an archived issue (unless the op restores
 /// it), or a row this device no longer has. A deleted view stays: undoing its delete is the point.
+#[expect(clippy::too_many_lines, reason = "one line for each change there is")]
 fn still_there(model: &client::Model, op: &Op) -> bool {
     match op {
         Op::UpdateIssue { id, patch } => model
