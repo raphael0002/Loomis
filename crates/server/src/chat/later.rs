@@ -66,14 +66,14 @@ pub(super) async fn polls(tx: &mut Tx, ids: &[Uuid]) -> Result<HashMap<Uuid, Pol
             option.users = user_ids(vote.users);
         }
     }
-    let voters = sqlx::query!(
+    let counted = sqlx::query!(
         r#"SELECT message_id, count(DISTINCT user_id) AS "voters!" FROM poll_votes
            WHERE message_id = ANY($1) GROUP BY message_id"#,
         ids
     )
     .fetch_all(&mut **tx)
     .await?;
-    for row in voters {
+    for row in counted {
         if let Some(poll) = polls.get_mut(&row.message_id) {
             poll.voters = u32::try_from(row.voters).unwrap_or(u32::MAX);
         }

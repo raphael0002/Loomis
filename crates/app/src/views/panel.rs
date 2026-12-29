@@ -755,7 +755,8 @@ impl Workspace {
             Aim::Field(property, _) | Aim::Issues(property, _) => {
                 spots::held(&self.panel.as_ref()?.properties[*property as usize])
             }
-            Aim::Filter | Aim::Grouping | Aim::Order => spots::named("filter"),
+            Aim::Grouping => spots::named("group").or_else(|| spots::named("filter")),
+            Aim::Filter | Aim::Order => spots::named("filter"),
             Aim::Dates(_) => self.reports.as_ref()?.dates_spot(),
             Aim::Quiet => spots::named("own-picture"),
             Aim::Project(id) if self.selected == Some(*id) => spots::named("project-name"),
