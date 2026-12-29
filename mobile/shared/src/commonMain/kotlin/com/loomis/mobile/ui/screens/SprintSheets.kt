@@ -37,6 +37,7 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.firstDay
 import com.loomis.mobile.ui.parts.longDay
 import com.loomis.mobile.ui.parts.planDay
 import com.loomis.mobile.ui.parts.rememberOnce
@@ -181,15 +182,15 @@ private fun SprintForm(
                 about?.invoke()
                 Plain(name, { name = it }, "${sprint.numbered}, or a name of its own", type(20f, Medium, -0.02f), Modifier.padding(vertical = 4.dp))
                 Plain(goal, { goal = it }, "What should be true when it ends?", type(16f), Modifier.soft())
-                if (from == null) DayTile("First day", planDay(starts, today)) { dating = true }
+                if (from == null) DayTile("First day", firstDay(starts, today)) { dating = true }
                 DayTile("Last day", planDay(ends, today)) { dating = false }
             }
         }
         when (dating) {
             null -> Unit
             // It stays as long as it was.
-            true -> DaySheet("When does it start?", starts, today, { day -> if (day != null) { ends += day - starts; starts = day } }, { dating = null })
-            false -> DaySheet("When does it end?", ends, today, { day -> if (day != null) ends = day }, { dating = null })
+            true -> DaySheet("When does it start?", starts, today, { day -> if (day != null) { ends += day - starts; starts = day } }, { dating = null }, needed = true)
+            false -> DaySheet("When does it end?", ends, today, { day -> if (day != null) ends = day }, { dating = null }, needed = true)
         }
     }
 }

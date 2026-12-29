@@ -86,7 +86,8 @@ internal fun InvitePeopleSheet(onClosed: () -> Unit) {
             fun send() = sending.send(Call.CheckAddresses(text)) { reply ->
                 val all = reply.read(Addressed.serializer()) ?: return@send
                 found = all
-                all.wrong.firstOrNull()?.let { return@send actions.refuse(it) }
+                // It is said below the field.
+                if (all.wrong.isNotEmpty()) return@send haptics.reject()
                 sending.send(Call.Invite(all.emails, role.id, projects), if (all.emails.size == 1) "Invited ${all.emails.single()}" else "Invited ${all.emails.size} people") {
                     haptics.confirm()
                     sent = true
@@ -94,7 +95,8 @@ internal fun InvitePeopleSheet(onClosed: () -> Unit) {
                 }
             }
             val size = found?.emails?.size ?: 0
-            Form({ MainButton(if (size > 1) "Send $size invitations" else "Send invitation", ::send, enabled = !sending.busy && text.isNotBlank()) }) {
+            val wrong = found?.wrong.orEmpty().isNotEmpty()
+            Form({ MainButton(if (size > 1 && !wrong) "Send $size invitations" else "Send invitation", ::send, enabled = !sending.busy && !wrong && text.isNotBlank()) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Quiet("Email addresses")
                     Plain(
@@ -193,7 +195,7 @@ internal fun InviteLinkSheet(onClosed: () -> Unit) {
                 else -> {
                     Quiet("Anyone with an @$domain email can join with this link.$gets", size = 15f)
                     Text(url, Modifier.soft().fillMaxWidth(), style = type(14.5f))
-                    now.expiresMs?.let { Quiet("Expires ${shortDay(dayOf(it, here), here.today)}. Resetting it stops the old link straight away.", size = 13f) }
+                    now.expiresMs?.let { Quiet("Expires ${shortDay(dayOf(it, here), here.today)}. Replacing it stops the old link straight away.", size = 13f) }
                     MainButton("Copy link", {
                         phone.copy(url)
                         actions.say("Invite link copied")

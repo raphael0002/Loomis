@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -195,11 +196,13 @@ internal fun SheetRow(
         Alignment.CenterVertically,
     ) {
         mark?.invoke()
-        Column(Modifier.weight(if (end != null) 1.2f else 1f)) {
+        // Beside a sentence the end takes no more than it needs.
+        val said = !detail.isNullOrEmpty()
+        Column(Modifier.weight(if (end != null && !said) 1.2f else 1f)) {
             Text(text, color = color, style = type(16f, Medium), maxLines = if (turned != null) 2 else 1, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrEmpty()) Text(detail, color = colors.quiet, style = type(13f))
+            if (said) Text(detail.orEmpty(), color = colors.quiet, style = type(13f))
         }
-        if (end != null) Text(end, Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
+        if (end != null) Text(end, if (said) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
         if (turned != null) Knob(turned)
         if (chosen) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
     }
@@ -387,7 +390,7 @@ private enum class Asks { Likely, Date, Time }
 
 /** The likely days first, then the calendar, and the clock where a time counts. */
 @Composable
-internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false, time: DayTime? = null) {
+internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) -> Unit, onClosed: () -> Unit, past: Boolean = false, needed: Boolean = false, time: DayTime? = null) {
     val haptics = LocalHaptics.current
     // Time is logged on days that were, so there the calendar is all there is.
     var asks by remember { mutableStateOf(if (past) Asks.Date else Asks.Likely) }
@@ -425,7 +428,7 @@ internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) ->
                 likelyDays(today).forEach { (name, day) -> SheetRow(name, end = shortDay(day, today), chosen = day == chosen) { pick(day) } }
                 SheetRow("Another date", end = chosen?.takeIf { day -> likelyDays(today).none { it.second == day } }?.let { shortDay(it, today) }) { asks = Asks.Date }
                 if (time != null) SheetRow("Time", end = time.chosen?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Any time") { asks = Asks.Time }
-                SheetRow("No date", chosen = chosen == null) { pick(null) }
+                if (!needed) SheetRow("No date", chosen = chosen == null) { pick(null) }
             }
         }
     }

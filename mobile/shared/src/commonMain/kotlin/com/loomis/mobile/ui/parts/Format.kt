@@ -62,6 +62,9 @@ internal fun planDay(day: Int, today: Int): String {
     return "${shortDay(day, today)}, $far"
 }
 
+/** A first day that has passed is not late. */
+internal fun firstDay(day: Int, today: Int): String = if (day < today) shortDay(day, today) else planDay(day, today)
+
 /** When a milestone or a release is planned for, or went out. */
 internal fun Plan.whenWords(today: Int): String = when {
     released != null -> "Released ${shortDay(released, today)}"

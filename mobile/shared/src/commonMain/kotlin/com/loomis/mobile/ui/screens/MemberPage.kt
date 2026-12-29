@@ -129,7 +129,8 @@ private fun MemberHead(data: MemberData, sheets: Sheets<MemberOver>) {
             Column {
                 Text(member.person.name, Modifier.semantics { heading() }, style = type(24f, Strong, -0.025f, 1.2f))
                 val state = if (member.banned) "Banned" else if (data.suspended) "Suspended" else ""
-                Quiet(listOf(state, member.title).filter { it.isNotEmpty() }.joinToString(", "))
+                val about = listOf(state, member.title).filter { it.isNotEmpty() }
+                if (about.isNotEmpty()) Quiet(about.joinToString(", "))
             }
         }
         Column(Modifier.layoutOut(12.dp)) {

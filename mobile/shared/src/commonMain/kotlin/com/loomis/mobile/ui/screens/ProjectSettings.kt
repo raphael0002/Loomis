@@ -63,6 +63,7 @@ import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
+import com.loomis.mobile.ui.parts.firstDay
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
@@ -184,7 +185,7 @@ private fun Facts(data: SettingsData, sheets: Sheets<SettingsOver>) {
             Fact("Colour", color, SettingsOver.Color)
             Fact("Lead", data.lead?.name ?: "No lead", SettingsOver.Lead)
             Fact("Health", if (data.healthSet || data.health == null) health else "$health, from its dates", SettingsOver.Health)
-            Fact("Starts", data.start?.let { planDay(it, data.today) } ?: "No date", SettingsOver.Start)
+            Fact("Starts", data.start?.let { firstDay(it, data.today) } ?: "No date", SettingsOver.Start)
             Fact("Target", data.target?.let { planDay(it, data.today) } ?: "No date", SettingsOver.Target)
         }
     }
