@@ -27,7 +27,9 @@ mod chat;
 mod documents;
 mod extras;
 pub(crate) mod home;
+mod insights;
 mod listing;
+mod money;
 mod plans;
 mod project;
 mod reports;
@@ -155,6 +157,17 @@ impl<'a> View<'a> {
                 .person_data(user, channel)
                 .map_or(Event::Gone { screen }, |data| Event::Person(Box::new(data))),
             Screen::Reports => Event::Reports(self.reports()),
+            Screen::Insights { project, weeks } => self
+                .insights(project, weeks)
+                .map_or(Event::Gone { screen }, |data| {
+                    Event::Insights(Box::new(data))
+                }),
+            Screen::Budget { id } => self
+                .budget(id)
+                .map_or(Event::Gone { screen }, |data| Event::Budget(Box::new(data))),
+            Screen::Rates => self
+                .hour_rates()
+                .map_or(Event::Gone { screen }, Event::Rates),
             Screen::Time => Event::Time(self.time()),
             Screen::Compose => Event::Compose(self.compose()),
         }

@@ -2,11 +2,11 @@
 //! arrive on their own. A day is its number since 1970-01-01, times are milliseconds since then,
 //! and every rule (who may edit, what is late) is worked out here: the app only draws it.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, FileKind,
-    FileRules, FolderId, Health, InvitationId, IssueId, IssueType, LabelId, Layout, MessageId,
-    MilestoneId, NotificationId, Notify, PictureId, Presence, Priority, ProjectId, ProjectRole,
-    Reach, Reaction, RingsFrom, RoleId, Shout, Show, Shown, StatusCategory, TimeEntryId, UserId,
-    ViewId, WorkflowStateId, WorkspaceId, usual_look,
+    AttachmentId, ChannelId, ChannelKind, Choice, ChosenStatus, CommentId, CycleId, Day, ExpenseId,
+    FileKind, FileRules, FolderId, Health, InvitationId, IssueId, IssueType, LabelId, Layout,
+    MessageId, MilestoneId, NotificationId, Notify, PictureId, Presence, Priority, ProjectId,
+    ProjectRole, RateId, Reach, Reaction, RingsFrom, RoleId, Shout, Show, Shown, StatusCategory,
+    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, usual_look,
 };
 use protocol::{CallAction, EmailChoices, FileListing, InviteLinkChange, Provider};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,9 @@ mod channel;
 mod documents;
 mod extras;
 mod files;
+mod insights;
 mod listing;
+mod money;
 mod project;
 mod sprints;
 mod storage;
@@ -27,7 +29,9 @@ pub use channel::*;
 pub use documents::*;
 pub use extras::*;
 pub use files::*;
+pub use insights::*;
 pub use listing::*;
+pub use money::*;
 pub use project::*;
 pub use sprints::*;
 pub use storage::*;
@@ -771,6 +775,48 @@ pub enum Call {
         ids: Vec<NotificationId>,
         read: bool,
     },
+    /// Sets a project's budgets and how it bills, as they were typed. An empty budget is taken
+    /// away, one that is not given stays.
+    SetBudget {
+        project: ProjectId,
+        #[serde(default)]
+        hours: Option<String>,
+        #[serde(default)]
+        money: Option<String>,
+        #[serde(default)]
+        billed: Option<Billed>,
+    },
+    /// Writes down what a project paid for, or changes the one that `id` names.
+    SaveExpense {
+        project: ProjectId,
+        #[serde(default)]
+        id: Option<ExpenseId>,
+        day: Day,
+        amount: String,
+        category: String,
+        note: String,
+        billable: bool,
+    },
+    RemoveExpense {
+        id: ExpenseId,
+    },
+    /// What an hour of someone costs and is billed at from a day on, in one project or in every
+    /// one without its own. It takes the place of the one that starts that day.
+    SaveRate {
+        user: UserId,
+        #[serde(default)]
+        project: Option<ProjectId>,
+        cost: String,
+        bill: String,
+        from: Day,
+    },
+    RemoveRate {
+        id: RateId,
+    },
+    /// Replies with a `SharedReport`.
+    ShareReport {
+        of: ReportOf,
+    },
     /// Replies with the new project's id. The key is made from the name when unset.
     CreateProject {
         name: String,
@@ -939,6 +985,18 @@ pub enum Screen {
     },
     Time,
     Reports,
+    /// How work moves through a project, or through all of them, over four weeks or eight.
+    Insights {
+        #[serde(default)]
+        project: Option<ProjectId>,
+        weeks: u16,
+    },
+    /// What a project may cost and costs, for people who may see money.
+    Budget {
+        id: ProjectId,
+    },
+    /// What an hour of everyone costs, for those who set it.
+    Rates,
     /// What the new-task sheet offers.
     Compose,
 }
@@ -972,6 +1030,9 @@ pub enum Event {
     Person(Box<PersonData>),
     Time(TimeData),
     Reports(ReportsData),
+    Insights(Box<InsightsData>),
+    Budget(Box<BudgetData>),
+    Rates(RatesData),
     Compose(ComposeData),
     /// A watched project or task that is gone, or was never this person's to see.
     Gone {
@@ -1043,6 +1104,12 @@ pub enum Session {
         chats: usize,
         /// Weeks that wait for this person's yes.
         approvals: usize,
+        /// Whether this person may see money.
+        #[serde(default)]
+        sees_money: bool,
+        /// Whether they set what an hour of everyone costs.
+        #[serde(default)]
+        sets_rates: bool,
     },
 }
 
