@@ -160,6 +160,10 @@ impl Desk {
             live.parcels.reconnect();
             return;
         }
+        // The server may not know the task or folder yet that a file goes to: writes go first.
+        if live.engine.model().waiting() > 0 {
+            return;
+        }
         let Some(parcel) = live.parcels.next() else {
             return;
         };
