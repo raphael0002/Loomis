@@ -274,6 +274,7 @@ data class Showing(
     val labels: List<String> = emptyList(),
     val due: List<DueGroup> = emptyList(),
     val milestones: List<String?> = emptyList(),
+    val releases: List<String?> = emptyList(),
     val sprints: List<String?> = emptyList(),
     val archived: Boolean = false,
     val group: GroupBy = GroupBy.Status,
@@ -282,7 +283,7 @@ data class Showing(
 )
 
 @Serializable
-enum class GroupBy { Status, Milestone, Assignee, Priority, None }
+enum class GroupBy { Status, Milestone, Release, Assignee, Priority, None }
 
 @Serializable
 enum class Order { Manual, Priority, Newest }

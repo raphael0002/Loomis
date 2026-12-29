@@ -125,7 +125,7 @@ pub(crate) fn save_view(engine: &Engine, call: Call) -> Result<(ViewId, Op), Str
         filter: showing.filter,
         grouping: match showing.group {
             // Not kept in a view, on the desktop either.
-            GroupBy::Status | GroupBy::Milestone => Grouping::Status,
+            GroupBy::Status | GroupBy::Milestone | GroupBy::Release => Grouping::Status,
             GroupBy::Assignee => Grouping::Assignee,
             GroupBy::Priority => Grouping::Priority,
             GroupBy::None => Grouping::None,

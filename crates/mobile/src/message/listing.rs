@@ -1,7 +1,5 @@
 //! The tasks of a project as a list: which show, how they group and in what order.
-use domain::{
-    CycleId, Day, Filter, LabelId, Layout, MilestoneId, Order, Priority, ViewId, WorkflowStateId,
-};
+use domain::{CycleId, Day, Filter, LabelId, Layout, Order, Priority, ViewId, WorkflowStateId};
 use serde::{Deserialize, Serialize};
 
 use super::{DueGroup, Options, Person, ProjectRef, State, Task};
@@ -15,8 +13,7 @@ pub struct Showing {
     pub filter: Filter,
     pub labels: Vec<LabelId>,
     pub due: Vec<DueGroup>,
-    /// `None` stands for those without one, here and below.
-    pub milestones: Vec<Option<MilestoneId>>,
+    /// `None` stands for those without one.
     pub sprints: Vec<Option<CycleId>>,
     /// Archived ones too, on the list.
     pub archived: bool,
@@ -31,6 +28,7 @@ pub enum GroupBy {
     #[default]
     Status,
     Milestone,
+    Release,
     Assignee,
     Priority,
     None,

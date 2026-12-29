@@ -1,5 +1,8 @@
 //! The tasks of a project as a list, and which of them the list and the board show.
-use domain::{Facets, Grouping, MembershipStatus, Priority, ProjectId, Ranked, priority_rank};
+use domain::{
+    Facets, Grouping, MembershipStatus, MilestoneId, MilestoneKind, Priority, ProjectId, Ranked,
+    priority_rank,
+};
 use protocol::{CycleRow, IssueRow, ViewRow};
 
 use super::{View, due, project_ref, sprint_name, state_of};
@@ -48,9 +51,10 @@ impl View<'_> {
                 priority: issue.priority,
                 assignee: issue.assignee,
                 issue_type: issue.issue_type,
+                milestone: issue.milestone,
+                release: issue.release,
             })
             && any_of(&showing.due, &due(self.due_group(issue)))
-            && any_of(&showing.milestones, &issue.milestone)
             && any_of(&showing.sprints, &issue.cycle)
     }
 
@@ -80,15 +84,20 @@ impl View<'_> {
                 };
                 self.board(id).into_iter().map(one).collect()
             }
-            GroupBy::Milestone => {
-                let named = self.model.milestones(id);
+            GroupBy::Milestone | GroupBy::Release => {
+                type Of = fn(&IssueRow) -> Option<MilestoneId>;
+                let (kind, none, of): (_, _, Of) = if showing.group == GroupBy::Release {
+                    (MilestoneKind::Release, "No release", |issue| issue.release)
+                } else {
+                    (MilestoneKind::Goal, "No milestone", |issue| issue.milestone)
+                };
+                let named = self.model.planned(id, kind);
                 let one = |row: &&protocol::MilestoneRow| {
-                    group(&row.name, &|issue| issue.milestone == Some(row.id))
+                    group(&row.name, &|issue| of(issue) == Some(row.id))
                 };
                 let mut groups: Vec<_> = named.iter().map(one).collect();
-                let rest =
-                    |issue: &IssueRow| !named.iter().any(|row| issue.milestone == Some(row.id));
-                groups.push(group("No milestone", &rest));
+                let rest = |issue: &IssueRow| !named.iter().any(|row| of(issue) == Some(row.id));
+                groups.push(group(none, &rest));
                 groups
             }
             GroupBy::Assignee => {
