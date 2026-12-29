@@ -31,6 +31,7 @@ mod listing;
 mod plans;
 mod project;
 mod reports;
+mod schedule;
 mod sprints;
 mod storage;
 mod team;
@@ -127,6 +128,9 @@ impl<'a> View<'a> {
             Screen::Sprints { id, order } => self
                 .sprints(id, order)
                 .map_or(Event::Gone { screen }, Event::Sprints),
+            Screen::Schedule { id } => self
+                .schedule(id)
+                .map_or(Event::Gone { screen }, Event::Schedule),
             Screen::Triage { id } => self
                 .triage(id)
                 .map_or(Event::Gone { screen }, Event::Triage),

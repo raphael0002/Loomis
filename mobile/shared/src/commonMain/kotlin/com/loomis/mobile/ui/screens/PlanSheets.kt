@@ -107,6 +107,7 @@ private fun PlanFacts(data: PlansData, plan: Plan, kind: PlanKind, onStep: (Plan
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 22.dp)) {
             if (plan.about.isNotEmpty()) item { Text(plan.about, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f)) }
             if (data.canPlan) item { PlanActs(plan, kind, onStep) }
+            if (kind == PlanKind.Milestone) item { SheetRow("Dates and links", "What it waits for, and whether it may move", mark = { Icon(Icons.Calendar, null, Modifier.size(22.dp)) }) { go.open(Over.Dates(data.project.id, plan.id)); close() } }
             items(plan.tasks, key = { it.id }) { task ->
                 SheetRow(task.title, listOfNotNull(task.key, task.state.name.lowercase(), task.assignee?.name).joinToString(), mark = { StatusMark(task.state, size = 22.dp) }) {
                     close()

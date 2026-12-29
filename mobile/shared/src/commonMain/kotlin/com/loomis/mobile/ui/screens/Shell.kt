@@ -586,6 +586,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 Over.OwnEmoji -> OwnEmojiSheet(closed)
                 Over.Status -> StatusSheet(closed)
                 is Over.Make -> MakeSheet(sheet.time, taskDraft, timeDraft, place.day, closed)
+                is Over.Dates -> DatesSheet(sheet.project, sheet.id, closed)
                 is Over.Menu -> TaskMenu(sheet.task, sheet.page, sheet.archived, sheet.parent, closed)
                 is Over.Edit -> EditSheet(sheet.task, sheet.field, closed)
                 is Over.Share -> ShareSheet(sheet.task, closed)

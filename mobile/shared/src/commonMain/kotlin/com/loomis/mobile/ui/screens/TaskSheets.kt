@@ -92,6 +92,7 @@ internal fun TaskMenu(task: Task, page: Boolean, archived: Boolean, parent: Task
             }
             if (task.canTrack) SheetRow("Log time", onClick = after { go.logTime(task.id) })
             if (page && task.canEdit && !archived) SheetRow("Link to another task", onClick = after { go.open(Over.Link(task, parent)) })
+            if (page && !archived) SheetRow("Dates and links", onClick = after { go.open(Over.Dates(task.project.id, task.id)) })
             if (data != null && task.canEdit && !data.triage) SheetRow("Send to triage", onClick = after { actions.triage(task, TriageAction.Send) })
             // Whoever may add tasks may add labels, and save templates.
             if (data?.options?.canLabel == true) SheetRow("Save as template", onClick = after { actions.send(TriageCall.SaveTemplate(task.id), "Saved as a template") })

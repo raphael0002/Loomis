@@ -112,6 +112,9 @@ sealed interface Over {
     data class PlanOf(val task: Task, val kind: PlanKind) : Over
     data class SprintOf(val task: Task) : Over
 
+    /** When a task or milestone is, what it waits for and what it holds up. */
+    data class Dates(val project: String, val id: String) : Over
+
     /** One milestone or release: how it stands, its tasks, and what can be done with it. */
     data class Plan(val project: String, val id: String) : Over
 

@@ -39,6 +39,7 @@ import com.loomis.mobile.ui.model.ReportsData
 import com.loomis.mobile.ui.model.RingsFrom
 import com.loomis.mobile.ui.model.Same
 import com.loomis.mobile.ui.model.RolesData
+import com.loomis.mobile.ui.model.ScheduleData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.Shout
 import com.loomis.mobile.ui.model.Showing
@@ -910,6 +911,11 @@ sealed interface Screen {
     @SerialName("Triage")
     data class Triage(val id: String) : Screen
 
+    /** What waits for what in a project's plan, and when. */
+    @Serializable
+    @SerialName("Schedule")
+    data class Schedule(val id: String) : Screen
+
     /** A project's documents, shown as [Call.ShowDocuments] says. */
     @Serializable
     @SerialName("Documents")
@@ -1034,6 +1040,7 @@ sealed interface Event {
     data class Timeline(val data: TimelineData) : Event
     data class Plans(val data: PlansData) : Event
     data class Triage(val data: TriageData) : Event
+    data class Schedule(val data: ScheduleData) : Event
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
     data class Settings(val data: SettingsData) : Event
@@ -1075,6 +1082,7 @@ sealed interface Event {
                 "Timeline" -> Timeline(read(TimelineData.serializer()))
                 "Plans" -> Plans(read(PlansData.serializer()))
                 "Triage" -> Triage(read(TriageData.serializer()))
+                "Schedule" -> Schedule(read(ScheduleData.serializer()))
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))

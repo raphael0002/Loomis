@@ -18,6 +18,7 @@ mod extras;
 mod files;
 mod listing;
 mod project;
+mod schedule;
 mod sprints;
 mod storage;
 mod team;
@@ -30,6 +31,7 @@ pub use extras::*;
 pub use files::*;
 pub use listing::*;
 pub use project::*;
+pub use schedule::*;
 pub use sprints::*;
 pub use storage::*;
 pub use team::*;
@@ -786,6 +788,8 @@ pub enum Call {
     Extra(Extra),
     #[serde(untagged)]
     Triage(Triage),
+    #[serde(untagged)]
+    Schedule(Schedule),
 }
 
 /// How one task belongs to another.
@@ -898,6 +902,10 @@ pub enum Screen {
         #[serde(default)]
         order: WaitingOrder,
     },
+    /// What waits for what in a project's plan, and when.
+    Schedule {
+        id: ProjectId,
+    },
     /// What waits on a project's triage, its templates and what repeats.
     Triage {
         id: ProjectId,
@@ -966,6 +974,7 @@ pub enum Event {
     Documents(DocumentsData),
     Sprints(SprintsData),
     Triage(TriageData),
+    Schedule(ScheduleData),
     Settings(Box<SettingsData>),
     People(PeopleData),
     Member(Box<MemberData>),
