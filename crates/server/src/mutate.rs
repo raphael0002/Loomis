@@ -27,6 +27,7 @@ mod cycles;
 mod expense;
 mod github;
 mod import;
+mod later;
 mod moderation;
 mod money;
 mod notifications;
@@ -403,6 +404,14 @@ impl Write {
             | Op::SetMessageCard { .. }
             | Op::ReactToMessage { .. }
             | Op::SaveMessage { .. } => self.chat_op(op).await,
+            Op::PostVoice { .. }
+            | Op::PostPoll { .. }
+            | Op::Vote { .. }
+            | Op::ClosePoll { .. }
+            | Op::ScheduleMessage { .. }
+            | Op::UnscheduleMessage { .. }
+            | Op::RemindOfMessage { .. }
+            | Op::SortChannels { .. } => self.later_op(op).await,
             Op::TimeOut { .. }
             | Op::BanFromChannel { .. }
             | Op::BanFromWorkspace { .. }

@@ -264,6 +264,10 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/look/{look}",
             put(pictures::set_look),
         )
+        .route(
+            "/workspaces/{workspace}/emoji/{name}",
+            put(pictures::set_emoji).delete(pictures::remove_emoji),
+        )
         .route("/sessions", get(crate::settings::sessions))
         .route("/sessions/{id}", delete(crate::settings::end_session))
         .route(

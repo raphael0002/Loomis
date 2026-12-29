@@ -10,8 +10,9 @@ use domain::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChannelBanRow, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeRow,
-    LinkState, MessageRow, Provider, RingsFromRow, SavedMessageRow, TimeOutRow, WorkspaceBanRow,
+    ChannelBanRow, ChannelLayoutRow, ChannelMemberRow, ChannelNotifyRow, ChannelReadRow,
+    ChannelRow, ChatNoticeRow, LinkState, MessageRow, Provider, ReminderRow, RingsFromRow,
+    SavedMessageRow, ScheduledMessageRow, TimeOutRow, WorkspaceBanRow,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +98,9 @@ pub enum Row {
     ChannelBan(ChannelBanRow),
     WorkspaceBan(WorkspaceBanRow),
     RingsFrom(RingsFromRow),
+    ScheduledMessage(ScheduledMessageRow),
+    Reminder(ReminderRow),
+    ChannelLayout(ChannelLayoutRow),
     /// A removed file that was erased for good; streamed with its project.
     FilePurged(FilePurgedRow),
     /// A row type from a newer server; clients skip it.
@@ -767,6 +771,17 @@ pub struct WorkspaceRow {
     /// The number of its look, which is shown when it has no picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<u8>,
+    /// Its own emoji, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emoji: Vec<WorkspaceEmoji>,
+}
+
+/// A small picture that messages and reactions carry as ":name:".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceEmoji {
+    pub name: String,
+    pub picture: PictureId,
+    pub by: UserId,
 }
 
 /// An IANA name such as `Asia/Karachi`.

@@ -106,6 +106,7 @@ internal val InboxItem.said: String
             InboxKind.Answered -> "$who replied to you"
             InboxKind.Shouted -> "$who wrote to you and others"
             InboxKind.Called -> "Missed call from $who"
+            InboxKind.Reminded -> "Your reminder"
             InboxKind.Commented -> "$who commented on ${task?.key}"
             InboxKind.Moved -> "$who moved ${task?.key} to ${task?.state?.name}"
             InboxKind.PullOpened -> "Pull request opened for ${task?.key}"

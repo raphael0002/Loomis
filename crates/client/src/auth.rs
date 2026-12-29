@@ -630,6 +630,30 @@ impl Auth {
         Ok(())
     }
 
+    /// Adds `bytes` as the workspace's own emoji `name`, or changes the picture of the one there.
+    pub async fn set_emoji(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/emoji/{name}"))?;
+        self.put_picture(url, access_token, bytes).await
+    }
+
+    pub async fn remove_emoji(
+        &self,
+        access_token: &str,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<(), AuthError> {
+        let url = self.url(&format!("workspaces/{workspace}/emoji/{name}"))?;
+        let request = self.http.delete(url).bearer_auth(access_token);
+        check(request.send().await?)?;
+        Ok(())
+    }
+
     async fn put_picture(
         &self,
         url: Url,

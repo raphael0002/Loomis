@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notifications (id, workspace_id, user_id, kind, message_id, actor_id) VALUES ($1, $2, $3, 'reminder', $4, $5) ON CONFLICT (message_id, user_id) WHERE message_id IS NOT NULL DO UPDATE SET kind = 'reminder', read_at = NULL, created_at = now(), mail_at = NULL RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ba392d32eefcf999ac806f2b0252720f398adefbd9aa851429dd770ab19fe7de"
+}

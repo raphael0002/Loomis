@@ -4,6 +4,7 @@ use domain::{
     UserId, WorkspaceId, Writers,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{CallRecord, Secret};
 
@@ -110,6 +111,9 @@ pub struct MessageRow {
     /// The call that a [`MessageEvent::Call`] is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<Box<CallRecord>>,
+    /// What it asks everyone; `text` is the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<Poll>>,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +166,7 @@ impl MessageRow {
             reply_to: None,
             shout: None,
             call: None,
+            poll: None,
             mentions: Vec::new(),
             files: Vec::new(),
             card: None,
@@ -193,6 +198,17 @@ pub struct MessageFile {
     pub name: String,
     pub size: u64,
     pub mime: String,
+    /// It is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceNote>,
+}
+
+/// What is shown of a spoken message before it is heard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceNote {
+    pub ms: u32,
+    /// How loud each part of it is, from 0 to 100.
+    pub bars: Vec<u8>,
 }
 
 /// Who pinned a message or marked it as a decision, and when.
@@ -227,6 +243,95 @@ pub struct SharedMessage {
     pub files: Vec<MessageFile>,
 }
 
+/// A question to everyone in a channel, with how it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<PollOption>,
+    /// Whether one person may choose several.
+    #[serde(default)]
+    pub many: bool,
+    /// Whether nobody sees who chose what.
+    #[serde(default)]
+    pub secret: bool,
+    /// Server time, milliseconds since 1970.
+    #[serde(default)]
+    pub ends_ms: Option<i64>,
+    /// Someone ended it before its time.
+    #[serde(default)]
+    pub closed: bool,
+    /// How many people voted.
+    #[serde(default)]
+    pub voters: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub text: String,
+    #[serde(default)]
+    pub votes: u32,
+    /// Who chose it, in the order they did. In a secret poll the reader alone, if they did.
+    #[serde(default)]
+    pub users: Vec<UserId>,
+}
+
+/// A message that is sent later, for its author alone; the message will have the same id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMessageRow {
+    pub id: MessageId,
+    pub user: UserId,
+    pub channel: ChannelId,
+    #[serde(default)]
+    pub thread: Option<MessageId>,
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<UserId>,
+    /// Server time, milliseconds since 1970.
+    pub send_ms: i64,
+    /// Its time came and it could not be sent.
+    #[serde(default)]
+    pub failed: bool,
+    /// Sent, or taken back.
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// When someone wants to be told of a message again; only they get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderRow {
+    pub message: MessageId,
+    pub channel: ChannelId,
+    pub user: UserId,
+    /// Server time, milliseconds since 1970.
+    pub at_ms: i64,
+    /// It came, or was taken back.
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// How someone sorts their channels. One in neither stands where it would without.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLayout {
+    #[serde(default)]
+    pub favourites: Vec<ChannelId>,
+    #[serde(default)]
+    pub groups: Vec<ChannelGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub channels: Vec<ChannelId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLayoutRow {
+    /// Whose it is; only they get it.
+    pub user: UserId,
+    pub layout: ChannelLayout,
+}
+
 /// A message someone keeps for later; only they get it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedMessageRow {
@@ -249,6 +354,8 @@ pub enum ChatNoticeKind {
     Shout,
     /// Their call was not taken; the message is the line about the call.
     MissedCall,
+    /// They asked to be told of it again.
+    Reminder,
     /// A kind from a newer server.
     #[serde(other)]
     Unknown,

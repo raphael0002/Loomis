@@ -14,12 +14,13 @@ use domain::{
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
-    ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow, GitLinkRow,
-    InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
+    ChannelLayout, ChannelRow, ChatNoticeRow, CommentRow, CycleRow, DependencyRow, ExpenseRow,
+    GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile, MessageRow,
     MilestoneLinkRow, MilestonePatch, MilestoneRow, Mutation, NotificationRow, Op, ProjectCostRow,
-    ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow, RepoRow,
-    RoleRow, Row, SavedMessageRow, Set, StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow,
-    WebhookRow, WeekApprovalRow, WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
+    ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow, RecurringRow,
+    ReminderRow, RepoRow, RoleRow, Row, SavedMessageRow, ScheduledMessageRow, Set, StateRow,
+    TemplateRow, TimeEntryRow, TimeOutRow, ViewRow, WebhookRow, WeekApprovalRow, WeekNoticeRow,
+    WorkspaceBanRow, WorkspaceRow,
 };
 use uuid::Uuid;
 
@@ -29,6 +30,7 @@ mod chat;
 mod github;
 mod inbox;
 mod insights;
+mod later;
 mod moderation;
 mod money;
 mod people;
@@ -45,6 +47,7 @@ use chat::Hears;
 pub use chat::{Delivery, Replied, Unread};
 pub(crate) use insights::touches;
 pub use insights::{Insights, InsightsOf};
+pub use later::{Shelf, shelf_of, shelve};
 pub use moderation::Moved;
 use moderation::Stands;
 pub(crate) use ring::Key as RingKey;
@@ -114,6 +117,10 @@ struct Rows {
     channel_reads: HashMap<(ChannelId, UserId), i64>,
     channel_notify: HashMap<ChannelId, Hears>,
     rings_from: RingsFrom,
+    /// This person's messages that wait to be sent, and the messages they are told of again.
+    scheduled: HashMap<MessageId, ScheduledMessageRow>,
+    reminders: HashMap<MessageId, ReminderRow>,
+    channel_layout: ChannelLayout,
     /// Each channel's newest messages, and others as they were asked for: see `chat`.
     messages: HashMap<MessageId, MessageRow>,
     saved: HashMap<MessageId, SavedMessageRow>,
@@ -296,6 +303,9 @@ impl Rows {
             | Row::SavedMessage(_)
             | Row::ChatNotice(_)
             | Row::RingsFrom(_) => self.put_chat(row),
+            Row::ScheduledMessage(_) | Row::Reminder(_) | Row::ChannelLayout(_) => {
+                self.put_later(row)
+            }
             Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
             Row::WeekNotice(notice) => {
                 self.week_notices.insert(notice.id, notice);
@@ -352,6 +362,9 @@ enum Entity {
     Channel(ChannelId),
     Message(MessageId),
     Saved(MessageId),
+    Scheduled(MessageId),
+    Reminder(MessageId),
+    ChannelLayout,
     /// Marking unread names a message, and only the rows know its channel: see `moves_many`.
     Reading,
 }
@@ -473,6 +486,14 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
             Op::ReadChannel { .. },
             Op::PostMessage { .. }
         ) => chat::entity(me, op),
+        Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. } => later::entity(op),
         Op::SetRingsFrom { .. } => Some(Entity::RingsFrom),
         // The server alone knows what it deletes and brings back.
         Op::WipeMessages { .. } | Op::Unknown => None,
@@ -686,6 +707,14 @@ impl Model {
             }),
             Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
+            Op::PostVoice { .. }
+            | Op::PostPoll { .. }
+            | Op::Vote { .. }
+            | Op::ClosePoll { .. }
+            | Op::ScheduleMessage { .. }
+            | Op::UnscheduleMessage { .. }
+            | Op::RemindOfMessage { .. }
+            | Op::SortChannels { .. } => self.later_inverse(op),
             Op::SetRingsFrom { .. }
             | Op::WipeMessages { .. }
             | Op::TimeOut { .. }
@@ -1124,6 +1153,9 @@ impl Model {
                 self.restore_chat(entity);
                 self.restore_moderation(entity);
             }
+            Entity::Scheduled(_) | Entity::Reminder(_) | Entity::ChannelLayout => {
+                self.restore_later(entity);
+            }
             Entity::RingsFrom => self.shown.rings_from = self.confirmed.rings_from,
             Entity::Comment(id) => {
                 restore_map(&mut self.shown.comments, &self.confirmed.comments, id);
@@ -1422,6 +1454,14 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::BanFromWorkspace { .. }
         | Op::SetChannelManager { .. }
         | Op::SetCallPlaces { .. } => moderation::apply_op(me, rows, op),
+        Op::PostVoice { .. }
+        | Op::PostPoll { .. }
+        | Op::Vote { .. }
+        | Op::ClosePoll { .. }
+        | Op::ScheduleMessage { .. }
+        | Op::UnscheduleMessage { .. }
+        | Op::RemindOfMessage { .. }
+        | Op::SortChannels { .. } => later::apply_op(me, rows, op),
         Op::SetRingsFrom { from } => rows.rings_from = *from,
         Op::WipeMessages { .. } | Op::Unknown => {}
     }

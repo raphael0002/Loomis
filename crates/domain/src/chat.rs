@@ -402,6 +402,35 @@ pub fn message_emoji(raw: &str) -> Option<&'static str> {
     emojis::get(raw).map(emojis::Emoji::as_str)
 }
 
+/// Emoji of its own one workspace may have.
+pub const WORKSPACE_EMOJI_MAX: usize = 200;
+
+/// The name of a workspace's own emoji: not one that every emoji list knows.
+pub fn emoji_name(raw: &str) -> Result<&str, DomainError> {
+    let name = raw.trim().trim_matches(':');
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    if name.len() < 2 {
+        Err(DomainError::EmptyName)
+    } else if name.len() > 32 {
+        Err(DomainError::NameTooLong)
+    } else if !name.bytes().all(plain) || emojis::get_by_shortcode(name).is_some() {
+        Err(DomainError::EmojiName)
+    } else {
+        Ok(name)
+    }
+}
+
+/// The name in ":name:", as a message or reaction carries a workspace's own emoji.
+pub fn custom_emoji(raw: &str) -> Option<&str> {
+    let name = raw.strip_prefix(':')?.strip_suffix(':')?;
+    (emoji_name(name) == Ok(name)).then_some(name)
+}
+
+/// Adding a workspace's own emoji and taking them away.
+pub fn can_add_emoji(actor: &Actor) -> bool {
+    can_create_channel(actor, ChannelKind::Public)
+}
+
 /// Endings a computer runs when the file is opened.
 const PROGRAM_ENDINGS: [&str; 56] = [
     "apk",

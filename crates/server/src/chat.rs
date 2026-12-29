@@ -9,7 +9,7 @@ use domain::{
 use protocol::{
     ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
     Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope, Row,
-    SavedMessageRow, ServerMessage, SharedMessage, encode_row,
+    SavedMessageRow, ServerMessage, SharedMessage, VoiceNote, encode_row,
 };
 use uuid::Uuid;
 
@@ -19,6 +19,7 @@ use crate::{
     view::View,
 };
 
+pub(crate) mod later;
 mod search;
 
 pub(crate) use search::search;
@@ -228,6 +229,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
     let files = |message: &Uuid| files.get(message).cloned().unwrap_or_default();
     let mut reactions = reactions(tx, ids).await?;
     let mut calls = calls::records(tx, ids).await?;
+    let mut polls = later::polls(tx, ids).await?;
     let rows = found.into_iter().map(|m| {
         let shared = m.shared_id.zip(m.shared_channel).zip(m.shared_author);
         let row = MessageRow {
@@ -241,6 +243,7 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
             shout: m.shout.as_deref().map(shout).transpose()?,
             event: m.event.as_deref().map(event),
             call: calls.remove(&m.id).map(Box::new),
+            poll: polls.remove(&m.id).map(Box::new),
             created_ms: m.created_ms,
             edited_ms: m.edited_ms,
             deleted: m.deleted,
@@ -269,7 +272,8 @@ pub(crate) async fn message_rows(tx: &mut Tx, ids: &[Uuid]) -> Result<Vec<Messag
 
 async fn files(tx: &mut Tx, ids: &[Uuid]) -> Result<HashMap<Uuid, Vec<MessageFile>>, DbError> {
     let found = sqlx::query!(
-        r#"SELECT id, message_id AS "message_id!", filename, size, mime FROM attachments
+        r#"SELECT id, message_id AS "message_id!", filename, size, mime,
+                  voice_ms, voice_bars FROM attachments
            WHERE message_id = ANY($1) ORDER BY message_id, place"#,
         ids
     )
@@ -282,6 +286,12 @@ async fn files(tx: &mut Tx, ids: &[Uuid]) -> Result<HashMap<Uuid, Vec<MessageFil
             name: file.filename,
             size: u64::try_from(file.size).map_err(|_| DbError::Stored("attachment size"))?,
             mime: file.mime,
+            voice: (file.voice_ms.zip(file.voice_bars))
+                .map(|(ms, bars)| -> Result<_, DbError> {
+                    let ms = u32::try_from(ms).map_err(|_| DbError::Stored("voice message"))?;
+                    Ok(VoiceNote { ms, bars })
+                })
+                .transpose()?,
         });
     }
     Ok(files)
@@ -339,6 +349,7 @@ pub(crate) async fn notice_rows(
             "reply" => ChatNoticeKind::Reply,
             "shout" => ChatNoticeKind::Shout,
             "missed_call" => ChatNoticeKind::MissedCall,
+            "reminder" => ChatNoticeKind::Reminder,
             _ => ChatNoticeKind::Unknown,
         },
         channel: ChannelId::from_uuid(notice.channel_id),
@@ -515,6 +526,7 @@ pub(crate) async fn snapshot(tx: &mut Tx, view: &View) -> Result<Vec<Row>, DbErr
     let notices = notice_rows(tx, me, None).await?;
     rows.extend(notices.into_iter().map(Row::ChatNotice));
     rows.push(Row::RingsFrom(calls::rings_from_row(tx, me).await?));
+    rows.extend(later::own_rows(tx, me).await?);
     Ok(rows)
 }
 

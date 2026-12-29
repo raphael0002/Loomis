@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, message_id AS \"message_id!\", filename, size, mime FROM attachments\n           WHERE message_id = ANY($1) ORDER BY message_id, place",
+  "query": "SELECT id, message_id AS \"message_id!\", filename, size, mime,\n                  voice_ms, voice_bars FROM attachments\n           WHERE message_id = ANY($1) ORDER BY message_id, place",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,28 @@
             "name": "mime"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "voice_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "voice_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "voice_bars",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "voice_bars"
+          }
+        }
       }
     ],
     "parameters": {
@@ -69,8 +91,10 @@
       true,
       false,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "20f45f29f40e908e09a2dcd9ada1eb7b471019e1d4f867030cbe6cbe6e8bfd0a"
+  "hash": "a8a03d21b3a22267cd7d2c804c2f7bd37fb59f943e20c42be80afd0781288e73"
 }

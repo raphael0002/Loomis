@@ -517,6 +517,9 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         }
         Row::WorkspaceBan(row) => Some(("workspace_ban", row.user.as_uuid())),
         Row::RingsFrom(row) => Some(("rings_from", row.user.as_uuid())),
+        Row::ScheduledMessage(row) => Some(("scheduled_message", row.id.as_uuid())),
+        Row::Reminder(row) => Some(("reminder", row.message.as_uuid())),
+        Row::ChannelLayout(row) => Some(("channel_layout", row.user.as_uuid())),
         // One per workspace, and each workspace has its own cache.
         Row::Currency(_) => Some(("currency", Uuid::nil())),
         Row::TimeZone(_) => Some(("time_zone", Uuid::nil())),

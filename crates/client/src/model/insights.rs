@@ -114,6 +114,9 @@ pub(crate) fn touches(row: &Row, scope: InsightsOf) -> bool {
         | Row::WorkspaceBan(_)
         | Row::WeekNotice(_)
         | Row::RingsFrom(_)
+        | Row::ScheduledMessage(_)
+        | Row::Reminder(_)
+        | Row::ChannelLayout(_)
         | Row::Unknown => false,
     }
 }

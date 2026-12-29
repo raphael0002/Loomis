@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO polls (message_id, workspace_id, options, many, secret, ends_at) VALUES ($1, $2, $3, $4, $5, to_timestamp($6::bigint::float8 / 1000))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray",
+        "Bool",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "71987e0df011b6fcb4a80cb6a3a52980ef73f296dbc88dc9b909b385c01a4eea"
+}

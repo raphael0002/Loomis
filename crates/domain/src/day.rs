@@ -147,6 +147,13 @@ fn short_for(name: &str, word: &str) -> bool {
     word.len() >= 3 && name.starts_with(word)
 }
 
+/// Whether `word` names the weekday of `day`, whole or shortened.
+pub(crate) fn is_weekday(day: Day, word: &str) -> bool {
+    // Day zero, 1970-01-01, was a Thursday.
+    let at = usize::try_from((day.days() + 3).rem_euclid(7)).unwrap_or(0);
+    short_for(WEEKDAYS[at], word)
+}
+
 /// A day as typed: `today`, `yesterday`, `tomorrow`, `2026-12-31`, or in words such as `Dec 31`,
 /// `31 december` and `Thu, Dec 31, 2026`. Words without a year mean the date nearest to today.
 pub fn parse_day(text: &str, today: Day) -> Result<Day, DomainError> {

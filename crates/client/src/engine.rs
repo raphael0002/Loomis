@@ -576,7 +576,10 @@ impl Engine {
 
     /// Counts `glyph` for [`Engine::often_used`]: call when it is picked or reacted with.
     pub fn used_emoji(&self, glyph: &str) {
-        self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+        // The workspace's own stand first in every list anyway.
+        if domain::custom_emoji(glyph).is_none() {
+            self.on_device(|device| device.use_emoji(glyph, crate::now_ms()));
+        }
     }
 
     /// The skin tone this person picked on this device.
@@ -691,6 +694,7 @@ impl Engine {
                     mime: attachment_mime(Some(mime_for(&name))),
                     name: attachment_name(&name),
                     size,
+                    voice: None,
                 });
             }
             Ok(id)
@@ -709,6 +713,7 @@ impl Engine {
                     mime: attachment_mime(Some(mime_for(&file.name))),
                     name: attachment_name(&file.name),
                     size,
+                    voice: None,
                 });
             }
             Ok(())

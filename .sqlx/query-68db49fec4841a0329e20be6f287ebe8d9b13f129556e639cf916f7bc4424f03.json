@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE polls SET closed_at = COALESCE(closed_at, now()) WHERE message_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "68db49fec4841a0329e20be6f287ebe8d9b13f129556e639cf916f7bc4424f03"
+}

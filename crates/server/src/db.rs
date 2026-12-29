@@ -14,8 +14,8 @@ use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, GitChecks, GitKind,
     GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
     MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
-    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceRow,
-    encode_row,
+    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceEmoji,
+    WorkspaceRow, encode_row,
 };
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -354,6 +354,9 @@ pub(crate) async fn log_change(
         Row::ChannelBan(_) => "channel_ban",
         Row::WorkspaceBan(_) => "workspace_ban",
         Row::RingsFrom(_) => "rings_from",
+        Row::ScheduledMessage(_) => "scheduled_message",
+        Row::Reminder(_) => "reminder",
+        Row::ChannelLayout(_) => "channel_layout",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
     let sync_id = sqlx::query_scalar!(
@@ -490,7 +493,17 @@ pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> 
     let found = sqlx::query!("SELECT name, idle_days, providers, picture_id, look FROM workspaces")
         .fetch_one(&mut **tx)
         .await?;
+    let emoji =
+        sqlx::query!("SELECT name, picture_id, added_by FROM workspace_emoji ORDER BY name")
+            .fetch_all(&mut **tx)
+            .await?;
+    let emoji = emoji.into_iter().map(|emoji| WorkspaceEmoji {
+        name: emoji.name,
+        picture: PictureId::from_uuid(emoji.picture_id),
+        by: UserId::from_uuid(emoji.added_by),
+    });
     Ok(WorkspaceRow {
+        emoji: emoji.collect(),
         name: found.name,
         idle_days: found
             .idle_days

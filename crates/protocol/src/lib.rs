@@ -24,9 +24,11 @@ pub use auth::{
     StatementRequest, Tokens,
 };
 pub use chat::{
-    ChannelMemberRow, ChannelNotifyRow, ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow,
-    JoinVoice, Mark, MessageEvent, MessageFile, MessageReaction, MessageRow, MessageScope,
-    MessageSearch, MessagesFound, SavedMessageRow, SharedMessage, VoicePass,
+    ChannelGroup, ChannelLayout, ChannelLayoutRow, ChannelMemberRow, ChannelNotifyRow,
+    ChannelReadRow, ChannelRow, ChatNoticeKind, ChatNoticeRow, JoinVoice, Mark, MessageEvent,
+    MessageFile, MessageReaction, MessageRow, MessageScope, MessageSearch, MessagesFound, Poll,
+    PollOption, ReminderRow, SavedMessageRow, ScheduledMessageRow, SharedMessage, VoiceNote,
+    VoicePass,
 };
 pub use codec::{
     MAX_DEPTH, MAX_FRAME, ProtocolError, decode, decode_mutation, decode_row, encode,
@@ -66,5 +68,5 @@ pub use row::{
     NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow, ProjectRow, PurgedRow,
     RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow, TemplateRow, TimeEntryRow,
     TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind,
-    WeekNoticeRow, WorkspaceRow, usual_week,
+    WeekNoticeRow, WorkspaceEmoji, WorkspaceRow, usual_week,
 };

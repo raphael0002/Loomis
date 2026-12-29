@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = COALESCE( least((SELECT min(send_at) FROM scheduled_messages WHERE NOT failed), (SELECT min(remind_at) FROM reminders)), now() + interval '1 day') WHERE workspace_id = $1 AND kind = 'later'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c57b616bb69d001e9a1b03410e0167557c2fcb45938e80f16b934a4619fb467e"
+}

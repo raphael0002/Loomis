@@ -33,6 +33,10 @@ pub enum DomainError {
     EmptyMessage,
     #[error("message is too long")]
     MessageTooLong,
+    #[error("a poll cannot offer the same thing twice")]
+    SameOptionTwice,
+    #[error("small letters, digits and _, and not the name of a known emoji")]
+    EmojiName,
     #[error("a view needs a name")]
     EmptyViewName,
     #[error("the view name is too long")]

@@ -9,7 +9,9 @@ use domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Billing, BudgetKind, GitKind, GitState, Provider, WebhookKind};
+use crate::{
+    Billing, BudgetKind, ChannelLayout, GitKind, GitState, Provider, VoiceNote, WebhookKind,
+};
 use uuid::Uuid;
 
 /// A credential on the wire: sent as a plain string, never printed by `Debug`, so a logged op
@@ -742,6 +744,67 @@ pub enum Op {
     SaveMessage {
         id: MessageId,
         on: bool,
+    },
+    /// A spoken message: a file the caller uploaded to this channel before, and what is shown of it.
+    PostVoice {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        file: AttachmentId,
+        voice: VoiceNote,
+    },
+    /// A message that asks everyone; its text is the question.
+    PostPoll {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        question: String,
+        options: Vec<String>,
+        /// Whether one person may choose several.
+        #[serde(default)]
+        many: bool,
+        /// Whether nobody sees who chose what.
+        #[serde(default)]
+        secret: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_ms: Option<i64>,
+    },
+    /// The caller's whole choice, by the places of the options; none takes their vote back.
+    Vote {
+        id: MessageId,
+        chosen: Vec<u8>,
+    },
+    /// Ends a poll before its time.
+    ClosePoll {
+        id: MessageId,
+    },
+    /// Sends a message at a time, or changes one that waits. `PostMessage` with its id sends it
+    /// at once.
+    ScheduleMessage {
+        id: MessageId,
+        channel: ChannelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageId>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<UserId>,
+        /// Server time, milliseconds since 1970.
+        send_ms: i64,
+    },
+    /// Takes back a message that waits to be sent.
+    UnscheduleMessage {
+        id: MessageId,
+    },
+    /// Tells the caller of a message again at a time, or no more.
+    RemindOfMessage {
+        id: MessageId,
+        at_ms: Option<i64>,
+    },
+    /// The caller's favourites and channel groups, whole.
+    SortChannels {
+        layout: ChannelLayout,
     },
     /// An operation from a newer client; the server rejects it.
     #[serde(other)]
