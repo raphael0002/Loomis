@@ -38,6 +38,14 @@ data class Voice(val ms: Int, val bars: List<Int>)
 @Serializable
 data class VoiceMade(val path: String, val ms: Int, val bars: List<Int>)
 
+/** A spoken message that waits in its chat until it is sent or removed. */
+@Serializable
+data class KeptVoice(val channel: String, val thread: String?, val made: VoiceMade)
+
+/** Those of one [user] of this phone. */
+@Serializable
+data class KeptVoices(val user: String = "", val voices: List<KeptVoice> = emptyList())
+
 /** A message that waits for its time to be sent; [failed] when that came and it could not be. */
 @Serializable
 data class Waiting(val id: String, val place: Place, val said: String, val atMs: Long, val failed: Boolean = false)

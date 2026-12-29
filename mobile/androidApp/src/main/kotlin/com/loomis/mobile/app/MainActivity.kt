@@ -44,7 +44,10 @@ class MainActivity : ComponentActivity() {
         // Only a new process opens with the mark; coming back to a running one goes straight in.
         val opening = if (app.opened) null else Opening()
         follow(opening)
-        if (!app.opened) AndroidPhone.folder(cacheDir).deleteRecursively()
+        if (!app.opened) {
+            val waits = prefs.voices.voices.map { it.made.path }
+            AndroidPhone.folder(cacheDir).listFiles()?.filter { it.path !in waits }?.forEach { it.deleteRecursively() }
+        }
         app.opened = true
         app.window = this
         // Made again after the phone was turned or the app was put away, it has been there already.

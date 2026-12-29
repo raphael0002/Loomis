@@ -309,7 +309,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
         /** Twice what the server keeps, so it has something to shrink. */
         private const val CUT_SIDE = 512
 
-        /** Holds copies only while they are sent; a new process starts with it empty. */
+        /** Holds copies only while they are sent; a new process empties it, but for spoken messages that wait. */
         fun folder(cache: File) = File(cache, "uploads")
     }
 }

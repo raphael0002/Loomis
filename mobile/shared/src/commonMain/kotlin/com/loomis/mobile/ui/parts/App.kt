@@ -20,6 +20,7 @@ import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.KeptVoices
 import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Timer
@@ -49,6 +50,11 @@ class Prefs(private val read: (String) -> String?, private val write: (String, S
         read("documents $project")?.let { runCatching { LoomisJson.decodeFromString(Looking.serializer(), it) }.getOrNull() } ?: Looking()
 
     fun keepDocuments(project: String, looking: Looking) = write("documents $project", LoomisJson.encodeToString(Looking.serializer(), looking.at(null)))
+
+    /** Spoken messages that are not sent, as Android can end the app at any time. */
+    var voices: KeptVoices
+        get() = read("voices")?.let { runCatching { LoomisJson.decodeFromString(KeptVoices.serializer(), it) }.getOrNull() } ?: KeptVoices()
+        set(value) = write("voices", LoomisJson.encodeToString(KeptVoices.serializer(), value))
 
     var look: Look
         get() = lookState
