@@ -638,6 +638,8 @@ impl Workspace {
 
     /// The Inbox closed: nothing is on the screen any more.
     pub(super) fn leave_chat(&mut self) {
+        // What stops it is no longer on the screen.
+        self.quiet_voice();
         if let Some(chat) = &mut self.chat {
             chat.menu.close();
             chat.dialog = None;

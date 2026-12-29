@@ -376,15 +376,20 @@ impl Workspace {
         if !self.mutate(op, cx) {
             return;
         }
+        let send = self.chat.as_mut().map(|chat| chat.place(SEND, cx));
         self.end_talk();
         if let Some(chat) = &mut self.chat {
             chat.log(side_of(place)).to_end();
         }
-        self.write_message(side_of(place), window, cx);
+        // Whoever went on elsewhere meanwhile keeps the keyboard there.
+        let free = window.focused(cx).is_none_or(|focus| Some(focus) == send);
+        if free && self.chat_shown() {
+            self.write_message(side_of(place), window, cx);
+        }
     }
 
     /// Stops what is heard and remembers where.
-    fn quiet_voice(&mut self) {
+    pub(super) fn quiet_voice(&mut self) {
         let Some(voice) = self.voice() else {
             return;
         };

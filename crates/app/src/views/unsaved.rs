@@ -51,16 +51,34 @@ impl Workspace {
         let Some(what) = self.unsaved(cx) else {
             return false;
         };
-        let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let closed = this.close_form(window, cx)
-                || this.close_people_popup(window, cx)
-                || this.close_chat_popup(window, cx);
-            if !closed {
-                this.close_new(window, cx);
-            }
-        };
-        ask(what, close, window, cx);
+        ask(what, Self::close_top, window, cx);
         true
+    }
+
+    fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = self.close_form(window, cx)
+            || self.close_people_popup(window, cx)
+            || self.close_chat_popup(window, cx);
+        if !closed {
+            self.close_new(window, cx);
+        }
+    }
+
+    /// Goes on with `then`, which leaves this place, after asking about what that would lose.
+    pub(super) fn after_unsaved(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(what) = self.unsaved(cx) else {
+            return then(self, window, cx);
+        };
+        let leave = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.close_top(window, cx);
+            then(this, window, cx);
+        };
+        ask(what, leave, window, cx);
     }
 
     /// True if the New task or New project dialog was open.

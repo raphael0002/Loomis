@@ -169,6 +169,69 @@ fn too_long() -> String {
     )
 }
 
+/// What someone wrote, as the composer can show it again.
+struct Written {
+    place: Place,
+    text: String,
+    files: Vec<AttachmentId>,
+    card: Option<IssueId>,
+    reply: Option<Reply>,
+}
+
+impl Written {
+    /// `None` when `op` wrote nothing. A poll comes back as its question and a line for each answer.
+    fn of(op: Op) -> Option<Self> {
+        let words = |place, text| Self {
+            place,
+            text,
+            files: Vec::new(),
+            card: None,
+            reply: None,
+        };
+        match op {
+            // A forward without a note has nothing to write again.
+            Op::PostMessage {
+                share: Some(_),
+                text,
+                ..
+            } if text.is_empty() => None,
+            Op::PostMessage {
+                channel,
+                thread,
+                text,
+                files,
+                card,
+                reply_to,
+                quiet,
+                ..
+            } => Some(Self {
+                files,
+                card,
+                reply: reply_to.map(|to| Reply { to, quiet }),
+                ..words((channel, thread), text)
+            }),
+            Op::ScheduleMessage {
+                channel,
+                thread,
+                text,
+                ..
+            } => Some(words((channel, thread), text)),
+            Op::PostPoll {
+                channel,
+                thread,
+                question,
+                options,
+                ..
+            } => {
+                let lines = options.into_iter().map(|option| format!("- {option}"));
+                let text: Vec<_> = std::iter::once(question).chain(lines).collect();
+                Some(words((channel, thread), text.join("\n")))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Workspace {
     /// The composer of `place`, with what was typed there before.
     pub(super) fn composer(
@@ -482,27 +545,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut lost: Vec<&str> = Vec::new();
+        let mut lost: Vec<String> = Vec::new();
         for rejection in refused.iter().rev() {
-            let Op::PostMessage {
-                channel,
-                thread,
+            let op = match &rejection.op {
+                // One that only was to go at another time still waits as it did.
+                Op::ScheduleMessage { id, .. }
+                    if self.engine.model().scheduled_message(*id).is_some() =>
+                {
+                    continue;
+                }
+                op => op.clone(),
+            };
+            let Some(Written {
+                place: (channel, thread),
                 text,
                 files,
                 card,
-                share,
-                reply_to,
-                quiet,
-                ..
-            } = &rejection.op
+                reply,
+            }) = Written::of(op)
             else {
                 continue;
             };
-            // Without a note there is nothing to write again.
-            if share.is_some() && text.is_empty() {
-                continue;
-            }
-            if self.engine.model().channel(*channel).is_none() {
+            if self.engine.model().channel(channel).is_none() {
                 lost.insert(0, text);
                 continue;
             }
@@ -519,14 +583,13 @@ impl Workspace {
                 };
                 files.map(upload).collect()
             };
-            let composer = self.composer((*channel, *thread), window, cx);
+            let composer = self.composer((channel, thread), window, cx);
             composer.files.splice(0..0, files);
-            composer.card = composer.card.or(*card);
-            let reply = reply_to.map(|to| Reply { to, quiet: *quiet });
+            composer.card = composer.card.or(card);
             composer.reply = composer.reply.or(reply);
             let newer = composer.input.read(cx).value();
             let both = if newer.trim().is_empty() {
-                text.clone()
+                text
             } else if text.is_empty() {
                 newer.to_string()
             } else {
@@ -535,7 +598,7 @@ impl Workspace {
             composer
                 .input
                 .update(cx, |input, cx| input.set_value(both, window, cx));
-            self.keep_draft((*channel, *thread), cx);
+            self.keep_draft((channel, thread), cx);
         }
         if !lost.is_empty() {
             lost.retain(|text| !text.is_empty());
