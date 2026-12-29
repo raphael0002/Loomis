@@ -461,7 +461,10 @@ impl Desk {
             Mail::SoFar(id, percent) => self.so_far(id, percent),
             Mail::Uploaded(id, sent) => self.uploaded(id, sent),
             Mail::Updates(updates) => self.updates = Some(updates),
-            Mail::Changed => self.notices(),
+            Mail::Changed => {
+                self.notices();
+                self.run_hooks();
+            }
             Mail::SignedIn(round, id, result) => {
                 if round == self.round && self.signing_in.take().is_some() {
                     let answer = result.and_then(|signed| self.signed_in(*signed));
@@ -726,6 +729,7 @@ impl Desk {
         self.reason = None;
         self.undo.clear();
         self.sent.clear();
+        self.leave_hooks();
         self.follow();
         Ok(())
     }
@@ -779,6 +783,7 @@ impl Desk {
     /// server never got, for the same person's next sign-in.
     fn close(&mut self, reason: Option<String>) {
         let github = self.forget_github();
+        self.leave_hooks();
         let Some(account) = self.leave() else {
             return;
         };

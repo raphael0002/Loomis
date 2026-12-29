@@ -1,5 +1,5 @@
 //! What a person does on GitHub from here, with their own sign-in there.
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use client::{AuthError, Connection, Device, GitHub, GitHubError, TokenStore, local_address};
 use domain::{GitLinkId, IssueId, ProjectId, RepoId};
@@ -18,6 +18,7 @@ use crate::{
 
 const CONNECT_FIRST: &str = "Connect GitHub first.";
 const LINKED: &str = "That is linked already.";
+const LEFT: &str = "You left that workspace before GitHub answered.";
 const NOT_REACHED: &str = "GitHub cannot reach this Loomis server, because it runs on one \
     computer only. Put the server on a public address, then connect repositories.";
 
@@ -30,6 +31,18 @@ pub(super) struct Hub {
     code: Option<(String, Device)>,
     /// The call waiting for that.
     waiting: Option<(i64, AbortHandle)>,
+    /// Webhooks to add once the server has answered for their repositories.
+    hooks: Vec<(i64, Hook)>,
+    /// The ones GitHub did not take, for another try.
+    missed: Vec<Hook>,
+}
+
+/// What a connected repository still needs on GitHub.
+struct Hook {
+    repo: RepoId,
+    name: String,
+    url: String,
+    secret: String,
 }
 
 impl Hub {
@@ -120,7 +133,7 @@ impl Desk {
             let rest: Rest = Box::new(move |desk| {
                 let here = desk.live.as_ref().map(|live| live.last.workspace);
                 if here != Some(workspace) {
-                    return Err(CANCELED.into());
+                    return Err(LEFT.into());
                 }
                 // Taken back on GitHub: the next try starts with signing in.
                 if matches!(said, Err(GitHubError::SignedOut)) {
@@ -201,6 +214,7 @@ impl Desk {
                 let choice = |repo: client::GitHubRepo| GitHubChoice {
                     connected: here
                         .iter()
+                        .filter(|had| desk.hub.missed.iter().all(|hook| hook.repo != had.id))
                         .any(|had| had.full_name.eq_ignore_ascii_case(&repo.full_name)),
                     admin: repo.admin(),
                     private: repo.private,
@@ -213,9 +227,27 @@ impl Desk {
         )
     }
 
-    /// The webhook comes first: a repository that nothing is heard from is never connected.
-    fn connect_repo(&self, id: i64, project: ProjectId, name: &str) -> Result<(), String> {
+    /// The webhook is added once the server has the repository, so GitHub never sends to an
+    /// address that the server does not know. Asked again for one without its webhook, only that
+    /// is added.
+    fn connect_repo(&mut self, id: i64, project: ProjectId, name: &str) -> Result<(), String> {
         let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        may_connect(engine, project)?;
+        let had = {
+            let model = engine.model();
+            let mut repos = model.repos(project).into_iter();
+            let had = repos.find(|repo| repo.full_name.eq_ignore_ascii_case(name));
+            had.map(|repo| repo.id)
+        };
+        if let Some(at) = self
+            .hub
+            .missed
+            .iter()
+            .position(|hook| Some(hook.repo) == had)
+        {
+            let hook = self.hub.missed.swap_remove(at);
+            return self.add_hook(id, hook);
+        }
         let (repo, secret, op) = connect_repo(engine, project, name)?;
         if engine.watch().borrow().connection != Connection::Online {
             return Err("You\u{2019}re offline. Try again when you are connected.".into());
@@ -224,16 +256,91 @@ impl Desk {
         if local_address(&url) {
             return Err(NOT_REACHED.into());
         }
-        let name = name.to_owned();
+        if self.github_token().is_none() {
+            return Err(CONNECT_FIRST.into());
+        }
+        self.mutate(vec![op])?;
+        let hook = Hook {
+            repo,
+            name: name.to_owned(),
+            url,
+            secret,
+        };
+        self.hub.hooks.push((id, hook));
+        Ok(())
+    }
+
+    /// Adds the webhooks whose repositories the server has answered for by now. One it refused,
+    /// or that was disconnected since, gets none.
+    pub(super) fn run_hooks(&mut self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let ready: Vec<_> = {
+            let model = live.engine.model();
+            let settled = |(_, hook): &mut (i64, Hook)| model.repo_settled(hook.repo);
+            let ready = self.hub.hooks.extract_if(.., settled);
+            ready
+                .map(|(id, hook)| {
+                    let here = model.repo(hook.repo).is_some_and(|repo| !repo.archived);
+                    (id, hook, here)
+                })
+                .collect()
+        };
+        for (id, hook, here) in ready {
+            let asked = if here {
+                self.add_hook(id, hook)
+            } else {
+                Err(format!(
+                    "The server did not connect {}. Nothing was added on GitHub.",
+                    hook.name
+                ))
+            };
+            if let Err(error) = asked {
+                self.answer(id, Err(error));
+            }
+        }
+    }
+
+    fn add_hook(&mut self, id: i64, hook: Hook) -> Result<(), String> {
+        let (name, url, secret) = (hook.name.clone(), hook.url.clone(), hook.secret.clone());
+        let missing = |hook: &Hook, why: &str| {
+            format!(
+                "{} is connected, but its webhook on GitHub is missing. {why} Choose it again to \
+                 add the webhook.",
+                hook.name
+            )
+        };
+        if self.github_token().is_none() {
+            let said = missing(&hook, CONNECT_FIRST);
+            self.hub.missed.push(hook);
+            return Err(said);
+        }
         self.ask_github(
             id,
             move |api, token| async move { api.add_hook(&token, &name, &url, &secret).await },
             move |desk, added| {
-                added.map_err(|e| e.to_string())?;
-                desk.mutate(vec![op])?;
+                added.map_err(|error| {
+                    let said = missing(&hook, &error.to_string());
+                    desk.hub.missed.push(hook);
+                    said
+                })?;
                 Ok(DONE)
             },
         )
+    }
+
+    /// Another workspace opens, or none: what still waits here gets no webhook.
+    pub(super) fn leave_hooks(&mut self) {
+        self.hub.missed.clear();
+        for (id, hook) in mem::take(&mut self.hub.hooks) {
+            let said = format!(
+                "You left before {} got its webhook on GitHub. If it is connected there, \
+                 disconnect it and connect it again.",
+                hook.name
+            );
+            self.answer(id, Err(said));
+        }
     }
 
     /// Nothing is taken from it from now on, whatever becomes of its webhook.
