@@ -192,7 +192,7 @@ impl View<'_> {
         let line = hit.line.into_iter().map(|piece| Piece {
             // A line of a file may break; it is shown as one.
             text: piece.text.replace(char::is_control, " "),
-            found: piece.found,
+            hit: piece.found,
         });
         FoundFile {
             place: self.file_place(&hit.file),

@@ -56,6 +56,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
 private const val OFTEN = "Often used"
+private const val OWN = "This workspace"
 
 /** How many rows of often used emoji the picker starts with, at most. */
 private const val OFTEN_SHOWN = 24
@@ -79,7 +80,7 @@ internal fun EmojiPill(emoji: String, count: Int, mine: Boolean, enabled: Boolea
     val acts = if (enabled || onHold == null) onClick else onHold
     Box(
         Modifier.press(acts, CircleShape, enabled || onHold != null, holdLabel = "Who reacted", onHold = onHold).semantics {
-            contentDescription = "$emoji $count"
+            contentDescription = "${ownName(emoji)?.replace('_', ' ') ?: emoji} $count"
             selected = mine
         }.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         Alignment.Center,
@@ -88,7 +89,7 @@ internal fun EmojiPill(emoji: String, count: Int, mine: Boolean, enabled: Boolea
             Modifier.pops(true, atOnce = true).background(if (mine) colors.info.fill else Clear, CircleShape)
                 .border(1.5.dp, if (mine) colors.accent else colors.line, CircleShape).heightIn(min = 36.dp).padding(horizontal = 11.dp),
             Alignment.Center,
-        ) { Text("$emoji $count", Modifier.clearAndSetSemantics { }, style = type(13.5f, Medium)) }
+        ) { PicturedText("$emoji $count", Modifier.clearAndSetSemantics { }, style = type(13.5f, Medium)) }
     }
 }
 
@@ -118,6 +119,8 @@ internal fun EmojiRow(emojis: List<Pair<String, Boolean>>, onMore: (() -> Unit)?
 /** An emoji as a picture: as large as it is, whatever the size of the letters. */
 @Composable
 private fun Glyph(emoji: String, size: Dp) {
+    val own = ownName(emoji)?.let { LocalOwnEmoji.current[it] }
+    if (own != null) return OwnPicture(own, Modifier.size(size * 1.2f))
     val letters = with(LocalDensity.current) { size.toSp() }
     Text(emoji, Modifier.clearAndSetSemantics { }, fontSize = letters, lineHeight = letters)
 }
@@ -132,9 +135,10 @@ internal fun oftenUsed(): List<String> {
     return often
 }
 
-/** Every emoji: by name, by group, in the skin tone that is chosen here once for all. */
+/** Every emoji: by name, by group, in the skin tone that is chosen here once for all. The workspace's [own] come first where they show. */
 @Composable
-internal fun EmojiSheet(title: String, onPick: (String) -> Unit, onClosed: () -> Unit) {
+internal fun EmojiSheet(title: String, onPick: (String) -> Unit, own: Boolean = false, onClosed: () -> Unit) {
+    val ours = if (own) LocalOwnEmoji.current.keys.toList() else emptyList()
     val loomis = LocalActions.current.loomis
     val haptics = LocalHaptics.current
     val still = LocalReducedMotion.current
@@ -156,7 +160,7 @@ internal fun EmojiSheet(title: String, onPick: (String) -> Unit, onClosed: () ->
             return@produceState
         }
         delay(60)
-        value = loomis.call(Call.FindEmoji(words)).read(ListSerializer(Emoji.serializer())).orEmpty()
+        value = loomis.call(Call.FindEmoji(words)).read(ListSerializer(Emoji.serializer())).orEmpty().filter { own || ownName(it.glyph) == null }
     }
     Sheet(title, onClosed) { close ->
         val pick = { emoji: String ->
@@ -204,15 +208,19 @@ internal fun EmojiSheet(title: String, onPick: (String) -> Unit, onClosed: () ->
             val names = remember(all) { all.groups.associate { group -> group.name to group.emoji } }
             val often = used.ifEmpty { all.often }.take(OFTEN_SHOWN)
             // Where each group begins in the grid: a heading, then its emoji.
-            val starts = remember(all, often.size) {
+            val starts = remember(all, often.size, ours.size) {
                 var at = 0
-                (listOf(OFTEN to often.size) + all.groups.map { it.name to it.emoji.size }).map { (name, size) -> (name to at).also { at += size + 1 } }
+                (listOf(OWN to ours.size, OFTEN to often.size).filter { it.first == OFTEN || it.second > 0 } + all.groups.map { it.name to it.emoji.size }).map { (name, size) -> (name to at).also { at += size + 1 } }
             }
             val here by remember(starts) { derivedStateOf { starts.last { it.second <= grid.firstVisibleItemIndex }.first } }
             LazyVerticalGrid(GridCells.Adaptive(48.dp), Modifier.padding(top = 50.dp), grid, PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp)) {
                 starts.forEach { (name) ->
                     item(name, { GridItemSpan(maxLineSpan) }) { Quiet(name, Modifier.padding(start = 8.dp, top = 10.dp, bottom = 4.dp), 13.5f) }
-                    if (name == OFTEN) items(often) { Cell(it, it, pick) } else items(names.getValue(name)) { Cell(it.glyph, it.name, pick) }
+                    when (name) {
+                        OWN -> items(ours) { Cell(":$it:", it.replace('_', ' '), pick) }
+                        OFTEN -> items(often) { Cell(it, it, pick) }
+                        else -> items(names.getValue(name)) { Cell(it.glyph, it.name, pick) }
+                    }
                 }
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

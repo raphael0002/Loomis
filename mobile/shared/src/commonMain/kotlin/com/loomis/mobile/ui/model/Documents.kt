@@ -114,6 +114,3 @@ data class FoundFiles(val hits: List<FoundFile> = emptyList(), val more: Boolean
 /** The [line] round the words, on a [page] from 1, and the task, documents or chat the file belongs to. */
 @Serializable
 data class FoundFile(val file: File, val page: Int, val line: List<Piece>, val place: String)
-
-@Serializable
-data class Piece(val text: String, val found: Boolean)

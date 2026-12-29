@@ -6,7 +6,7 @@ use std::{
 };
 
 use domain::{AttachmentId, ChannelId, FolderId, IssueId, MessageId, ProjectId};
-use protocol::AttachTo;
+use protocol::{AttachTo, VoiceNote};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -20,6 +20,9 @@ pub(crate) struct Parcel {
     #[serde(flatten)]
     pub(crate) to: To,
     pub(crate) name: String,
+    /// It is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) voice: Option<VoiceNote>,
     #[serde(skip)]
     pub(crate) state: State,
 }
@@ -30,6 +33,7 @@ impl Parcel {
             id: Uuid::now_v7(),
             to,
             name,
+            voice: None,
             state: State::Waiting,
         }
     }
@@ -204,13 +208,13 @@ impl Parcels {
         Some(self.all.remove(at))
     }
 
-    pub(crate) fn into_chat(&self, chat: ChannelId, below: Option<MessageId>) -> Vec<Going> {
+    pub(crate) fn to_chat(&self, chat: ChannelId, below: Option<MessageId>) -> Vec<Going> {
         self.going(
             |to| matches!(to, To::Chat { channel, thread, .. } if channel == chat && thread == below),
         )
     }
 
-    pub(crate) fn onto_task(&self, id: IssueId) -> Vec<Going> {
+    pub(crate) fn to_task(&self, id: IssueId) -> Vec<Going> {
         self.going(|to| matches!(to, To::Task { task } if task == id))
     }
 
@@ -246,6 +250,7 @@ impl Parcels {
                 State::Failed { why, .. } => Some(why.clone()),
                 State::Waiting | State::Sending { .. } | State::Landed => None,
             },
+            voice: one.voice.as_ref().map(|voice| voice.ms),
         });
         going.collect()
     }

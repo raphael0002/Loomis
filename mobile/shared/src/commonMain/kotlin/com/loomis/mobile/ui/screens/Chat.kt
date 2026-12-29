@@ -68,6 +68,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.CallWent
 import com.loomis.mobile.ui.model.ChannelKind
@@ -138,6 +139,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
+import com.loomis.mobile.ui.parts.PicturedText
 
 /** The same person within this time stands under one name. */
 private const val GROUPED_MS = 7 * 60_000L
@@ -209,6 +211,12 @@ private sealed interface ChatOver {
     data object Bell : ChatOver
     data object Writers : ChatOver
     data object Pins : ChatOver
+    data object Poll : ChatOver
+    data class Remind(val message: Message) : ChatOver
+
+    /** When the words are sent. */
+    data object Later : ChatOver
+    data object Waiting : ChatOver
 }
 
 /** Goes to a message wherever it is, and remembers the way back. */
@@ -280,7 +288,9 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     val loomis = actions.loomis
     val haptics = LocalHaptics.current
     val phone = LocalPhone.current
+    val here = LocalHere.current
     val prefs = LocalPrefs.current
+    val calling = LocalCalling.current
     val browser = LocalUriHandler.current
     val still = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
@@ -309,6 +319,10 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     var went by rememberSaveable { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
     val sending = rememberOnce()
+    val tape = LocalVoices.current.tape(channel, thread)
+    val grip = remember { Hold() }
+    // A recording ends when its chat goes, and waits there.
+    DisposableEffect(tape) { onDispose { tape.finish() } }
     val people by rememberUpdatedState(data?.people.orEmpty())
     val low by remember { derivedStateOf { list.firstVisibleItemIndex <= 2 } }
 
@@ -451,6 +465,35 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
     }
 
+    /** Asks when to send what is written: only words can wait. */
+    fun askLater() {
+        if (about != null || linked?.let { it.second in words.text } == true) return actions.refuse("Only words can wait. Take off the task or the reply first.")
+        haptics.dragStart()
+        sheets.show(ChatOver.Later)
+    }
+
+    fun later(ms: Long) {
+        val text = words.text.trim().toString()
+        val names = mentioned(text, people, picked)
+        if (text.isEmpty() || sending.busy) return
+        words.clearText()
+        picked = emptyList()
+        val back = {
+            if (words.text.isEmpty()) {
+                words.setTextAndPlaceCursorAtEnd(text)
+                picked = names
+            }
+        }
+        sending.send(Extra.SendLater(channel, thread, text, names, ms), "It is sent ${atText(ms, here)}", back) { haptics.confirm() }
+    }
+
+    /** Puts words back into the field, under what stands there. */
+    fun rewrite(old: Unsent) {
+        words.setTextAndPlaceCursorAtEnd(listOf(words.text.toString(), old.text).filter { it.isNotBlank() }.joinToString("\n"))
+        picked = picked + old.mentions
+        write.value = true
+    }
+
     /** Brings back what a file replied to, unless another reply has begun. Behind a message being changed it waits. */
     fun answer(message: String?, silent: Boolean) {
         if (message == null) return
@@ -468,6 +511,26 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         val silent = message != null && quiet
         if (message != null) about = null
         actions.send(Call.SendFile(channel, thread, file.name, file.path, message, silent), failed = { answer(message, silent) })
+    }
+
+    /** The newest message that says something. */
+    fun last() = data?.messages?.lastOrNull { !it.deleted && !it.sending && it.event == null && it.call == null }
+
+    fun means(slash: Slash) = when (slash) {
+        Slash.Task, Slash.Poll -> true
+        Slash.Remind -> last() != null
+        Slash.Call -> thread == null && data?.chat?.calls == true && !calling.runs
+    }
+
+    fun slash(slash: Slash) {
+        haptics.tick()
+        words.clearText()
+        when (slash) {
+            Slash.Task -> go.open(Over.Make(time = false))
+            Slash.Remind -> last()?.let { sheets.show(ChatOver.Remind(it)) }
+            Slash.Call -> data?.chat?.let(go::ring)
+            Slash.Poll -> sheets.show(ChatOver.Poll)
+        }
     }
 
     fun read() {
@@ -520,6 +583,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         override fun who(message: Message) = sheets.show(ChatOver.Who(message))
         override fun forward(message: Message) = sheets.show(ChatOver.Forward(message))
         override fun task(message: Message) = sheets.show(ChatOver.ToTask(message))
+        override fun remind(message: Message) = sheets.show(ChatOver.Remind(message))
         override fun unread(message: Message) {
             held = true
             actions.send(Call.UnreadFrom(message.id), "Unread from here")
@@ -546,7 +610,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             if (thread == null && data != null) {
                 if (data.pins > 0) PinsButton(data.pins) { sheets.show(ChatOver.Pins) }
                 if (data.chat.calls) CallButton(data.chat)
-                IconAction(if (data.chat.quiet) Icons.Mute else Icons.Bell, if (data.chat.quiet) "Notifications, muted" else "Notifications", { sheets.show(ChatOver.Bell) }, size = 22.dp)
+                IconAction(if (data.chat.quiet) Icons.Mute else Icons.More, if (data.chat.quiet) "More about this chat, muted" else "More about this chat", { sheets.show(ChatOver.Bell) }, size = 22.dp)
             }
         }) {
             if (data != null) Head(data.chat, thread != null, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
@@ -572,6 +636,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             return@Column
         }
         Suggestions(words, data, { picked = picked + it.id }) { linked = it.id to it.key }
+        if (!edits) Slashes(words, ::means, ::slash)
         about?.let { id ->
             val message = data?.messages?.find { it.id == id } ?: data?.root?.takeIf { it.id == id }
             val who = message?.author?.first
@@ -590,6 +655,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 },
             ) { if (edits) stopEdit() else about = null }
         }
+        if (data != null && data.waiting > 0) WaitingLine(data.waiting) { sheets.show(ChatOver.Waiting) }
         val name = data?.chat?.let { it.person?.first ?: it.name }.orEmpty()
         WriteBar(
             words,
@@ -599,6 +665,17 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             Modifier.padding(start = 6.dp, top = 8.dp, end = 10.dp),
             focus,
             gap = 2.dp,
+            onLater = if (edits) null else ::askLater,
+            instead = if (tape.on) {
+                { TapeBar(tape, grip) }
+            } else {
+                null
+            },
+            end = if (edits) {
+                null
+            } else {
+                { TapeButton(tape, channel, thread, grip) }
+            },
         ) {
             IconAction(Icons.Attach, "Attach", { sheets.show(ChatOver.Attach) }, size = 25.dp)
             IconAction(Icons.Smile, "Emoji", { sheets.show(ChatOver.Smile) }, size = 24.dp)
@@ -616,12 +693,12 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             is ChatOver.React -> EmojiSheet("React", { emoji ->
                 val on = sheet.message.reactions.none { it.emoji == emoji && it.mine }
                 actions.send(Call.ReactMessage(sheet.message.id, emoji, on))
-            }, sheets::closed)
+            }, own = true, sheets::closed)
             ChatOver.Smile -> EmojiSheet("Emoji", { emoji ->
                 words.put(emoji)
                 write.value = true
                 scope.launch { loomis.call(Call.UsedEmoji(emoji)) }
-            }, sheets::closed)
+            }, own = true, sheets::closed)
             is ChatOver.Tell -> Confirm(
                 "This tells ${sheet.people} people",
                 "Everyone it names gets a notification, also those who only hear about mentions.",
@@ -631,8 +708,8 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 needs = true,
             )
             is ChatOver.DropFile -> Confirm(
-                "Do not send this file?",
-                "“${sheet.file.name}” has not gone out yet. To send it later, choose it again.",
+                if (sheet.file.voice != null) "Remove this voice message?" else "Do not send this file?",
+                if (sheet.file.voice != null) "It has not gone out yet, and is lost." else "“${sheet.file.name}” has not gone out yet. To send it later, choose it again.",
                 "Do not send",
                 { actions.send(Call.CancelFile(sheet.file.id)) { reply -> reply.read(Unsent.serializer())?.let { answer(it.replyTo, it.quiet) } } },
                 sheets::closed,
@@ -646,10 +723,18 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                     SheetRow("Choose files", onClick = after { phone.files(::upload) })
                     SheetRow("Link a task", onClick = after { insert("#") })
                     SheetRow("Mention someone", onClick = after { insert("@") })
+                    SheetRow("Ask with a poll") {
+                        close()
+                        sheets.show(ChatOver.Poll)
+                    }
                 }
             }
-            ChatOver.Bell -> if (data != null) BellSheet(data, { sheets.show(ChatOver.Writers) }, sheets::closed)
+            ChatOver.Bell -> if (data != null) BellSheet(data.chat, data.writers, data.chosen, { sheets.show(ChatOver.Writers) }, sheets::closed)
             ChatOver.Writers -> data?.writers?.let { WritersSheet(channel, it, sheets::closed) }
+            ChatOver.Poll -> PollSheet(channel, thread, sheets::closed)
+            is ChatOver.Remind -> RemindSheet(sheet.message, sheets::closed)
+            ChatOver.Later -> WhenSheet("Send later", "Send it then", null, ::later, sheets::closed)
+            ChatOver.Waiting -> WaitingSheet(channel, thread, { old -> stopEdit { rewrite(old) } }, sheets::closed)
             ChatOver.Pins -> KeptSheet(channel, deeds::jump, sheets::closed)
         }
     }
@@ -675,15 +760,16 @@ internal fun GoingRow(file: Going, modifier: Modifier = Modifier, onRetry: () ->
     modifier.fillMaxWidth().heightIn(min = 48.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
+    val name = file.voice?.let { "your voice message, ${voiceClock(it)}" } ?: file.name
     val words = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }
     if (file.error == null) {
-        Quiet("Sending ${file.name}", words.pulses(), 13.5f)
+        Quiet("Sending $name", words.pulses(), 13.5f)
         file.percent?.let { Quiet("$it%", Modifier.clearAndSetSemantics { }, 13.5f) }
     } else {
         Text(file.error, words, LoomisTheme.colors.bad.text, style = type(13.5f))
         TextAction("Try again", onRetry)
     }
-    IconAction(Icons.Close, "Do not send ${file.name}", onCancel, size = 18.dp, tint = LoomisTheme.colors.quiet)
+    IconAction(Icons.Close, "Do not send $name", onCancel, size = 18.dp, tint = LoomisTheme.colors.quiet)
 }
 
 /** Whether the person a reply is to hears of it. */
@@ -717,20 +803,25 @@ private fun CallButton(chat: Chat) {
     val runs = chat.inCall.isNotEmpty()
     val person = chat.person
     val label = if (own?.channel == chat.id) "Open the call" else if (runs || person == null) "Join the call" else "Call ${person.name}"
-    IconAction(Icons.Phone, label, {
-        when {
-            own?.channel == chat.id -> go.call()
-            person == null || runs -> go.open(Over.Join(chat.id))
-            else -> go.dial(person, chat.status ?: Status(person.presence))
-        }
-    }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
+    IconAction(Icons.Phone, label, { if (own?.channel == chat.id) go.call() else go.ring(chat) }, size = 21.dp, tint = if (runs) LoomisTheme.colors.ok.text else LoomisTheme.colors.text)
 }
 
-/** Whose chat this is. A press on a person opens what one can do with them. */
+/** Calls the person of a chat, or leads into the call of a channel or one that runs. */
+private fun Go.ring(chat: Chat) {
+    val person = chat.person
+    if (person == null || chat.inCall.isNotEmpty()) open(Over.Join(chat.id)) else dial(person, chat.status ?: Status(person.presence))
+}
+
+/** Whose chat this is. A press on a person opens what one can do with them, on a channel its page. */
 @Composable
 private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
     val go = LocalGo.current
     val person = chat.person?.takeIf { !answers }
+    val opens: (() -> Unit)? = when {
+        person != null -> ({ go.open(Over.Someone(person.id, chat.id)) })
+        !answers && chat.kind != ChannelKind.Direct -> ({ go.channel(chat.id) })
+        else -> null
+    }
     val about = when {
         answers -> chat.name
         chat.status != null -> chat.status.line(LocalHere.current)
@@ -739,7 +830,7 @@ private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
         else -> count(chat.people, "member")
     }
     Row(
-        modifier.then(if (person == null) Modifier else Modifier.press({ go.open(Over.Someone(person.id, chat.id)) }, Corners.Small, label = "Open ${person.name}"))
+        modifier.then(if (opens == null) Modifier else Modifier.press(opens, Corners.Small, label = "About ${chat.name}"))
             .heightIn(min = 48.dp).padding(horizontal = 4.dp),
         Arrangement.spacedBy(11.dp),
         Alignment.CenterVertically,
@@ -911,6 +1002,15 @@ private fun Way(icon: ImageVector?, text: String, onClick: () -> Unit) {
     }
 }
 
+/** Something to put into a message, or to open from its field. */
+@Composable
+internal fun Pill(text: String, onClick: () -> Unit) {
+    val info = LoomisTheme.colors.info
+    Box(Modifier.press(onClick, CircleShape).background(info.fill, CircleShape).heightIn(min = 48.dp).widthIn(max = 280.dp).padding(horizontal = 15.dp), Alignment.Center) {
+        PicturedText(text, color = info.text, style = type(14f, Medium), maxLines = 1)
+    }
+}
+
 /** People after an @, tasks after a #, emoji after a colon. */
 @Composable
 private fun Suggestions(words: TextFieldState, data: ChatData?, onPerson: (Person) -> Unit, onTask: (Task) -> Unit) {
@@ -945,26 +1045,21 @@ private fun Suggestions(words: TextFieldState, data: ChatData?, onPerson: (Perso
         placeCursorBeforeCharAt(from + text.length + 1)
     }
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val pill: @Composable (String, () -> Unit) -> Unit = { text, act ->
-            Box(Modifier.press(act, CircleShape).background(colors.info.fill, CircleShape).heightIn(min = 48.dp).widthIn(max = 280.dp).padding(horizontal = 15.dp), Alignment.Center) {
-                Text(text, color = colors.info.text, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
         items(named, key = { it.id }) { person ->
-            pill(person.among(people)) {
+            Pill(person.among(people)) {
                 onPerson(person)
                 put("@${person.first}")
             }
         }
-        items(told, key = { it.first }) { (name, size) -> pill("@$name, tells $size") { put("@$name") } }
+        items(told, key = { it.first }) { (name, size) -> Pill("@$name, tells $size") { put("@$name") } }
         items(tasks, key = { it.id }) { task ->
-            pill("${task.key} ${task.title}") {
+            Pill("${task.key} ${task.title}") {
                 onTask(task)
                 put(task.key)
             }
         }
         items(emoji, key = { it.glyph }) { one ->
-            pill("${one.glyph} ${one.name}") {
+            Pill("${one.glyph} ${one.name}") {
                 put(one.glyph)
                 scope.launch { loomis.call(Call.UsedEmoji(one.glyph)) }
             }

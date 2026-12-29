@@ -124,6 +124,8 @@ internal fun moment(ms: Long, here: Here, now: Long = nowMs()): String {
 
 internal fun dayOf(ms: Long, here: Here): Int = here.local(ms).floorDiv(DAY_MS).toInt()
 
+internal fun minuteOf(ms: Long, here: Here): Int = (here.local(ms).mod(DAY_MS) / 60_000).toInt()
+
 /** "Today", "Yesterday", else the date. */
 internal fun pastDay(day: Int, today: Int): String = when (day) {
     today -> "Today"
@@ -181,6 +183,14 @@ internal fun atMinute(minute: Int, days: Int, here: Here, now: Long = nowMs()): 
     return now - local.mod(DAY_MS) + days * DAY_MS + minute * 60_000L
 }
 
+/** The moment a clock shows [minute] on [day]. */
+internal fun msAt(day: Int, minute: Int, here: Here): Long {
+    val wall = day * DAY_MS + minute * 60_000L
+    // How far local time is ahead then, first guessed and then read where it counts.
+    val near = wall - (here.local(wall) - wall)
+    return wall - (here.local(near) - near)
+}
+
 /** The next time a clock shows [minute]. */
 internal fun nextTime(minute: Int, here: Here, now: Long = nowMs()): Long =
     atMinute(minute, 0, here, now).takeIf { it > now } ?: atMinute(minute, 1, here, now)
@@ -194,7 +204,7 @@ internal fun fileSize(bytes: Long): String {
     return "${tenths / 10}.${tenths % 10} ${if (unit == 1L shl 20) "MB" else "GB"}"
 }
 
-internal fun count(n: Int, what: String): String = if (n == 1) "1 $what" else "$n ${what}s"
+internal fun count(n: Int, what: String, many: String = "${what}s"): String = if (n == 1) "1 $what" else "$n $many"
 
 internal val Person.first: String get() = name.substringBefore(' ')
 

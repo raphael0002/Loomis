@@ -7,14 +7,16 @@ use domain::{
     Shout, UserId, Writers, can_create_channel, can_delete_message, can_edit_message,
     can_manage_channel, can_mark_message, can_open_direct, can_post, can_shout, mention_handle,
 };
-use protocol::{ChannelRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage};
+use protocol::{
+    ChannelRow, MemberRow, MessageEvent, MessageFile, MessageRow, MessageScope, SharedMessage,
+};
 
 use super::View;
 use crate::{
     mentions::{Named, first_name, to_names},
     message::{
         Chat, ChatData, ChatsData, Colleague, EmojiCount, File, Kept, KeptData, LastWord, Message,
-        Person, Place, Quote, Reacted, Replied, RepliedState, ShoutSize, WhoWrites,
+        Person, Place, Quote, Reacted, Replied, RepliedState, ShoutSize, Voice, WhoWrites,
     },
     rich::Text,
 };
@@ -44,10 +46,12 @@ impl View<'_> {
                 .is_some_and(|me| can_create_channel(&me, ChannelKind::Private)),
             voice: self.model.voice_offered(),
             saved: self.model.saved_messages().len(),
+            waiting: self.model.scheduled_messages().len() + self.model.reminders().len(),
+            groups: self.kin(),
         }
     }
 
-    fn chat(&self, row: &ChannelRow) -> Chat {
+    pub(super) fn chat(&self, row: &ChannelRow) -> Chat {
         let last = self.last.get_or_init(|| self.model.last_messages());
         let other = self.model.direct_with(row.id);
         let unread = self.unread_chats().get(&row.id);
@@ -126,18 +130,20 @@ impl View<'_> {
                 member.user != me.user
                     && (writes || can_open_direct(&me, member.user, member.status))
             })
-            .filter_map(|member| {
-                let role = self.model.role_of(member).map(|role| role.name.as_str());
-                let title = Some(member.title.as_str()).filter(|title| !title.is_empty());
-                Some(Colleague {
-                    person: self.person(member.user)?,
-                    role: title.or(role).unwrap_or_default().to_owned(),
-                    status: self.model.status(member.user).into(),
-                })
-            })
+            .filter_map(|member| self.colleague(member))
             .collect();
         people.sort_by(|a, b| by_name(&a.person, &b.person));
         people
+    }
+
+    pub(super) fn colleague(&self, member: &MemberRow) -> Option<Colleague> {
+        let role = self.model.role_of(member).map(|role| role.name.as_str());
+        let title = Some(member.title.as_str()).filter(|title| !title.is_empty());
+        Some(Colleague {
+            person: self.person(member.user)?,
+            role: title.or(role).unwrap_or_default().to_owned(),
+            status: self.model.status(member.user).into(),
+        })
     }
 
     /// People to write to with `query` in their name, title or role.
@@ -178,6 +184,7 @@ impl View<'_> {
         let typing = self.model.typing(channel, thread, client::now_ms());
         Some(ChatData {
             chosen: row.writers == Writers::Chosen,
+            writers: self.who_writes(row, place),
             pins: self.model.pins(channel).len(),
             news: new.map_or(0, |first| self.new_since(first)),
             first_new: new.map(|first| first.id),
@@ -185,14 +192,6 @@ impl View<'_> {
                 .as_ref()
                 .filter(|me| can_shout(me, place))
                 .map(|_| self.shout_size(channel)),
-            writers: me
-                .as_ref()
-                .filter(|me| can_manage_channel(me, place, row.creator))
-                .map(|_| WhoWrites {
-                    everyone: row.writers == Writers::Everyone,
-                    people: self.model.chosen_writers(channel),
-                    members: self.people(self.model.channel_members(channel)),
-                }),
             chat: self.chat(row),
             thread,
             root: root.map(|root| self.message(root, place, row.archived)),
@@ -205,6 +204,7 @@ impl View<'_> {
             typing: typing.into_iter().map(|user| self.first(user)).collect(),
             people: self.people(self.model.channel_readers(channel)),
             can_post: me.is_some_and(|me| can_post(&me, place)),
+            waiting: self.waiting_here(channel, thread),
             // They wait beside the model.
             going: Vec::new(),
         })
@@ -224,6 +224,16 @@ impl View<'_> {
             .filter(|row| row.number >= first.number && row.author != self.model.me())
             .filter(|row| !row.deleted && row.event.is_none())
             .count()
+    }
+
+    /// Who writes in `row`, for someone who may change that.
+    pub(super) fn who_writes(&self, row: &ChannelRow, room: Room) -> Option<WhoWrites> {
+        let me = self.model.actor(None)?;
+        can_manage_channel(&me, room, row.creator).then(|| WhoWrites {
+            everyone: row.writers == Writers::Everyone,
+            people: self.model.chosen_writers(row.id),
+            members: self.people(self.model.channel_members(row.id)),
+        })
     }
 
     fn shout_size(&self, channel: ChannelId) -> ShoutSize {
@@ -246,6 +256,8 @@ impl View<'_> {
         Some(KeptData {
             channel: Some(channel),
             items: pins.filter_map(|row| self.kept(row)).collect(),
+            waiting: Vec::new(),
+            reminders: Vec::new(),
         })
     }
 
@@ -256,10 +268,12 @@ impl View<'_> {
         KeptData {
             channel: None,
             items: rows.filter_map(|row| self.kept(row)).collect(),
+            waiting: self.waiting(),
+            reminders: self.reminders(),
         }
     }
 
-    fn kept(&self, row: &MessageRow) -> Option<Kept> {
+    pub(super) fn kept(&self, row: &MessageRow) -> Option<Kept> {
         let channel = self.model.channel(row.channel)?;
         let room = self.model.room(row.channel)?;
         Some(Kept {
@@ -312,7 +326,7 @@ impl View<'_> {
             mentions,
             body: self.text(row).blocks.clone(),
             said: self.said(row),
-            large: format::only_emoji(&row.text),
+            large: format::only_emoji(&self.smiling(&row.text)),
             event: row.event.map(|event| self.happened(row, event)),
             call: self.call_line(row),
             reply: self.reply(row),
@@ -323,12 +337,15 @@ impl View<'_> {
             decided: row.decided.is_some(),
             pinned: row.pinned.is_some(),
             saved: self.model.is_saved(row.id),
+            remind_ms: self.model.reminder(row.id),
             sending: self.model.delivery(row) == Delivery::Sending,
             task: row.card.and_then(|card| self.known(card)),
+            poll: self.poll(row, me.as_ref().map(|me| (me, room))),
             files: files(&row.files),
             reactions,
             replies: row.replies,
             can_edit: live
+                && row.poll.is_none()
                 && me
                     .as_ref()
                     .is_some_and(|me| can_edit_message(me, room, row.author)),
@@ -383,7 +400,8 @@ impl View<'_> {
     }
 
     fn replied_to(&self, row: &MessageRow) -> String {
-        if row.files.is_empty() || !self.text(row).line.is_empty() {
+        let spoken = row.files.iter().any(|file| file.voice.is_some());
+        if spoken || row.files.is_empty() || !self.text(row).line.is_empty() {
             return self.said(row);
         }
         let pictures = row.files.iter().all(|file| file.mime.starts_with("image/"));
@@ -418,7 +436,7 @@ impl View<'_> {
         reactions
     }
 
-    fn read(&self, text: &str, mentions: &[UserId], shout: bool) -> Arc<Text> {
+    pub(super) fn read(&self, text: &str, mentions: &[UserId], shout: bool) -> Arc<Text> {
         self.texts.read(
             text,
             shout,
@@ -432,7 +450,7 @@ impl View<'_> {
     }
 
     /// The text of `row` as the app draws it.
-    fn text(&self, row: &MessageRow) -> Arc<Text> {
+    pub(super) fn text(&self, row: &MessageRow) -> Arc<Text> {
         self.read(&row.text, &row.mentions, row.shout.is_some())
     }
 
@@ -483,6 +501,10 @@ impl View<'_> {
         if !text.line.is_empty() {
             return text.line.clone();
         }
+        if let Some(voice) = row.files.iter().find_map(|file| file.voice.as_ref()) {
+            let seconds = voice.ms / 1000;
+            return format!("Voice message, {}:{:02}", seconds / 60, seconds % 60);
+        }
         if !row.files.is_empty() {
             return "Sent a file".into();
         }
@@ -514,10 +536,16 @@ fn short_call(said: &str) -> String {
 fn files(files: &[MessageFile]) -> Vec<File> {
     let files = files.iter();
     files
-        .map(|one| super::file(one.id, &one.name, one.size, &one.mime))
+        .map(|one| File {
+            voice: one.voice.as_ref().map(|voice| Voice {
+                ms: voice.ms,
+                bars: voice.bars.clone(),
+            }),
+            ..super::file(one.id, &one.name, one.size, &one.mime)
+        })
         .collect()
 }
 
-fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {
+pub(super) fn by_name(a: &Person, b: &Person) -> std::cmp::Ordering {
     a.name.cmp(&b.name).then(a.id.cmp(&b.id))
 }

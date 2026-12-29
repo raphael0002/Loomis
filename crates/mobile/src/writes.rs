@@ -4,8 +4,8 @@ use client::{Engine, Model};
 use domain::{
     Action, Approval, CommentId, DEFAULT_STATES, Day, DomainError, IssueId, IssueType, MilestoneId,
     PlanItem, Priority, ProjectId, READ_BATCH_MAX, SortKey, Span, Visibility, WorkflowStateId,
-    comment_body, done_toggle, estimate, issue_labels, issue_title, place, project_name,
-    start_state, suggest_key, valid_key,
+    comment_body, estimate, issue_labels, issue_title, project_name, start_state, suggest_key,
+    valid_key,
 };
 use protocol::{Assignee, IssuePatch, IssueRow, Op, Set};
 use uuid::Uuid;
@@ -15,19 +15,24 @@ use crate::{
     screens::View,
 };
 
+mod channel;
 mod chat;
 mod documents;
+mod extras;
 mod files;
 mod listing;
 mod people;
 mod plans;
+mod shelves;
 mod tasks;
 mod time;
 
+pub(crate) use channel::call_name;
 pub(crate) use chat::{
     belong, create_channel, draft, open_direct, read_chat, save_draft, task_from_message,
 };
 pub(crate) use documents::{clash, erase};
+pub(crate) use extras::{extra_op, waiting_words};
 pub(crate) use files::{file_message, may_upload};
 pub(crate) use listing::save_view;
 pub(crate) use tasks::{make_label, ties};
@@ -70,34 +75,8 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
                 patch: patch(change)?,
             }]
         }
-        Call::MoveTask { id, state, before } => {
-            let project = issue(id, Action::EditIssue)?.project;
-            if !view.board(project).iter().any(|row| row.id == state) {
-                return Err(GONE.into());
-            }
-            let column = view.column(state);
-            let keys: Vec<_> = column.iter().map(|row| (row.id, &row.sort_key)).collect();
-            let slot = before.and_then(|before| keys.iter().position(|(id, _)| *id == before));
-            place(&keys, id, slot.unwrap_or(keys.len()))
-                .map(|sort_key| Op::MoveIssue {
-                    id,
-                    state,
-                    sort_key,
-                })
-                .into_iter()
-                .collect()
-        }
-        Call::ToggleDone { id } => {
-            let row = issue(id, Action::EditIssue)?;
-            let board = view.board(row.project);
-            let states: Vec<_> = board.iter().map(|it| (it.id, it.category)).collect();
-            let state = done_toggle(&states, row.state)
-                .ok_or("This project has no status to move it to.")?;
-            vec![Op::MoveIssue {
-                id,
-                state,
-                sort_key: end_of(&view, state)?,
-            }]
+        call @ (Call::MoveTask { .. } | Call::ToggleDone { .. }) => {
+            tasks::moved(&model, &view, &call)?
         }
         Call::Comment { task, body, parent } => {
             issue(task, Action::Comment)?;
@@ -150,6 +129,9 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::LetIn { .. }) => people::ops(&model, &view, call)?,
         call @ (Call::EditComment { .. } | Call::DeleteComment { .. } | Call::WaitFor { .. }) => {
             tasks::ops(&model, &view, call)?
+        }
+        call @ (Call::EditChannel { .. } | Call::ArchiveChannel { .. }) => {
+            channel::ops(&model, call)?
         }
         call @ (Call::EditTasks { .. } | Call::MoveTasks { .. } | Call::RemoveView { .. }) => {
             listing::ops(&model, &view, call)?

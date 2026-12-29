@@ -465,7 +465,17 @@ data class EmailChoices(val tasks: Boolean, val chat: Boolean, val github: Boole
 data class Place(val channel: String, val name: String, val thread: String? = null, val message: String? = null)
 
 @Serializable
-data class ChatsData(val chats: List<Chat>, val people: List<Colleague>, val canCreate: Boolean, val saved: Int = 0, val voice: Boolean = false)
+data class ChatsData(
+    val chats: List<Chat>,
+    val people: List<Colleague>,
+    val canCreate: Boolean,
+    val saved: Int = 0,
+    /** Messages that wait to be sent or are brought back. */
+    val waiting: Int = 0,
+    /** The favourites, if there are any, and this person's groups. No chat is in two of them. */
+    val groups: List<Kin> = emptyList(),
+    val voice: Boolean = false,
+)
 
 /** A channel, or a direct chat with [person]. */
 @Serializable
@@ -526,11 +536,20 @@ data class ChatData(
     val writers: WhoWrites? = null,
     /** This person's files that are not sent yet. */
     val going: List<Going> = emptyList(),
+    /** How many of this person's messages here wait for their time. */
+    val waiting: Int = 0,
 )
 
 /** A file on its way into a chat or onto a task: how far it is, or the [error] that keeps it. */
 @Serializable
-data class Going(val id: String, val name: String, val percent: Int? = null, val error: String? = null)
+data class Going(
+    val id: String,
+    val name: String,
+    val percent: Int? = null,
+    val error: String? = null,
+    /** How long it is, when it is a spoken message. */
+    val voice: Int? = null,
+)
 
 /** Everyone in a channel, or those who are here now. */
 @Serializable
@@ -543,9 +562,9 @@ data class ShoutSize(val everyone: Int, val here: Int, val asksAbove: Int)
 @Serializable
 data class WhoWrites(val everyone: Boolean, val people: List<String>, val members: List<Person>)
 
-/** Pinned messages of [channel], or those saved for later without one. */
+/** Pinned messages of [channel], or without one those saved for later, those to be sent, and those one is told of again. */
 @Serializable
-data class KeptData(val channel: String? = null, val items: List<Kept>)
+data class KeptData(val channel: String? = null, val items: List<Kept>, val waiting: List<Waiting> = emptyList(), val reminders: List<Kept> = emptyList())
 
 @Serializable
 data class Kept(val message: Message, val place: Place)
@@ -578,8 +597,11 @@ data class Message(
     val decided: Boolean,
     val pinned: Boolean = false,
     val saved: Boolean = false,
+    /** When this person is told of it again. */
+    val remindMs: Long? = null,
     val sending: Boolean,
     val task: Task? = null,
+    val poll: Poll? = null,
     val files: List<File>,
     val reactions: List<EmojiCount>,
     val replies: Int,
@@ -696,6 +718,7 @@ data class File(
     val pictured: Boolean,
     /** Another app may be asked to open it. */
     val opens: Boolean,
+    val voice: Voice? = null,
     val by: Person? = null,
     val createdMs: Long? = null,
     val canChange: Boolean = false,

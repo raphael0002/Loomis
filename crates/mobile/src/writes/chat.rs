@@ -7,8 +7,8 @@ use domain::{
     MENTIONS_MAX, MESSAGE_MAX, MessageId, PINS_MAX, ProjectId, REACTIONS_PER_MESSAGE_MAX,
     READ_BATCH_MAX, Room, TITLE_MAX, UserId, Writers, can_add_to_channel, can_create_channel,
     can_delete_message, can_edit_message, can_manage_channel, can_mark_message, can_mute,
-    can_open_direct, can_post, can_reply, can_shout, channel_name, direct_channel, mention_handles,
-    message_emoji, message_text,
+    can_open_direct, can_post, can_reply, can_shout, channel_name, custom_emoji, direct_channel,
+    mention_handles, message_emoji, message_text,
 };
 use protocol::{MessageRow, Op};
 use uuid::Uuid;
@@ -26,7 +26,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     let op = match call {
         Call::EditMessage { id, text, mentions } => {
             let row = message(model, id, |me, room, row| {
-                can_edit_message(me, room, row.author)
+                can_edit_message(me, room, row.author) && row.poll.is_none()
             })?;
             let carries = !row.files.is_empty() || row.card.is_some() || row.shared.is_some();
             let (text, mentions) = written(
@@ -50,7 +50,13 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         }
         Call::ReactMessage { id, emoji, on } => {
             let row = message(model, id, |me, room, _| can_post(me, room))?;
-            let emoji = message_emoji(&emoji).ok_or("Loomis does not have that emoji.")?;
+            // One that was removed can still be taken off.
+            let own = custom_emoji(&emoji)
+                .filter(|name| !on || model.emoji_picture(name).is_some())
+                .map(|_| emoji.as_str());
+            let emoji = own
+                .or_else(|| message_emoji(&emoji))
+                .ok_or("Loomis does not have that emoji.")?;
             let known = row.reactions.iter().any(|one| one.emoji == emoji);
             if on && !known && row.reactions.len() >= REACTIONS_PER_MESSAGE_MAX {
                 return Err(format!(
@@ -261,7 +267,7 @@ fn forward(
 }
 
 /// The message `id`, which this person can read, also in an archived channel.
-fn readable(model: &Model, id: MessageId) -> Result<&MessageRow, &'static str> {
+pub(super) fn readable(model: &Model, id: MessageId) -> Result<&MessageRow, &'static str> {
     model.message(id).filter(|row| !row.deleted).ok_or(GONE)
 }
 
@@ -283,7 +289,7 @@ pub(super) fn open_room(
 
 /// The message `id`, when `rule` lets this person do something with it. What happened in a channel
 /// is no one's message.
-fn message(
+pub(super) fn message(
     model: &Model,
     id: MessageId,
     rule: impl Fn(&Actor, Room, &MessageRow) -> bool,
@@ -296,7 +302,11 @@ fn message(
 }
 
 /// The message that an answer to `id` goes under: an answer itself has none.
-fn root_of(model: &Model, channel: ChannelId, id: MessageId) -> Result<MessageId, &'static str> {
+pub(super) fn root_of(
+    model: &Model,
+    channel: ChannelId,
+    id: MessageId,
+) -> Result<MessageId, &'static str> {
     // One that is not here yet is the server's to check.
     let Some(row) = model.message(id) else {
         return Ok(id);
@@ -310,7 +320,7 @@ fn root_of(model: &Model, channel: ChannelId, id: MessageId) -> Result<MessageId
 
 /// `text` as a message keeps it, and whom it mentions. `mentions` says whom each first name means;
 /// one it does not cover means whom it meant in `before`, the message that is edited.
-fn written(
+pub(super) fn written(
     model: &Model,
     view: &View,
     channel: ChannelId,

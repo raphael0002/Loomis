@@ -96,6 +96,7 @@ sealed interface Over {
     data object Email : Over
 
     /** This person's picture, or what stands for the [workspace]. */
+    data object OwnEmoji : Over
     data class Portrait(val workspace: Boolean) : Over
     data object Status : Over
     data class Make(val time: Boolean) : Over
@@ -119,6 +120,9 @@ sealed interface Over {
     data object People : Over
     data object Saved : Over
     data object NewChannel : Over
+
+    /** Whom to call together. */
+    data object CallPeople : Over
     data object NewProject : Over
     data object Switch : Over
     data object Alerts : Over
@@ -143,6 +147,9 @@ interface Go {
     /** [at] is the message to show there. */
     fun chat(channel: String, thread: String? = null, at: String? = null)
     fun search()
+
+    /** Looks through messages, those of one [channel] if it is given. */
+    fun hunt(channel: String? = null)
     fun timer()
     fun tab(tab: Tab)
     fun project(id: String, view: TaskView)
@@ -150,6 +157,12 @@ interface Go {
     /** The milestones and releases of a project. */
     fun plans(project: String)
     fun spot(spot: Spot, day: Int? = null)
+
+    /** What a channel is, and what is kept in it. */
+    fun channel(id: String)
+
+    /** Everything that was decided. */
+    fun decisions()
 
     /** One sheet at a time: from within another, it waits until that one has gone. */
     fun open(over: Over)
@@ -179,6 +192,7 @@ interface Go {
     /** Calls someone, after a question where they may not want that. */
     fun dial(person: Person, status: Presence)
     fun invite(channel: String, one: Invitee)
+    fun callPeople(name: String, users: List<String>)
 }
 
 val LocalGo = staticCompositionLocalOf<Go> { error("no Go") }

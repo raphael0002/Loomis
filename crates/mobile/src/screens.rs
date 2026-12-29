@@ -22,8 +22,10 @@ use crate::{
 };
 
 mod calls;
+mod channel;
 mod chat;
 mod documents;
+mod extras;
 pub(crate) mod home;
 mod listing;
 mod plans;
@@ -31,6 +33,8 @@ mod reports;
 mod storage;
 mod time;
 mod voice;
+
+pub(crate) use extras::enough;
 
 /// How many finished tasks a list shows.
 const DONE_SHOWN: usize = 30;
@@ -120,6 +124,10 @@ impl<'a> View<'a> {
             Screen::Chat { channel, thread } => self
                 .chat_data(channel, thread)
                 .map_or(Event::Gone { screen }, |data| Event::Chat(Box::new(data))),
+            Screen::Channel { id } => self.channel(id).map_or(Event::Gone { screen }, |data| {
+                Event::Channel(Box::new(data))
+            }),
+            Screen::Decisions => Event::Decisions(self.decisions()),
             Screen::Pins { channel } => self
                 .pins(channel)
                 .map_or(Event::Gone { screen }, Event::Kept),
@@ -592,6 +600,7 @@ fn file(id: AttachmentId, name: &str, size: u64, mime: &str) -> File {
         kind,
         pictured: kind == FileKind::Picture || has_copies(kind, mime),
         opens: opens_outside(name, &[]),
+        voice: None,
     }
 }
 

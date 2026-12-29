@@ -3,7 +3,7 @@ use domain::{AttachmentId, FileKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::Person;
+use super::{Person, Voice};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
@@ -15,6 +15,9 @@ pub struct File {
     pub pictured: bool,
     /// Whether another app may be asked to open it.
     pub opens: bool,
+    /// It is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<Voice>,
 }
 
 /// A file of a task.
@@ -39,6 +42,9 @@ pub struct Going {
     pub percent: Option<u8>,
     /// Why it was not sent, until it is tried again.
     pub error: Option<String>,
+    /// How long it is, when it is a spoken message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u32>,
 }
 
 /// What stands in a text file.

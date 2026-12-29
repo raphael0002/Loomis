@@ -12,13 +12,17 @@ use protocol::{CallAction, EmailChoices, FileListing, Provider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod channel;
 mod documents;
+mod extras;
 mod files;
 mod listing;
 mod storage;
 mod voice;
 
+pub use channel::*;
 pub use documents::*;
+pub use extras::*;
 pub use files::*;
 pub use listing::*;
 pub use storage::*;
@@ -400,14 +404,31 @@ pub enum Call {
         #[serde(default)]
         until_ms: Option<i64>,
     },
+    /// Its name, topic and how many fit in its call from now on; none is as many as there can be.
+    EditChannel {
+        channel: ChannelId,
+        name: String,
+        topic: String,
+        #[serde(default)]
+        places: Option<u8>,
+    },
+    ArchiveChannel {
+        channel: ChannelId,
+    },
+    /// Without an `Undo`: out of a private channel nobody lets themselves back in.
+    LeaveChannel {
+        channel: ChannelId,
+    },
     /// Rings people into the call of a channel; one other person in the chat with them, which need
     /// not exist yet: its id is what `OpenDirect` would reply. Replies with a list of `NotRung`.
     Ring {
         channel: ChannelId,
         users: Vec<UserId>,
     },
-    /// Makes a private voice channel and rings everyone into it. Replies with `Called`.
+    /// Makes a private voice channel and rings everyone into it. Without a name it is called after
+    /// them. Replies with `Called`.
     CallPeople {
+        #[serde(default)]
         name: String,
         users: Vec<UserId>,
     },
@@ -674,6 +695,8 @@ pub enum Call {
     },
     /// Takes back the newest change that `Reply::undo` offered.
     Undo,
+    #[serde(untagged)]
+    Extra(Extra),
 }
 
 /// How one task belongs to another.
@@ -789,7 +812,13 @@ pub enum Screen {
         #[serde(default)]
         thread: Option<MessageId>,
     },
-    /// A channel's pinned messages; the channel has to be open too.
+    /// What a channel is and what is kept in it.
+    Channel {
+        id: ChannelId,
+    },
+    /// What was decided in every channel this person sees.
+    Decisions,
+    /// A channel's pinned messages; the channel or its chat has to be open too.
     Pins {
         channel: ChannelId,
     },
@@ -829,6 +858,8 @@ pub enum Event {
     Inbox(InboxData),
     Chats(ChatsData),
     Chat(Box<ChatData>),
+    Channel(Box<ChannelData>),
+    Decisions(DecisionsData),
     Kept(KeptData),
     Calls(CallsData),
     Voice(Box<VoiceData>),
@@ -884,6 +915,12 @@ pub enum Session {
         mark: Mark,
         /// Whether this person may change that mark.
         dresses: bool,
+        /// The workspace's own emoji, by name.
+        #[serde(default)]
+        emoji: Vec<OwnEmoji>,
+        /// Whether this person may add and remove them.
+        #[serde(default)]
+        adds_emoji: bool,
         me: Box<Person>,
         /// What they set their status to.
         status: OwnStatus,
@@ -1388,6 +1425,10 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "separate facts the app draws"
+)]
 pub struct Comment {
     pub id: CommentId,
     pub author: Option<Person>,
@@ -1492,6 +1533,12 @@ pub struct ChatsData {
     pub voice: bool,
     /// How many messages are kept for later.
     pub saved: usize,
+    /// How many messages wait to be sent or are brought back.
+    #[serde(default)]
+    pub waiting: usize,
+    /// The favourites, if there are any, and this person's groups. No chat is in two of them.
+    #[serde(default)]
+    pub groups: Vec<Kin>,
 }
 
 /// A channel or a direct chat as lists and headers show it.
@@ -1587,6 +1634,9 @@ pub struct ChatData {
     pub writers: Option<WhoWrites>,
     /// This person's files that are not sent yet.
     pub going: Vec<Going>,
+    /// How many of this person's messages here wait for their time.
+    #[serde(default)]
+    pub waiting: usize,
 }
 
 /// All times are by this device's clock.
@@ -1706,6 +1756,12 @@ pub struct KeptData {
     pub channel: Option<ChannelId>,
     /// The last pinned or kept first.
     pub items: Vec<Kept>,
+    /// Beside what is saved: what this person sends later, and what they are told of again, the
+    /// next one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<Kept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1748,9 +1804,14 @@ pub struct Message {
     pub pinned: bool,
     /// Kept for later.
     pub saved: bool,
+    /// When this person is told of it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_ms: Option<i64>,
     /// The server has not answered yet.
     pub sending: bool,
     pub task: Option<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
     pub files: Vec<File>,
     pub reactions: Vec<EmojiCount>,
     pub replies: u32,

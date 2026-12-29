@@ -53,11 +53,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -487,9 +484,7 @@ private fun FoundRow(hit: FoundFile, modifier: Modifier, onOpen: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(hit.file.name, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                buildAnnotatedString {
-                    hit.line.forEach { piece -> if (piece.found) withStyle(SpanStyle(colors.accent, fontWeight = Strong)) { append(piece.text) } else append(piece.text) }
-                },
+                hit.line.marked(),
                 color = colors.text2,
                 style = type(14f, line = 1.4f),
                 maxLines = 2,

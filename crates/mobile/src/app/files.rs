@@ -80,7 +80,7 @@ impl Desk {
                 name,
                 folder,
                 outside,
-            } => self.save_file(id, file, name, folder.into(), outside),
+            } => self.save_file(id, file, name, Path::new(&folder), outside),
             _ => Err(UNEXPECTED.into()),
         }
         .err()
@@ -146,7 +146,7 @@ impl Desk {
         let Some(live) = &mut self.live else {
             return;
         };
-        {
+        let behind = {
             let model = live.engine.model();
             // A file stays among those on their way until its place has it, or its message is out.
             live.parcels.arrived(|one| match one.to {
@@ -155,13 +155,14 @@ impl Desk {
                 }
                 To::Chat { .. } => model.message(MessageId::from_uuid(one.id)).is_some(),
             });
-        }
+            model.waiting() > 0
+        };
         if live.engine.watch().borrow().connection != Connection::Online {
             live.parcels.reconnect();
             return;
         }
-        // The server may not know the task or folder yet that a file goes to: writes go first.
-        if live.engine.model().waiting() > 0 {
+        // The task, folder or channel it goes to may be among what the server has not heard of yet.
+        if behind {
             return;
         }
         let Some(parcel) = live.parcels.next() else {
@@ -294,13 +295,13 @@ impl Desk {
         id: i64,
         file: AttachmentId,
         name: String,
-        folder: PathBuf,
+        folder: &Path,
         outside: bool,
     ) -> Result<(), String> {
         if outside && !opens_outside(&name, &[]) {
             return Err(not_opened(&FileError::Program));
         }
-        fs::create_dir_all(&folder).map_err(|error| not_opened(&error.into()))?;
+        fs::create_dir_all(folder).map_err(|error| not_opened(&error.into()))?;
         let path = folder.join(disk_name(&name));
         let to = path.clone();
         self.await_file(
@@ -318,7 +319,7 @@ impl Desk {
         )
     }
 
-    fn await_file<T: Send + 'static>(
+    pub(super) fn await_file<T: Send + 'static>(
         &self,
         id: i64,
         ask: impl FnOnce(&Live) -> Job<Result<T, FileError>>,
@@ -336,7 +337,7 @@ impl Desk {
 }
 
 /// Writes what is to be seen to `path` and answers with it.
-fn keep(got: Result<Seen, FileError>, path: &Path) -> Answer {
+pub(super) fn keep(got: Result<Seen, FileError>, path: &Path) -> Answer {
     let written = got.and_then(|seen| {
         // Asked for twice at once, neither reads what the other has half written.
         let part = path.with_file_name(Uuid::now_v7().to_string());

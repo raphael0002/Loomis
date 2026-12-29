@@ -70,6 +70,16 @@ pub(crate) fn file_message(engine: &Engine, parcel: &Parcel) -> Result<Vec<Op>, 
         return Err(UNEXPECTED.into());
     };
     let model = engine.model();
+    if let Some(voice) = &parcel.voice {
+        chat::open_room(&model, channel, can_post)?;
+        return Ok(vec![Op::PostVoice {
+            id: MessageId::from_uuid(parcel.id),
+            channel,
+            thread,
+            file: AttachmentId::from_uuid(parcel.id),
+            voice: voice.clone(),
+        }]);
+    }
     let mut op = chat::post(
         &model,
         &View::new(&model),

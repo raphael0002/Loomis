@@ -2,7 +2,7 @@
 use domain::{AttachmentId, FileKind, FolderId, UserId};
 use serde::{Deserialize, Serialize};
 
-use super::{Going, Person, ProjectRef, TaskFile};
+use super::{Going, Person, Piece, ProjectRef, TaskFile};
 
 /// A folder or a file of a project's documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,10 +148,4 @@ pub struct FoundFile {
     pub line: Vec<Piece>,
     /// What it belongs to: "WEB-12 Fix login", "Documents · Website", "design".
     pub place: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Piece {
-    pub text: String,
-    pub found: bool,
 }

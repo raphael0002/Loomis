@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
+import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.ChannelKind
@@ -79,6 +80,8 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import com.loomis.mobile.ui.model.Unsent
+import com.loomis.mobile.ui.parts.PicturedText
 
 /** How many places a message goes to at once; the core checks it too. */
 private const val FORWARD_MAX = 5
@@ -101,6 +104,7 @@ internal interface Deeds {
     fun more(message: Message)
     fun forward(message: Message)
     fun task(message: Message)
+    fun remind(message: Message)
     fun unread(message: Message)
     fun follow(link: Follow)
 }
@@ -161,6 +165,10 @@ internal fun MessageSheet(message: Message, data: ChatData, deeds: Deeds, onClos
                     actions.send(Call.SaveMessage(message.id, !message.saved), if (message.saved) "Removed from saved" else "Saved. Find it at the top of Chat")
                 })
             }
+            if (real) {
+                SheetRow(if (message.remindMs == null) "Remind me" else "Change the reminder", message.remindMs?.let { atText(it, LocalHere.current).replaceFirstChar(Char::uppercase) }, mark = { Sign(Icons.Clock) }, onClick = after { deeds.remind(message) })
+                if (message.remindMs != null) SheetRow("Remove the reminder", mark = { Sign(Icons.Clock) }, onClick = after { actions.send(Extra.Remind(message.id), "Reminder removed") })
+            }
             if (message.canMark) {
                 if (message.task == null) SheetRow("Make a task", mark = { Sign(Icons.Tasks) }, onClick = after { deeds.task(message) })
                 SheetRow(if (message.decided) "No longer a decision" else "Mark as decision", mark = { Sign(Icons.Check) }, onClick = after {
@@ -189,7 +197,7 @@ internal fun WhoSheet(message: Message, onClosed: () -> Unit) {
         LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 22.dp)) {
             all.forEach { one ->
                 item(one.emoji) {
-                    Text("${one.emoji} ${one.people.size}", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp).semantics { heading() }, style = type(17f, Strong))
+                    PicturedText("${one.emoji} ${one.people.size}", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp).semantics { heading() }, style = type(17f, Strong))
                 }
                 items(one.people, key = { one.emoji + it.id }) { person -> SheetRow(person.name, mark = { Avatar(person, size = 34.dp) }, onClick = null) }
             }
@@ -297,10 +305,11 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
     val go = LocalGo.current
     val actions = LocalActions.current
     val all by actions.loomis.kept.collectAsStateWithLifecycle()
-    val items = all[channel]?.items
+    val data = all[channel]
+    val items = data?.items
     Sheet(if (channel == null) "Saved for later" else "Pinned messages", onClosed) { close ->
         if (items == null) return@Sheet Loading()
-        if (items.isEmpty()) {
+        if (items.isEmpty() && data.waiting.isEmpty() && data.reminders.isEmpty()) {
             return@Sheet if (channel == null) {
                 Empty(Icons.Keep, "Nothing saved", "Hold a message and choose Save for later.")
             } else {
@@ -308,6 +317,26 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
             }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+            if (data.waiting.isNotEmpty()) item("waiting") { Quiet("To be sent", Modifier.padding(top = 6.dp).semantics { heading() }, 13.5f) }
+            items(data.waiting, key = { "waiting ${it.id}" }) { one ->
+                WaitingRow(one, where = true) { old ->
+                    close()
+                    // It goes on where it was written, under what stands there.
+                    actions.send(Call.Draft(one.place.channel, one.place.thread)) { reply ->
+                        val draft = reply.read(Unsent.serializer()) ?: Unsent()
+                        val text = listOf(draft.text, old.text).filter { it.isNotBlank() }.joinToString("\n")
+                        actions.send(Call.SaveDraft(one.place.channel, one.place.thread, draft.copy(text = text, mentions = draft.mentions + old.mentions))) { go.chat(one.place.channel, one.place.thread) }
+                    }
+                }
+            }
+            if (data.reminders.isNotEmpty()) item("reminders") { Quiet("Reminders", Modifier.padding(top = 14.dp).semantics { heading() }, 13.5f) }
+            items(data.reminders, key = { "reminder ${it.message.id}" }) { kept ->
+                KeptRow(kept, true, {
+                    close()
+                    go.chat(kept.place.channel, kept.place.thread, kept.message.id)
+                }, kept.message.remindMs) { actions.send(Extra.Remind(kept.message.id), "Reminder removed") }
+            }
+            if (items.isNotEmpty() && (data.waiting.isNotEmpty() || data.reminders.isNotEmpty())) item("saved") { Quiet("Saved", Modifier.padding(top = 14.dp).semantics { heading() }, 13.5f) }
             items(items, key = { it.message.id }) { kept ->
                 KeptRow(kept, channel == null, {
                     close()
@@ -326,7 +355,7 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
 }
 
 @Composable
-private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -> Unit) {
+private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, told: Long? = null, onDrop: () -> Unit) {
     val colors = LoomisTheme.colors
     val message = kept.message
     Row(Modifier.fillMaxWidth().underline().padding(vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
@@ -335,7 +364,7 @@ private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -
             val where = if (saved) ", ${kept.place.name}" else ""
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message.author?.first ?: "Former member", style = type(14f, Strong), maxLines = 1)
-                Quiet(moment(message.createdMs, LocalHere.current) + where, size = 12.5f)
+                Quiet((told?.let { atText(it, LocalHere.current).replaceFirstChar(Char::uppercase) } ?: moment(message.createdMs, LocalHere.current)) + where, size = 12.5f)
             }
             Text(message.said, color = colors.text2, style = type(14.5f), maxLines = 4, overflow = TextOverflow.Ellipsis)
             Row(Modifier.offset(x = (-12).dp)) {
@@ -346,16 +375,23 @@ private fun KeptRow(kept: Kept, saved: Boolean, onJump: () -> Unit, onDrop: () -
     }
 }
 
-/** What this person hears about a chat, and who writes in it for whoever may say so. */
+/** The menu of a chat: a way to search it, what this person hears about it, and who writes in it for whoever may say so. */
 @Composable
-internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Unit) {
-    val chat: Chat = data.chat
+internal fun BellSheet(chat: Chat, writers: WhoWrites?, onlyChosen: Boolean, onWriters: () -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val here = LocalHere.current
+    val go = LocalGo.current
+    var grouping by rememberSaveable { mutableStateOf(false) }
+    if (grouping) return GroupPicker(chat, onClosed)
     Sheet(chat.name, onClosed) { close ->
         SheetRows {
+            SheetRow("Search in this chat", mark = { Sign(Icons.Search) }) {
+                close()
+                go.hunt(chat.id)
+            }
             if (chat.joined) {
+                PlaceRows(chat, close) { grouping = true }
                 Part("Notify me about")
                 listOf(Notify.All to "Every message", Notify.Mentions to "Mentions and replies", Notify.Nothing to "Nothing").forEach { (notify, text) ->
                     SheetRow(text, chosen = chat.notify == notify) {
@@ -384,18 +420,17 @@ internal fun BellSheet(data: ChatData, onWriters: () -> Unit, onClosed: () -> Un
                     actions.send(Call.SetChatRings(chat.id, !chat.rings))
                 }
             }
-            val writers = data.writers
             if (writers != null) {
                 Part("Who can write")
                 SheetRow(if (writers.everyone) "Everyone" else count(writers.people.size, "chosen member"), "Change who writes here") {
                     close()
                     onWriters()
                 }
-            } else if (data.chosen) {
+            } else if (onlyChosen) {
                 Part("Who can write")
                 SheetRow("Only chosen people", onClick = null)
             }
-            if (!chat.joined && writers == null && !data.chosen) Quiet("You are not in this channel, so you hear nothing about it.", Modifier.padding(12.dp), 15f)
+            if (!chat.joined && writers == null && !onlyChosen) Quiet("You are not in this channel, so you hear nothing about it.", Modifier.padding(12.dp), 15f)
         }
     }
 }
