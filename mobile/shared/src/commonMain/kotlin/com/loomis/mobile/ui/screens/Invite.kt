@@ -147,9 +147,12 @@ private fun Into(offer: Inviting, role: RoleOffer, chosen: List<String>, onPick:
 /** One link that lets in everyone with an address at the company. */
 @Composable
 internal fun InviteLinkSheet(onClosed: () -> Unit) {
+    Watch(Screen.People)
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val phone = LocalPhone.current
+    val people by actions.loomis.everyone.collectAsStateWithLifecycle()
+    val gets = people?.inviting?.byLink?.let { " They get the $it role." }.orEmpty()
     val here = LocalHere.current
     var link by remember { mutableStateOf<InviteLink?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
@@ -184,11 +187,11 @@ internal fun InviteLinkSheet(onClosed: () -> Unit) {
                 now == null -> Waiting()
                 domain == null -> Quiet("It lets in everyone with an address at your company. The owner’s address is at a public mail service, so there is no company to go by.", size = 15f)
                 url == null -> {
-                    Quiet("Anyone with an @$domain email can join with this link. It is off now.", size = 15f)
+                    Quiet("Anyone with an @$domain email can join with this link.$gets It is off now.", size = 15f)
                     MainButton("Turn on", { change(LinkChange.On) }, enabled = !sending.busy)
                 }
                 else -> {
-                    Quiet("Anyone with an @$domain email can join with this link.", size = 15f)
+                    Quiet("Anyone with an @$domain email can join with this link.$gets", size = 15f)
                     Text(url, Modifier.soft().fillMaxWidth(), style = type(14.5f))
                     now.expiresMs?.let { Quiet("Expires ${shortDay(dayOf(it, here), here.today)}. Resetting it stops the old link straight away.", size = 13f) }
                     MainButton("Copy link", {

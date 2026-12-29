@@ -54,6 +54,8 @@ pub struct Inviting {
     pub roles: Vec<RoleOffer>,
     /// The one most people get.
     pub usual: RoleId,
+    /// The name of the one the invite link gives.
+    pub by_link: String,
     /// Those they can be put in, by name.
     pub projects: Vec<ProjectRef>,
 }

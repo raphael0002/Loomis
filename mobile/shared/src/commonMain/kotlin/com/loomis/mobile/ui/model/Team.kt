@@ -40,6 +40,8 @@ data class Inviting(
     val roles: List<RoleOffer>,
     /** The one most people get. */
     val usual: String,
+    /** The name of the one the invite link gives. */
+    val byLink: String,
     /** Those they can be put in, by name. */
     val projects: List<ProjectRef>,
 )

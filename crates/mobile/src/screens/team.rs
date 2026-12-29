@@ -95,6 +95,8 @@ impl View<'_> {
     fn inviting(&self) -> Option<Inviting> {
         let me = self.model.actor(None).filter(can_invite)?;
         let roles: Vec<_> = self.model.roles();
+        let linked = roles.iter().find(|role| role.kind == RoleKind::Member);
+        let by_link = linked.map_or_default(|role| role.name.clone());
         // A workspace is handed over in its roles, never by an invitation.
         let given =
             |role: &&RoleRow| role.kind != RoleKind::Owner && can_invite_as(&me, &held(role));
@@ -111,6 +113,7 @@ impl View<'_> {
         Some(Inviting {
             roles: offered.into_iter().map(offer).collect(),
             usual,
+            by_link,
             projects,
         })
     }

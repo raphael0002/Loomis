@@ -188,8 +188,9 @@ private fun RoleForm(role: Role, new: Boolean) {
     val changed = draft.changed.filter { (permission, level) -> role.rights.any { it.permission == permission && it.level != level } }
     val named = draft.name.trim() != role.name || draft.about.trim() != role.about
     val unsaved = new || named || changed.isNotEmpty()
-    val back = { if (unsaved) leaving = true else go.back() }
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = unsaved, onBackCompleted = back)
+    val touched = if (new) draft != role.draft(true) else unsaved
+    val back = { if (touched) leaving = true else go.back() }
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = touched, onBackCompleted = back)
     fun save() {
         val rights = role.rights.map { Grant(it.permission, changed[it.permission] ?: it.level) }.filter { new || it.permission in changed }
         sending.send(Call.SaveRole(role.id.takeIf { !new }, role.id.takeIf { new }, draft.name, draft.about, rights), "${draft.name.trim()} saved") {
