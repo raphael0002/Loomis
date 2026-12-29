@@ -2,6 +2,7 @@
 //! had so far.
 use std::cmp::Reverse;
 
+use client::report::rates_of;
 use domain::{
     Currency, Day, MembershipStatus, Money, ProjectId, RateId, UserId, default_rate,
     parse_bill_rate, parse_cost_rate, parse_day, project_rate, rate_margin,
@@ -39,20 +40,6 @@ pub(super) struct Rate {
     /// The rate just removed in words, and the step that brings it back. A toast would be under
     /// the form.
     removed: Option<(String, u64)>,
-}
-
-/// The live rates as `domain` reads them.
-pub(in crate::views) fn rates_of(model: &client::Model) -> Vec<domain::Rate> {
-    let rates = model.rates().into_iter();
-    rates
-        .map(|rate| domain::Rate {
-            user: rate.user,
-            project: rate.project,
-            per_hour: rate.cost_minor,
-            bill: rate.bill_minor,
-            from: rate.from,
-        })
-        .collect()
 }
 
 /// The people who can have a rate, by name.

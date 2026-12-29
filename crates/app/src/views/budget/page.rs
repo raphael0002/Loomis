@@ -227,7 +227,7 @@ impl Workspace {
             ),
             unrated: cost.map_or(0, |cost| cost.unrated_minutes),
             unbilled: profit.map_or(0, |row| row.unrated_minutes),
-            earned: self.project_profit(project, currency),
+            earned: client::report::project_profit(model, project, currency),
             billing: billing.map_or(Some(DomainBilling::NonBillable), |row| match row.billing {
                 protocol::Billing::NonBillable => Some(DomainBilling::NonBillable),
                 protocol::Billing::TimeMaterials => Some(DomainBilling::TimeMaterials),

@@ -7,7 +7,7 @@ use std::{collections::HashSet, f32::consts::FRAC_PI_2};
 use crate::scale::px;
 use client::{Connection, Insights, InsightsOf};
 use domain::{
-    Currency, Day, Lasts, Money, Portfolio, ProjectId, Spend, burn_rate, grouped, lasts_until,
+    Currency, Day, Lasts, Money, Portfolio, ProjectId, Spend, burn_rate, lasts_until,
     nearest_percent, portfolio, weekly_totals,
 };
 use gpui_kit::{
@@ -15,7 +15,6 @@ use gpui_kit::{
     ScrollHandle, SharedString, Stateful, Transformation, Window, div, prelude::*, radians,
     relative, transparent_black,
 };
-use protocol::BudgetKind;
 
 use super::{
     OpenReports, Workspace,
@@ -43,6 +42,7 @@ mod burn;
 mod open;
 pub(super) mod weeks;
 
+pub(super) use client::report::{hours, spend};
 use open::Open;
 
 /// How far back the charts go.
@@ -190,30 +190,6 @@ struct Report {
     today: Day,
     /// Why the weeks are not there, when none are.
     missing: Option<&'static str>,
-}
-
-/// "409 h": whole hours, to the nearest (`Reports.dc.html:202`).
-pub(super) fn hours(minutes: i64) -> String {
-    let whole = (minutes.max(0) + 30) / 60;
-    format!("{} h", grouped(whole.unsigned_abs()))
-}
-
-/// `project`'s logged minutes, cost and budgets; money only with `currency`, which finance
-/// members have.
-pub(super) fn spend(
-    model: &client::Model,
-    project: ProjectId,
-    currency: Option<Currency>,
-) -> Spend {
-    let amount = |kind| model.budget(project, kind).map(|b| b.amount);
-    Spend {
-        minutes: i64::try_from(model.logged_minutes(project)).unwrap_or(i64::MAX),
-        hours_budget: amount(BudgetKind::Hours),
-        cost: currency
-            .and(model.project_cost(project))
-            .map_or(0, |c| c.cost_minor),
-        money_budget: currency.and(amount(BudgetKind::Money)),
-    }
 }
 
 fn budget(spend: &Spend) -> Option<Budget> {
@@ -450,7 +426,7 @@ impl Workspace {
         }
         Self::save_export(
             &format!("loomis-time-{}", super::planning::today()),
-            vec![("csv", crate::export::time_csv(&rows).into_bytes())],
+            vec![("csv", client::report::time_csv(&rows).into_bytes())],
             cx,
         );
     }

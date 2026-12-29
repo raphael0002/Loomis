@@ -2,13 +2,13 @@
 //! (`GitHub.dc.html:120-146`).
 use std::collections::BTreeMap;
 
+use client::insights::week_starts;
 use domain::{Day, axis_top, daily_counts, heat_level, week_start, weekly_throughput};
 use gpui_kit::{AnyElement, App, Div, Rgba, Stateful, Window, div, prelude::*};
 use protocol::{GitKind, GitState};
 
 use super::{
     super::{
-        insights::week_starts,
         planning::{WEEKDAYS, date_text, day_at, today},
         sprints::dates,
     },

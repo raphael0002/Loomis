@@ -1,4 +1,5 @@
 //! What a project paid for: amount, category, day, note and whether the client pays it.
+use client::report::categories;
 use domain::{
     Action, Day, EXPENSE_CATEGORY_MAX, EXPENSE_NOTE_MAX, ExpenseId, Money, ProjectId, parse_day,
     parse_spend, spent_on,
@@ -223,23 +224,12 @@ impl Workspace {
 
     /// The categories used before, the most used first, that fit what is typed.
     fn offered_categories(&self, typed: &str) -> Vec<String> {
-        let model = self.engine.model();
-        let mut found: Vec<(usize, String)> = Vec::new();
-        for project in model.projects() {
-            for row in model.expenses(project.id) {
-                match found.iter_mut().find(|(_, name)| *name == row.category) {
-                    Some((count, _)) => *count += 1,
-                    None => found.push((1, row.category.clone())),
-                }
-            }
-        }
-        found.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+        let found = categories(&self.engine.model());
         let typed = typed.to_lowercase();
         // A category taken whole leaves the others on offer, to change one's mind.
-        let whole = found.iter().any(|(_, name)| name.to_lowercase() == typed);
+        let whole = found.iter().any(|name| name.to_lowercase() == typed);
         found
             .into_iter()
-            .map(|(_, name)| name)
             .filter(|name| whole || name.to_lowercase().contains(&typed))
             .take(OFFERED)
             .collect()
