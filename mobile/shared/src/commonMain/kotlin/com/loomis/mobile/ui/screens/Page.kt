@@ -57,6 +57,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.Status as Presence
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Field
@@ -254,8 +255,8 @@ val LocalSession = staticCompositionLocalOf<Session.SignedIn> { error("not signe
 /** Tasks that were opened, the latest first. */
 internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>() }
 
-/** Comments that were begun on tasks and not sent: they are there again when the task is. */
-internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, String>() }
+/** Comments that were begun on tasks and not sent, with what they answer: they are there again when the task is. */
+internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, Unsent>() }
 
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
