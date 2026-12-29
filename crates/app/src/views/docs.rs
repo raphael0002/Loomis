@@ -2,7 +2,7 @@
 //! (`Documents.dc.html`, the library). Everyone who sees the project opens them; members who may
 //! edit its issues add, sort and remove them. Files and folders dropped from Explorer onto the page
 //! or one of its folders upload there.
-use std::{cmp::Ordering, collections::HashSet};
+use std::{cell::RefCell, cmp::Ordering, collections::HashSet, rc::Rc};
 
 use domain::{
     Action, AttachmentId, Day, FileKind, Folder, FolderId, ProjectId, Target, UserId, can,
@@ -126,6 +126,8 @@ pub(super) struct Screen {
     look: Look,
     /// Where a pick with Shift begins.
     from: Option<Thing>,
+    /// What the page lists, and what it was gathered for.
+    built: RefCell<Option<(Built, Vec<Rc<Entry>>)>>,
     views: [FocusHandle; 2],
     /// New folder, Upload, Type, Owner and Sort.
     buttons: [FocusHandle; 5],
@@ -144,8 +146,20 @@ pub(super) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>) -> State
     root.on_action(cx.listener(|this, _: &OpenDocs, window, cx| this.open_docs(window, cx)))
 }
 
+/// What the listed things depend on: the model's version, the day, and what is asked for.
+#[derive(PartialEq, Eq)]
+struct Built {
+    version: u64,
+    project: ProjectId,
+    day: Day,
+    place: Place,
+    query: String,
+    kind: Option<FileKind>,
+    person: Option<UserId>,
+    sort: (Column, bool),
+}
+
 /// One folder or document as the page lists it.
-#[derive(Clone)]
 struct Entry {
     thing: Thing,
     name: SharedString,
@@ -278,6 +292,7 @@ impl Workspace {
                 person: None,
                 look: Look::kept(None),
                 from: None,
+                built: RefCell::default(),
                 views,
                 buttons,
                 _search: searched,
@@ -390,15 +405,40 @@ impl Workspace {
     pub(super) fn docs_files(&self, project: ProjectId) -> Vec<Item> {
         if self.docs.is_some() && self.selected == Some(project) {
             let entries = self.entries(project).into_iter();
-            return entries.filter_map(|entry| entry.item).collect();
+            return entries.filter_map(|entry| entry.item.clone()).collect();
         }
         let model = self.engine.model();
         let files = model.documents(project).into_iter();
         files.map(Item::stored).collect()
     }
 
-    /// What the page lists now: folders first, each part as sorted.
-    fn entries(&self, project: ProjectId) -> Vec<Entry> {
+    /// What the page lists now. It is drawn many times from what was gathered once.
+    fn entries(&self, project: ProjectId) -> Vec<Rc<Entry>> {
+        let Some(screen) = &self.docs else {
+            return Vec::new();
+        };
+        let built = Built {
+            version: self.engine.watch().borrow().version,
+            project,
+            day: today(),
+            place: screen.place,
+            query: screen.query.clone(),
+            kind: screen.kind,
+            person: screen.person,
+            sort: screen.look.sort,
+        };
+        if let Some((of, entries)) = &*screen.built.borrow()
+            && *of == built
+        {
+            return entries.clone();
+        }
+        let entries: Vec<_> = self.gather(project).into_iter().map(Rc::new).collect();
+        *screen.built.borrow_mut() = Some((built, entries.clone()));
+        entries
+    }
+
+    /// Folders first, each part as sorted.
+    fn gather(&self, project: ProjectId) -> Vec<Entry> {
         let Some(screen) = &self.docs else {
             return Vec::new();
         };

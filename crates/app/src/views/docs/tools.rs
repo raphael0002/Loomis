@@ -1,5 +1,7 @@
 //! What stands over the list: New folder and Upload, the way to the open folder, the filters, the
 //! search and the two looks; and the bar for the picked things over the page's foot.
+use std::rc::Rc;
+
 use domain::{FileKind, ProjectId, UserId};
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled,
@@ -365,7 +367,7 @@ pub(super) fn toolbar(
 /// "2 selected" and what can be done with them; a thing that left the page is let go.
 pub(super) fn bulk(
     this: &mut Workspace,
-    entries: &[Entry],
+    entries: &[Rc<Entry>],
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Option<Stateful<Div>> {
