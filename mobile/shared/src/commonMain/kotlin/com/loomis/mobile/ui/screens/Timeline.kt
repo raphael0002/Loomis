@@ -234,6 +234,7 @@ private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, ma
     val locked = if (line?.locked == true) ", dates locked" else ""
     val was = line?.first.takeIf { first }
     val late = if (first) line?.lateWords()?.let { ", $it" }.orEmpty() else ""
+    val lateShort = if (late.isEmpty() || line == null) "" else if (line.late > 0) ", ${count(line.late, "day")} late" else ", ${count(-line.late, "day")} early"
     Box(modifier.arrives().fillMaxWidth().horizontalScroll(scroll)) {
         Column(
             Modifier.width(DayWidth * days.count()).drawBehind { lines(marks, 0f) }
@@ -244,7 +245,7 @@ private fun BarRow(bar: Bar, today: Int, days: IntRange, scroll: ScrollState, ma
             Text(
                 buildAnnotatedString {
                     append(bar.task.title)
-                    withStyle(SpanStyle(colors.quiet, fontWeight = FontWeight.Normal)) { append(" $end$late$locked") }
+                    withStyle(SpanStyle(colors.quiet, fontWeight = FontWeight.Normal)) { append(" $end$lateShort$locked") }
                 },
                 Modifier.offset { IntOffset(scroll.value + 20.dp.roundToPx(), 0) }.background(colors.ground).padding(top = 1.dp, end = 8.dp, bottom = 1.dp),
                 style = type(14f, Medium),

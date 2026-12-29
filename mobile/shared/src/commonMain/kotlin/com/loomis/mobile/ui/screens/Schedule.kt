@@ -13,6 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.ScheduleCall
+import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Dates
 import com.loomis.mobile.ui.model.LinkRule
@@ -44,6 +47,7 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.StatusMark
+import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
@@ -54,6 +58,7 @@ import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.serializer
 
 internal fun ScheduleData.line(id: String): PlanLine? = items.find { it.id == id }
@@ -89,7 +94,9 @@ internal fun ScheduleData.conflict(link: PlanLink): String? {
 }
 
 /** Sends a change of the plan and says how many others moved with it. */
-private fun Actions.plan(call: ScheduleCall, said: String) = send(call) { reply ->
+private fun Actions.plan(call: ScheduleCall, said: String) = send(call) { moved(it, said) }
+
+private fun Actions.moved(reply: Reply, said: String) {
     val others = reply.read(Int.serializer()) ?: 0
     say(if (others == 0) said else "$said, ${if (others == 1) "1 other moved too" else "$others others moved too"}", reply.undo)
 }
@@ -101,11 +108,11 @@ private fun Actions.moveTo(line: PlanLine, dates: Dates, today: Int) = plan(Sche
 internal fun Conflicts(data: ScheduleData) {
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
-    Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.padding(horizontal = 20.dp)) {
         data.links.forEach { link ->
             val why = data.conflict(link) ?: return@forEach
             val (after, fix) = (data.line(link.after) ?: return@forEach) to (link.fix ?: return@forEach)
-            Column(Modifier.arrives().fillMaxWidth().background(colors.bad.fill, Corners.Card).padding(16.dp), Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.padding(bottom = 12.dp).arrives().fillMaxWidth().background(colors.bad.fill, Corners.Card).padding(16.dp), Arrangement.spacedBy(3.dp)) {
                 Text("The dates break a link", style = type(15f, Strong))
                 Text(why, color = colors.text2, style = type(14f))
                 if (data.canPlan) SmallButton("Move ${after.name} to ${shortDay(fix.start, data.today)}", { actions.moveTo(after, fix, data.today) }, Modifier.padding(top = 9.dp))
@@ -120,8 +127,12 @@ private enum class DatesStep { Waits, Holds }
 @Composable
 internal fun DatesSheet(project: String, id: String, onClosed: () -> Unit) {
     Watch(Screen.Schedule(project))
-    val open by LocalActions.current.loomis.openSchedules.collectAsStateWithLifecycle()
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    val scope = rememberCoroutineScope()
+    val open by actions.loomis.openSchedules.collectAsStateWithLifecycle()
     val data = open[project]
+    var refusal by remember { mutableStateOf<String?>(null) }
     var step by rememberSaveable { mutableStateOf<DatesStep?>(null) }
     // The two ends of the link that is open.
     var link by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
@@ -129,17 +140,26 @@ internal fun DatesSheet(project: String, id: String, onClosed: () -> Unit) {
     val opened = data?.links?.find { it.before == link?.first && it.after == link?.second }
     when {
         data == null -> Sheet("Dates and links", onClosed) { Quiet("Loading…", Modifier.padding(start = 22.dp, bottom = 28.dp), 15f) }
-        step != null -> OtherPlan(data, id, step == DatesStep.Waits) { step = null }
+        step != null -> OtherPlan(data, id, step == DatesStep.Waits, { call ->
+            refusal = null
+            // The list is gone when the answer comes, so this sheet says it.
+            scope.launch {
+                val reply = actions.loomis.call(call)
+                refusal = reply.error
+                if (reply.error == null) actions.moved(reply, "Linked") else haptics.reject()
+            }
+        }) { step = null }
         opened != null -> LinkSheet(data, opened) { link = null }
-        else -> DatesOf(data, id, line, { step = it }, { link = it.before to it.after }, onClosed)
+        else -> DatesOf(data, id, line, refusal, { step = it }, { link = it.before to it.after }, onClosed)
     }
     LaunchedEffect(opened == null) { if (opened == null) link = null }
 }
 
 @Composable
-private fun DatesOf(data: ScheduleData, id: String, line: PlanLine?, onStep: (DatesStep) -> Unit, onLink: (PlanLink) -> Unit, onClosed: () -> Unit) {
+private fun DatesOf(data: ScheduleData, id: String, line: PlanLine?, refusal: String?, onStep: (DatesStep) -> Unit, onLink: (PlanLink) -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
-    Sheet(line?.name ?: "Dates and links", onClosed) { close ->
+    Sheet(line?.name ?: "Dates and links", onClosed) {
+        if (refusal != null) Trouble(refusal, Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp))
         SheetRows {
             val dates = line?.dates
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), Arrangement.spacedBy(2.dp)) {
@@ -155,7 +175,7 @@ private fun DatesOf(data: ScheduleData, id: String, line: PlanLine?, onStep: (Da
             }
             if (data.canPlan && line != null && dates != null) {
                 val long = dates.end - dates.start
-                val shift = { start: Int -> { actions.moveTo(line, Dates(start, start + long), data.today); close() } }
+                val shift = { start: Int -> { actions.moveTo(line, Dates(start, start + long), data.today) } }
                 if (line.key != null && dates.start != data.today) SheetRow("Start today", onClick = shift(data.today))
                 SheetRow("Move one week later", onClick = shift(dates.start + 7))
             }
@@ -224,7 +244,7 @@ private fun LinkSheet(data: ScheduleData, link: PlanLink, onClosed: () -> Unit) 
 
 /** The task or milestone to wait for, or to hold up. */
 @Composable
-private fun OtherPlan(data: ScheduleData, id: String, waits: Boolean, onClosed: () -> Unit) {
+private fun OtherPlan(data: ScheduleData, id: String, waits: Boolean, onLink: (ScheduleCall) -> Unit, onClosed: () -> Unit) {
     Watch(Screen.Project(data.project.id))
     Watch(Screen.Plans(data.project.id))
     val actions = LocalActions.current
@@ -238,6 +258,6 @@ private fun OtherPlan(data: ScheduleData, id: String, waits: Boolean, onClosed: 
     val goals = if (milestones.any { it.id == id }) emptyList() else milestones.filter { it.id !in had }.map { Option(it.id, it.name, "Milestone") { PlanMark(Icons.Milestone) } }
     Picker(if (waits) "Waits for…" else "Holds up…", tasks + goals, emptySet(), { other ->
         val (before, after) = if (waits) other to id else id to other
-        actions.plan(ScheduleCall.LinkPlan(before, after, LinkRule.FinishStart, 0), "Linked")
+        onLink(ScheduleCall.LinkPlan(before, after, LinkRule.FinishStart, 0))
     }, onClosed)
 }

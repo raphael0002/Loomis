@@ -229,22 +229,22 @@ private fun DisconnectSheet(repo: Repo, onClosed: () -> Unit) {
     }, onClosed)
 }
 
-/** Shows [content] once this phone is signed in to GitHub, and the way there until then. */
+/** Shows [content] once this phone is signed in to GitHub, and the way there until then. [byHand] is how to do without. */
 @Composable
-private fun ColumnScope.OnGitHub(why: String, content: @Composable ColumnScope.() -> Unit) {
+private fun ColumnScope.OnGitHub(why: String, byHand: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val actions = LocalActions.current
     var known by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) { known = actions.loomis.call(GitHubCall.Account).read(Boolean.serializer()) ?: false }
     when (known) {
         null -> Unit
         true -> content()
-        false -> SignIn(why) { known = true }
+        false -> SignIn(why, byHand) { known = true }
     }
 }
 
 /** GitHub shows no page of its own for an app like this one: a code is entered there by hand. */
 @Composable
-private fun SignIn(why: String, onIn: () -> Unit) {
+private fun SignIn(why: String, byHand: String?, onIn: () -> Unit) {
     val actions = LocalActions.current
     val phone = LocalPhone.current
     val browser = LocalUriHandler.current
@@ -270,7 +270,7 @@ private fun SignIn(why: String, onIn: () -> Unit) {
             Text(why, Modifier.padding(horizontal = 2.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
             trouble?.let {
                 Trouble(it)
-                Quiet("Repositories can also be connected by hand in the desktop app.")
+                if (byHand != null) Quiet(byHand)
             }
             MainButton(if (trouble == null) "Connect GitHub" else "Try again", { round++ })
         } else {
@@ -296,7 +296,7 @@ private fun <T> asked(call: GitHubCall, read: Reply.() -> List<T>?): Pair<List<T
 
 @Composable
 private fun ConnectSheet(project: String, onClosed: () -> Unit) = Sheet("Connect a repository", onClosed) { close ->
-    OnGitHub("Loomis asks GitHub for your repositories and adds a webhook to the one you choose. GitHub opens in your browser.") {
+    OnGitHub("Loomis asks GitHub for your repositories and adds a webhook to the one you choose. GitHub opens in your browser.", "Repositories can also be connected by hand in the desktop app.") {
         val actions = LocalActions.current
         val haptics = LocalHaptics.current
         val sending = rememberOnce()
