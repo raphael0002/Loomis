@@ -7,8 +7,13 @@ use keyring_core::{CredentialStore, Entry, Error};
 const SERVICE: &str = "Loomis";
 
 #[derive(Debug, thiserror::Error)]
-#[error("credential store: {0}")]
-pub struct StoreError(#[from] Error);
+#[non_exhaustive]
+pub enum StoreError {
+    #[error("credential store: {0}")]
+    Store(#[from] Error),
+    #[error("the system gave no random numbers")]
+    Random,
+}
 
 pub struct TokenStore {
     entry: Entry,

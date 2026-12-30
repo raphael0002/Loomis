@@ -12,21 +12,25 @@ use protocol::{
     BudgetKind, Change, Mutation, ProtocolError, Row, decode_mutation, decode_row, encode_mutation,
     encode_row,
 };
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use crate::{
+    StoreError,
     device::{Changed, Device, Draft, Used},
     emoji::Tone,
+    seal::{Seal, Unreadable},
 };
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stands for the channel itself where a draft names its thread.
 const NO_THREAD: [u8; 16] = [0; 16];
+/// What the key of a sealed cache is tried on.
+const KNOWN: &[u8] = b"loomis";
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -37,10 +41,16 @@ pub enum CacheError {
     Row(#[from] ProtocolError),
     #[error("local cache file: {0}")]
     File(#[from] std::io::Error),
+    #[error("local cache: {0}")]
+    Sealed(#[from] Unreadable),
+    /// The place of the key did not answer.
+    #[error(transparent)]
+    Key(#[from] StoreError),
 }
 
 pub struct Cache {
     conn: Connection,
+    seal: Option<Seal>,
 }
 
 impl Cache {
@@ -49,6 +59,8 @@ impl Cache {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // What is deleted is overwritten with zeros, so its words do not stay in the file.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
             conn.execute_batch(
@@ -56,7 +68,7 @@ impl Cache {
                  CREATE TABLE rows (kind TEXT NOT NULL, id BLOB NOT NULL, payload BLOB NOT NULL,
                                     PRIMARY KEY (kind, id)) WITHOUT ROWID;
                  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value NOT NULL);
-                 DELETE FROM meta WHERE key <> 'user';",
+                 DELETE FROM meta WHERE key NOT IN ('user', 'sealed');",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -73,7 +85,42 @@ impl Cache {
              CREATE TABLE IF NOT EXISTS emoji_tone (one INTEGER PRIMARY KEY CHECK (one = 1),
                  tone INTEGER NOT NULL);",
         )?;
-        Ok(Self { conn })
+        Ok(Self { conn, seal: None })
+    }
+
+    /// Has only `seal` read what this person wrote, reads and is told. What lies there open, from an
+    /// older Loomis, is sealed now; what another key sealed is lost, and the rows are fetched again.
+    pub fn sealed(mut self, seal: Seal) -> Result<Self, CacheError> {
+        let check: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'sealed'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let ours = check.map(|check| seal.open(check).is_ok_and(|plain| plain == KNOWN));
+        if ours == Some(true) {
+            self.seal = Some(seal);
+            return Ok(self);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute_batch("DELETE FROM rows; DELETE FROM meta WHERE key = 'cursor';")?;
+        if ours.is_some() {
+            tx.execute_batch("DELETE FROM outbox; DELETE FROM drafts;")?;
+        } else {
+            seal_column(&tx, &seal, "outbox", "seq", "payload")?;
+            seal_column(&tx, &seal, "drafts", "hex(channel) || hex(thread)", "text")?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('sealed', ?1)",
+            [seal.close(KNOWN.to_vec())?],
+        )?;
+        tx.commit()?;
+        // Neither the file nor its log keeps the words as they were.
+        self.conn.execute_batch("VACUUM;")?;
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.seal = Some(seal);
+        Ok(self)
     }
 
     /// Deletes the cache at `path` with its WAL files (sign-out). Close it first. A missing file
@@ -123,14 +170,25 @@ impl Cache {
                 .conn
                 .query_row("SELECT EXISTS (SELECT 1 FROM outbox)", [], |row| row.get(0))?;
         if unsent {
-            // Overwritten with zeros, so nothing deleted is left in the file.
+            // The new file has nothing of what an older Loomis deleted without overwriting it.
             cache.conn.execute_batch(
-                "PRAGMA secure_delete = ON; DELETE FROM rows; DELETE FROM drafts;
-                 DELETE FROM emoji_used; DELETE FROM emoji_tone;
-                 DELETE FROM meta WHERE key <> 'user';",
+                "DELETE FROM rows; DELETE FROM drafts; DELETE FROM emoji_used;
+                 DELETE FROM emoji_tone; DELETE FROM meta WHERE key NOT IN ('user', 'sealed');
+                 VACUUM;",
             )?;
         }
         Ok(unsent)
+    }
+
+    /// Whose cache lies at `path`; `None` when that is not a cache or nobody's yet.
+    pub(crate) fn owner(path: &Path) -> Option<UserId> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
+        let owner: Vec<u8> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'user'", [], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        Some(UserId::from_uuid(Uuid::from_slice(&owner).ok()?))
     }
 
     /// Where it lies; `None` in memory.
@@ -167,7 +225,7 @@ impl Cache {
         let mut statement = self.conn.prepare("SELECT payload FROM rows")?;
         let mut rows = Vec::new();
         for payload in statement.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
-            match decode_row(&payload?)? {
+            match decode_row(&open(self.seal.as_ref(), payload?)?)? {
                 Row::Unknown => {}
                 row => rows.push(row),
             }
@@ -186,9 +244,9 @@ impl Cache {
         changes: impl IntoIterator<Item = &'a Change>,
         up_to: i64,
     ) -> Result<(), CacheError> {
-        let tx = self.conn.transaction()?;
+        let (seal, tx) = (self.seal.as_ref(), self.conn.transaction()?);
         for change in changes {
-            upsert(&tx, &change.row)?;
+            upsert(&tx, seal, &change.row)?;
         }
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('cursor', ?1)
@@ -200,7 +258,7 @@ impl Cache {
 
     /// Keeps `mutation` until the server answers it; keeping it twice keeps its first place.
     pub(crate) fn queue(&mut self, mutation: &Mutation) -> Result<(), CacheError> {
-        enqueue(&self.conn, mutation)
+        enqueue(&self.conn, self.seal.as_ref(), mutation)
     }
 
     /// Makes the outbox hold exactly `waiting`, in that order.
@@ -208,10 +266,10 @@ impl Cache {
         &mut self,
         waiting: impl Iterator<Item = &'a Mutation>,
     ) -> Result<(), CacheError> {
-        let tx = self.conn.transaction()?;
+        let (seal, tx) = (self.seal.as_ref(), self.conn.transaction()?);
         tx.execute("DELETE FROM outbox", [])?;
         for mutation in waiting {
-            enqueue(&tx, mutation)?;
+            enqueue(&tx, seal, mutation)?;
         }
         Ok(tx.commit()?)
     }
@@ -235,9 +293,10 @@ impl Cache {
                 .prepare("SELECT seq, payload FROM outbox ORDER BY seq")?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
-                match decode_mutation(&row.get::<_, Vec<u8>>(1)?) {
-                    Ok(mutation) => queued.push(mutation),
-                    Err(_) => unreadable.push(row.get::<_, i64>(0)?),
+                let payload = open(self.seal.as_ref(), row.get(1)?);
+                match payload.map(|payload| decode_mutation(&payload)) {
+                    Ok(Ok(mutation)) => queued.push(mutation),
+                    _ => unreadable.push(row.get::<_, i64>(0)?),
                 }
             }
         }
@@ -262,8 +321,14 @@ impl Cache {
             let message = |id| MessageId::from_uuid(Uuid::from_bytes(id));
             let channel = ChannelId::from_uuid(Uuid::from_bytes(row.get(0)?));
             let thread = Some(row.get(1)?).filter(|id| *id != NO_THREAD);
+            // Text where an older Loomis wrote it, bytes since.
+            let text = row.get_ref(2)?.as_bytes().map_err(rusqlite::Error::from)?;
+            // One that cannot be read is a draft less, not no start.
+            let Ok(text) = open(self.seal.as_ref(), text.to_vec()) else {
+                continue;
+            };
             let draft = Draft {
-                text: row.get(2)?,
+                text: String::from_utf8_lossy(&text).into_owned(),
                 reply_to: row.get::<_, Option<_>>(3)?.map(message),
                 quiet: row.get(4)?,
             };
@@ -287,19 +352,19 @@ impl Cache {
 
     /// Writes what changed on this device, all or nothing.
     pub(crate) fn keep_device(&mut self, changes: &[Changed]) -> Result<(), CacheError> {
-        let tx = self.conn.transaction()?;
+        let (seal, tx) = (self.seal.as_ref(), self.conn.transaction()?);
         for change in changes {
-            keep_change(&tx, change)?;
+            keep_change(&tx, seal, change)?;
         }
         Ok(tx.commit()?)
     }
 
     /// Replaces everything with a snapshot taken at `up_to`.
     pub(crate) fn replace(&mut self, rows: &[Row], up_to: i64) -> Result<(), CacheError> {
-        let tx = self.conn.transaction()?;
+        let (seal, tx) = (self.seal.as_ref(), self.conn.transaction()?);
         tx.execute("DELETE FROM rows", [])?;
         for row in rows {
-            upsert(&tx, row)?;
+            upsert(&tx, seal, row)?;
         }
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('cursor', ?1)
@@ -310,7 +375,51 @@ impl Cache {
     }
 }
 
-fn keep_change(tx: &Transaction<'_>, change: &Changed) -> Result<(), CacheError> {
+/// Seals `column` of every row of `table`, which `key` tells apart.
+fn seal_column(
+    tx: &Transaction<'_>,
+    seal: &Seal,
+    table: &'static str,
+    key: &'static str,
+    column: &'static str,
+) -> Result<(), CacheError> {
+    let mut stored = tx.prepare(&format!("SELECT {key}, {column} FROM {table}"))?;
+    let mut rows = stored.query([])?;
+    let mut sealed = Vec::new();
+    while let Some(row) = rows.next()? {
+        let key: rusqlite::types::Value = row.get(0)?;
+        let plain = row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?;
+        sealed.push((key, seal.close(plain.to_vec())?));
+    }
+    for (at, sealed) in sealed {
+        tx.execute(
+            &format!("UPDATE {table} SET {column} = ?2 WHERE {key} = ?1"),
+            params![at, sealed],
+        )?;
+    }
+    Ok(())
+}
+
+/// What is written to the file for `plain`.
+fn close(seal: Option<&Seal>, plain: Vec<u8>) -> Result<Vec<u8>, Unreadable> {
+    match seal {
+        Some(seal) => seal.close(plain),
+        None => Ok(plain),
+    }
+}
+
+fn open(seal: Option<&Seal>, kept: Vec<u8>) -> Result<Vec<u8>, Unreadable> {
+    match seal {
+        Some(seal) => seal.open(kept),
+        None => Ok(kept),
+    }
+}
+
+fn keep_change(
+    tx: &Transaction<'_>,
+    seal: Option<&Seal>,
+    change: &Changed,
+) -> Result<(), CacheError> {
     match change {
         Changed::Draft((channel, thread), draft) => {
             let channel = channel.as_uuid().into_bytes();
@@ -322,7 +431,7 @@ fn keep_change(tx: &Transaction<'_>, change: &Changed) -> Result<(), CacheError>
                     params![
                         channel,
                         thread,
-                        draft.text,
+                        close(seal, draft.text.clone().into_bytes())?,
                         draft.reply_to.map(|id| id.as_uuid().into_bytes()),
                         draft.quiet
                     ],
@@ -345,9 +454,9 @@ fn keep_change(tx: &Transaction<'_>, change: &Changed) -> Result<(), CacheError>
     Ok(())
 }
 
-fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
+fn upsert(tx: &Transaction<'_>, seal: Option<&Seal>, row: &Row) -> Result<(), CacheError> {
     if let Row::Purged(purged) = row {
-        return forget(tx, purged.issue);
+        return forget(tx, seal, purged.issue);
     }
     if let Row::Comment(comment) = row
         && comment.archived
@@ -355,6 +464,7 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
         // Its mention goes with it.
         return drop_rows(
             tx,
+            seal,
             "'notification'",
             |row| matches!(row, Row::Notification(n) if n.comment == Some(comment.id)),
         );
@@ -380,25 +490,30 @@ fn upsert(tx: &Transaction<'_>, row: &Row) -> Result<(), CacheError> {
             .prepare_cached("SELECT payload FROM rows WHERE kind = ?1 AND id = ?2")?
             .query_row(params![kind, id.as_bytes().as_slice()], |row| row.get(0))
             .optional()?;
-        if let Some(Ok(Row::ChannelRead(kept))) = kept.map(|kept| decode_row(&kept))
+        if let Some(Ok(Ok(Row::ChannelRead(kept)))) =
+            kept.map(|kept| open(seal, kept).map(|kept| decode_row(&kept)))
             && kept.up_to > read.up_to
         {
             return Ok(());
         }
     }
     tx.prepare_cached("INSERT OR REPLACE INTO rows (kind, id, payload) VALUES (?1, ?2, ?3)")?
-        .execute(params![kind, id.as_bytes().as_slice(), encode_row(row)?])?;
+        .execute(params![
+            kind,
+            id.as_bytes().as_slice(),
+            close(seal, encode_row(row)?)?
+        ])?;
     Ok(())
 }
 
 /// Drops a purged issue and the stored rows about it.
-fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
+fn forget(tx: &Transaction<'_>, seal: Option<&Seal>, issue: IssueId) -> Result<(), CacheError> {
     tx.execute(
         "DELETE FROM rows WHERE kind = 'issue' AND id = ?1",
         [issue.as_uuid().as_bytes().as_slice()],
     )?;
     let kinds = "'notification', 'attachment', 'time_entry', 'git_link'";
-    drop_rows(tx, kinds, |row| match row {
+    drop_rows(tx, seal, kinds, |row| match row {
         Row::Notification(notification) => notification.issue == issue,
         Row::Attachment(attachment) => attachment.issue == Some(issue),
         Row::TimeEntry(entry) => entry.issue == issue,
@@ -410,6 +525,7 @@ fn forget(tx: &Transaction<'_>, issue: IssueId) -> Result<(), CacheError> {
 /// Drops the stored rows of `kinds`, an SQL list, that `gone` picks.
 fn drop_rows(
     tx: &Transaction<'_>,
+    seal: Option<&Seal>,
     kinds: &'static str,
     gone: impl Fn(&Row) -> bool,
 ) -> Result<(), CacheError> {
@@ -419,7 +535,7 @@ fn drop_rows(
     ))?;
     let mut rows = stored.query([])?;
     while let Some(row) = rows.next()? {
-        let payload: Vec<u8> = row.get(2)?;
+        let payload = open(seal, row.get(2)?)?;
         if gone(&decode_row(&payload)?) {
             about.push((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
         }
@@ -548,11 +664,11 @@ fn pair(first: Uuid, second: Uuid) -> Uuid {
     Uuid::from_bytes(id)
 }
 
-fn enqueue(conn: &Connection, mutation: &Mutation) -> Result<(), CacheError> {
+fn enqueue(conn: &Connection, seal: Option<&Seal>, mutation: &Mutation) -> Result<(), CacheError> {
     conn.prepare_cached("INSERT OR IGNORE INTO outbox (id, payload) VALUES (?1, ?2)")?
         .execute(params![
             mutation.id.as_bytes().as_slice(),
-            encode_mutation(mutation)?
+            close(seal, encode_mutation(mutation)?)?
         ])?;
     Ok(())
 }

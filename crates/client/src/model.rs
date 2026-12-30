@@ -421,6 +421,7 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         | Op::AssignRole { user, .. }
         | Op::SetLead { user, .. }
         | Op::SignOutMember { user }
+        | Op::ResetSecondStep { user }
         | Op::SetWeekHours { user, .. }
         | Op::BanFromWorkspace { user, .. }
         | Op::SetFinanceAccess { user, .. } => Some(Entity::Member(*user)),
@@ -489,7 +490,10 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         }
         Op::SetCurrency { .. } => Some(Entity::Currency),
         Op::SetTimeZone { .. } => Some(Entity::TimeZone),
-        Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => Some(Entity::Workspace),
+        Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
+        | Op::SetEntryRules { .. }
+        | Op::SignEverybodyOut => Some(Entity::Workspace),
         Op::ConnectRepo { id, .. } | Op::ArchiveRepo { id, .. } => Some(Entity::Repo(*id)),
         Op::LinkGit { id, .. } | Op::ArchiveGitLink { id, .. } => Some(Entity::GitLink(*id)),
         chat_change!(
@@ -720,7 +724,7 @@ impl Model {
             Op::SetTimeZone { .. } => Some(Op::SetTimeZone {
                 name: self.shown.time_zone.clone()?,
             }),
-            Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => self.workspace_inverse(op),
+            Op::RenameWorkspace { .. } | Op::SetSecurity { .. } | Op::SetEntryRules { .. } | Op::SignEverybodyOut => self.workspace_inverse(op),
             chat_change!() => self.chat_inverse(op),
             Op::PostVoice { .. }
             | Op::PostPoll { .. }
@@ -747,6 +751,7 @@ impl Model {
             | Op::InviteMember { .. }
             | Op::ResendInvitation { .. }
             | Op::SignOutMember { .. }
+            | Op::ResetSecondStep { .. }
             | Op::CreateComment { .. }
             | Op::CreateLabel { .. }
             | Op::CreateMilestone { .. }
@@ -1394,6 +1399,7 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ResendInvitation { .. }
         | Op::CancelInvitation { .. }
         | Op::SignOutMember { .. }
+        | Op::ResetSecondStep { .. }
         | Op::SetProfile { .. }
         | Op::SetWeekHours { .. }
         | Op::SetProjectRole { .. } => rows.apply_people_op(me, op),
@@ -1454,7 +1460,10 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::LinkGit { .. }
         | Op::ArchiveGitLink { .. } => github::apply_op(rows, op),
         Op::SetTimeZone { name } => rows.time_zone = Some(name.clone()),
-        Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => rows.apply_workspace_op(op),
+        Op::RenameWorkspace { .. }
+        | Op::SetSecurity { .. }
+        | Op::SetEntryRules { .. }
+        | Op::SignEverybodyOut => rows.apply_workspace_op(op),
         chat_change!(
             Op::UnreadFrom { .. },
             Op::OpenDirect { .. },

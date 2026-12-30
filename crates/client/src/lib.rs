@@ -16,6 +16,7 @@ pub mod insights;
 mod model;
 mod prefs;
 pub mod report;
+mod seal;
 mod session;
 mod token_store;
 mod update;
@@ -29,7 +30,7 @@ pub use engine::{
 };
 pub use files::{
     FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES,
-    UploadError,
+    UploadError, saved_name,
 };
 pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll, local_address};
 pub use http::{HOSTED_SERVER, address};
@@ -40,7 +41,10 @@ pub use model::{
     type_label,
 };
 pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
-pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};
+pub use seal::Seal;
+pub use session::{
+    Ended, ForgetError, LastSession, Leaving, cache_path, caches_of, forget, keep_fresh, prefs_path,
+};
 pub use token_store::{StoreError, TokenStore, forget_sign_ins};
 pub use update::{
     Installer, Update, UpdateError, Updates, VERSION, Way, asks_now, clear_updates, keep_put_off,

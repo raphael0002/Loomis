@@ -49,6 +49,15 @@ impl Rows {
                 workspace.idle_days = *idle_days;
                 workspace.providers.clone_from(providers);
             }
+            Op::SetEntryRules {
+                email_domains,
+                session_days,
+                second_step,
+            } => {
+                workspace.email_domains.clone_from(email_domains);
+                workspace.session_days = *session_days;
+                workspace.second_step = *second_step;
+            }
             _ => {}
         }
     }
@@ -107,6 +116,11 @@ impl Model {
             Op::SetSecurity { .. } => Some(Op::SetSecurity {
                 idle_days: was.idle_days,
                 providers: was.providers.clone(),
+            }),
+            Op::SetEntryRules { .. } => Some(Op::SetEntryRules {
+                email_domains: was.email_domains.clone(),
+                session_days: was.session_days,
+                second_step: was.second_step,
             }),
             _ => None,
         }

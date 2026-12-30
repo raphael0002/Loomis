@@ -7,10 +7,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, PictureId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditPage, AuditQuery, AuthConfig, EmailChoices, ImportDone,
-    ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MEANT, Made, MadeApiToken, Me, ModerateCall,
-    MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
-    RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest, StatementRequest, Tokens,
-    VoicePass, meant_for,
+    ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MEANT, Made, MadeApiToken, Me,
+    ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
+    PushDevice, RefreshRequest, SecondStep, SecondStepCode, SecondStepCodes, SecondStepSecret,
+    SessionRow, ShowInCall, SignInNumber, SignInRequest, StatementRequest, Tokens, VoicePass,
+    meant_for,
 };
 use reqwest::{
     StatusCode, Url,
@@ -67,7 +68,9 @@ pub enum AuthError {
     Denied(String),
     #[error("sign-in timed out")]
     Timeout,
-    #[error("the server is meant to be reached at another address. Ask who runs it for the right one")]
+    #[error(
+        "the server is meant to be reached at another address. Ask who runs it for the right one"
+    )]
     OtherAddress,
     #[error("the server names a page that is not {0}'s")]
     WrongPage(&'static str),
@@ -746,6 +749,40 @@ impl Auth {
         check(request.send().await?).map(drop)
     }
 
+    /// Whether the caller has a second step, and whether this sign-in passed it.
+    pub async fn second_step(&self, access_token: &str) -> Result<SecondStep, AuthError> {
+        let url = self.url("auth/second-step")?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// What an app that makes codes is given. It counts from the first right code on.
+    pub async fn begin_second_step(
+        &self,
+        access_token: &str,
+    ) -> Result<SecondStepSecret, AuthError> {
+        let url = self.url("auth/second-step")?;
+        let response = self.http.post(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Passes the second step with `code`; the first right one of all brings the spare codes.
+    pub async fn pass_second_step(
+        &self,
+        access_token: &str,
+        code: &str,
+    ) -> Result<SecondStepCodes, AuthError> {
+        let request = self.http.put(self.url("auth/second-step")?);
+        let request = request.bearer_auth(access_token).json(&typed(code));
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    pub async fn end_second_step(&self, access_token: &str, code: &str) -> Result<(), AuthError> {
+        let request = self.http.delete(self.url("auth/second-step")?);
+        let request = request.bearer_auth(access_token).json(&typed(code));
+        check(request.send().await?).map(drop)
+    }
+
     /// The link where people of the company ask to join.
     pub async fn invite_link(
         &self,
@@ -875,7 +912,8 @@ impl Auth {
             Provider::Microsoft => "login.microsoftonline.com",
             Provider::GitHub => "github.com",
         };
-        let real = page.scheme() == "https" && page.port().is_none() && page.host_str() == Some(host);
+        let real =
+            page.scheme() == "https" && page.port().is_none() && page.host_str() == Some(host);
         if real || is_local(&self.server) {
             Ok(page)
         } else {
@@ -900,6 +938,13 @@ pub(crate) fn mime_for(name: &str) -> &'static str {
         Some("json") => "application/json",
         Some("zip") => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+/// A code as somebody typed it.
+fn typed(code: &str) -> SecondStepCode {
+    SecondStepCode {
+        code: protocol::Secret::new(code.to_owned()),
     }
 }
 

@@ -268,6 +268,7 @@ fn apply_approval(rows: &mut Rows, me: UserId, op: &Op) {
             week_start: day,
             approved,
             note,
+            minutes: _,
         } => {
             let key = (*user, week_start(*day));
             if let Some(week) = rows.week_approvals.get_mut(&key)

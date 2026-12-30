@@ -170,5 +170,81 @@ pub fn forget(
     Ok(())
 }
 
+/// The caches in `dir` of every workspace `user` opened there.
+pub fn caches_of(dir: &Path, user: UserId) -> Vec<PathBuf> {
+    let found = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    found
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ending| ending == "sqlite"))
+        .filter(|path| Cache::owner(path) == Some(user))
+        .collect()
+}
+
+/// A sign-out and what it still has to erase in the profile's folder. It stands in a file there
+/// until it is done, so one that was held up goes on at the next start.
+pub struct Leaving {
+    dir: PathBuf,
+    /// Each with whether the changes that wait in it stay.
+    caches: Vec<(PathBuf, bool)>,
+}
+
+const KEEP: &str = "keep ";
+const DROP: &str = "drop ";
+
+impl Leaving {
+    /// The sign-out of `user`, who had the workspace with the cache `open` before them. It does
+    /// not speak for changes that wait in their other workspaces.
+    pub fn new(dir: &Path, user: UserId, open: &Path, keep_unsent: bool) -> Self {
+        let others = caches_of(dir, user).into_iter().filter(|path| path != open);
+        let others = others.map(|path| (path, true));
+        let leaving = Self {
+            dir: dir.to_owned(),
+            caches: others.chain([(open.to_owned(), keep_unsent)]).collect(),
+        };
+        let lines = leaving.caches.iter().filter_map(|(path, keep)| {
+            let name = path.file_name()?.to_str()?;
+            Some(format!("{}{name}\n", if *keep { KEEP } else { DROP }))
+        });
+        // Without the file it only does not go on at the next start.
+        let _ = std::fs::write(Self::path(dir), lines.collect::<String>());
+        leaving
+    }
+
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("leaving")
+    }
+
+    /// The one that was not finished.
+    pub fn load(dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(Self::path(dir)).ok()?;
+        let caches = text.lines().filter_map(|line| {
+            let keep = line.strip_prefix(KEEP).map(|name| (name, true));
+            let (name, keep) = keep.or_else(|| Some((line.strip_prefix(DROP)?, false)))?;
+            Some((dir.join(Path::new(name).file_name()?), keep))
+        });
+        Some(Self {
+            dir: dir.to_owned(),
+            caches: caches.collect(),
+        })
+    }
+
+    /// Erases what is left, `tokens` and `github` too; each is tried even when another fails.
+    pub fn finish(&self, tokens: &TokenStore, github: &TokenStore) -> Result<(), ForgetError> {
+        let mut left = github.clear().map_err(ForgetError::from);
+        for (cache, keep_unsent) in &self.caches {
+            left = left.and(forget(tokens, Some(cache), *keep_unsent));
+        }
+        left?;
+        self.give_up();
+        Ok(())
+    }
+
+    /// Does not go on at the next start.
+    pub fn give_up(&self) {
+        // A missing file is the goal.
+        let _ = std::fs::remove_file(Self::path(&self.dir));
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -22,8 +22,9 @@ use domain::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     AnswerRing, AttachTo, Change, ClientMessage, Envelope, FileDetails, Here, MAX_FRAME,
-    MessageFile, MessageRow, MessageScope, Mutation, NotRung, Op, PROTOCOL_VERSION, ProtocolError,
-    RejectCode, RingPeople, Rings, Row, Rung, ServerMessage, StopRing, decode, encode,
+    MessageFile, MessageRow, MessageScope, Mutation, NEEDS, Needs, NotRung, Op, PROTOCOL_VERSION,
+    ProtocolError, RejectCode, RingPeople, Rings, Row, Rung, ServerMessage, StopRing, decode,
+    encode,
 };
 use reqwest::Url;
 use tokio::{
@@ -103,6 +104,8 @@ pub enum Trouble {
     TooOld,
     /// This user is no longer a member. Waits for `retry` or a new token.
     Removed,
+    /// This sign-in does not open the workspace until that is done. Waits like `Removed`.
+    Needs(Needs),
 }
 
 /// `version` changes whenever the model does, so the UI knows to redraw.
@@ -961,6 +964,17 @@ pub(crate) enum Next {
     Wait(Trouble),
 }
 
+/// Why the server refused the socket: removed, unless it names something to do.
+fn needs(headers: &tungstenite::http::HeaderMap) -> Trouble {
+    let named = headers.get(NEEDS);
+    let needs = Needs::ALL.into_iter();
+    needs
+        .filter(|needs| named.is_some_and(|named| named == needs.name()))
+        .map(Trouble::Needs)
+        .next()
+        .unwrap_or(Trouble::Removed)
+}
+
 pub(crate) fn after_close(code: Option<u16>) -> Next {
     match code {
         Some(CLOSE_TRY_AGAIN | CLOSE_GOING_AWAY) => Next::Now,
@@ -1375,7 +1389,7 @@ impl SyncTask {
             Ok(Ok((socket, _))) => Ok(socket),
             Ok(Err(tungstenite::Error::Http(response))) => Err(match response.status() {
                 StatusCode::UNAUTHORIZED => Ended::Unauthorized,
-                StatusCode::FORBIDDEN => Ended::Refused(Trouble::Removed),
+                StatusCode::FORBIDDEN => Ended::Refused(needs(response.headers())),
                 _ => Ended::Closed(None),
             }),
             Ok(Err(_)) | Err(_) => Err(Ended::Closed(None)),
