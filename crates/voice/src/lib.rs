@@ -21,6 +21,7 @@ pub use film::{
     Film, Frame, NotShown, Picture, Pictures, Preview, Showing, Size,
     camera::cameras,
     screen::{Kind, Offer, Source, Style, offers},
+    sound::shares_sound,
 };
 pub use sound::{Device, Devices, devices};
 
@@ -55,6 +56,8 @@ pub struct Setup {
     pub volume: Option<u16>,
     /// What is watched, and how large. Nothing else is sent here.
     pub watched: BTreeMap<Film, Size>,
+    /// Whose shared screens are not heard. Watched or not, all others are.
+    pub quiet_screens: BTreeSet<UserId>,
     /// What this person shows. The server has to allow it before it is set.
     pub screen: Option<Share>,
     pub camera: Option<Camera>,
@@ -65,6 +68,8 @@ pub struct Setup {
 pub struct Share {
     pub source: Source,
     pub style: Style,
+    /// Whether what it plays is heard as well.
+    pub sound: bool,
 }
 
 /// A camera by its id; `None` takes the first one.
@@ -118,6 +123,8 @@ pub struct State {
     pub connection: Option<Connection>,
     /// What the others show.
     pub shown: BTreeSet<Film>,
+    /// Whose shared screens have sound.
+    pub loud_screens: BTreeSet<UserId>,
     /// How it stands with what this person shows.
     pub screen: Showing,
     pub camera: Showing,

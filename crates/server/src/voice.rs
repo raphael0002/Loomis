@@ -199,6 +199,9 @@ const fn source(show: Show) -> &'static str {
     }
 }
 
+/// What a shared screen plays. Whoever may show a screen may send it.
+const SCREEN_SOUND: &str = "SCREEN_SHARE_AUDIO";
+
 /// What `LiveKit` lets someone do.
 #[derive(Clone, Copy)]
 struct Rights {
@@ -211,7 +214,9 @@ impl Rights {
     fn sources(self) -> Vec<&'static str> {
         let shows = Show::ALL.into_iter().filter(|show| self.shows.has(*show));
         let voice = self.speaks.then_some("MICROPHONE");
-        voice.into_iter().chain(shows.map(source)).collect()
+        let sound = self.shows.has(Show::Screen).then_some(SCREEN_SOUND);
+        let voice = voice.into_iter().chain(shows.map(source));
+        voice.chain(sound).collect()
     }
 }
 

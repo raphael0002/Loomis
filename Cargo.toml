@@ -109,7 +109,8 @@ panic = "abort"
 strip = true
 
 # LiveKit's crates cannot set how loud one person is played. The copies in vendor/ are those of
-# crates.io without what only Linux builds use, plus `set_volume` on an audio track.
+# crates.io without what only Linux builds use, plus `set_volume` on an audio track and, on Windows,
+# a screen that is captured and packed on the graphics card (gpu_capturer.rs, windows_gpu*).
 [patch.crates-io]
 libwebrtc = { path = "vendor/libwebrtc" }
 webrtc-sys = { path = "vendor/webrtc-sys" }

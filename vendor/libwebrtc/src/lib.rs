@@ -49,6 +49,10 @@ pub mod audio_track;
 pub mod data_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod desktop_capturer;
+#[cfg(target_os = "windows")]
+pub mod gpu_capturer;
+#[cfg(target_os = "windows")]
+pub mod sound_capturer;
 pub mod ice_candidate;
 pub mod media_stream;
 pub mod media_stream_track;

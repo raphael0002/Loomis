@@ -66,6 +66,10 @@
 #include "jetson/jetson_encoder_factory.h"
 #endif
 
+#ifdef _WIN32
+#include "livekit/windows_gpu.h"
+#endif
+
 namespace livekit_ffi {
 
 namespace {
@@ -322,6 +326,10 @@ rust::Vec<VideoEncoderBackend> video_encoder_backend_list() {
   hardware_backend_listed = true;
 #endif
 
+#ifdef _WIN32
+  has_hardware_backend = GpuVideoEncoderFactory::IsSupported();
+#endif
+
 #if defined(USE_JETSON_VIDEO_CODEC)
   if (webrtc::JetsonVideoEncoderFactory::IsSupported()) {
     has_hardware_backend = true;
@@ -367,6 +375,15 @@ VideoEncoderFactory::InternalFactory::InternalFactory() {
       factories_,
       VideoEncoderBackend::Hardware,
       CreateAndroidVideoEncoderFactory());
+#endif
+
+#ifdef _WIN32
+  if (GpuVideoEncoderFactory::IsSupported()) {
+    AddBackendFactory(
+        factories_,
+        VideoEncoderBackend::Hardware,
+        std::make_unique<GpuVideoEncoderFactory>());
+  }
 #endif
 
   AddJetsonFactory(factories_);

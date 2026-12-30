@@ -40,8 +40,8 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Looks without somebody's voice before it is asked for again, and without the own microphone
 /// before that is told: it starts a moment after its voice is sent.
 const PATIENCE: u8 = 3;
-/// Speech as clear as Opus makes it for one microphone. Lost packets are made good within it; the
-/// double sending that `LiveKit` does by default is off.
+/// Speech as clear as Opus makes it for one microphone. Every packet carries the one before it once
+/// more, so that a bad connection does not crackle; next to a screen that costs nothing.
 const BITRATE: u64 = 48_000;
 
 type Events = UnboundedReceiver<RoomEvent>;
@@ -125,7 +125,9 @@ impl<'a> Talk<'a> {
         shows: Shows,
     ) -> Result<(Self, Events), End> {
         sound.follow(&setup.borrow());
-        let options = RoomOptions::default();
+        // Sizes that nobody takes are not packed.
+        let mut options = RoomOptions::default();
+        options.dynacast = true;
         let joining = Room::connect(&pass.url, pass.pass.expose(), options);
         let (room, events) = match timeout(JOIN_LIMIT, joining).await {
             Ok(Ok(joined)) => joined,
@@ -193,7 +195,7 @@ impl<'a> Talk<'a> {
             audio_encoding: Some(AudioEncoding {
                 max_bitrate: BITRATE,
             }),
-            red: false,
+            red: true,
             ..TrackPublishOptions::default()
         };
         let sent = self.room.local_participant();
@@ -380,10 +382,12 @@ fn id(identity: &str) -> Option<UserId> {
     Uuid::parse_str(identity).ok().map(UserId::from_uuid)
 }
 
-/// Plays somebody's voice as the setup says.
+/// Plays somebody's voice, or what their screen plays, as the setup says.
 fn play(voice: &RemoteTrackPublication, who: Option<UserId>, setup: &Setup) {
     let volume = setup.volume(who);
-    voice.set_enabled(!setup.deaf && volume > 0);
+    let quiet = voice.source() == TrackSource::ScreenshareAudio
+        && who.is_some_and(|who| setup.quiet_screens.contains(&who));
+    voice.set_enabled(!setup.deaf && !quiet && volume > 0);
     if let Some(RemoteTrack::Audio(track)) = voice.track() {
         track.rtc_track().set_volume(f64::from(volume) / 100.);
     }

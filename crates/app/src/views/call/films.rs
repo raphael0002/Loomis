@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use domain::Show;
+use domain::{Show, UserId};
 use gpui_kit::{Context, RenderImage, Task, Window};
 use image::{Frame, RgbaImage, imageops::crop_imm};
 use voice::{Film, Picture, Pictures, Size};
@@ -19,6 +19,9 @@ use crate::scale::px;
 const SEEN: Duration = Duration::from_millis(2500);
 /// Wider than this in pixels, and the small size looks washed out.
 const SMALL: u32 = 720;
+/// The window is drawn for new pictures at most this often: a film of 60 pictures a second loses
+/// none, and those of many cameras come together.
+const TOGETHER: Duration = Duration::from_millis(12);
 
 /// The newest picture of a film.
 #[derive(Clone)]
@@ -87,6 +90,8 @@ pub(super) struct Films {
     small: Option<(Film, (u32, u32))>,
     /// What this person put away.
     pub(super) hidden: BTreeSet<Film>,
+    /// Whose screens this person watches in silence.
+    pub(super) quiet: BTreeSet<UserId>,
     /// Takes in the pictures of the call.
     follow: Option<Task<()>>,
 }
@@ -167,7 +172,12 @@ impl Workspace {
     pub(super) fn follow_films(&mut self, cx: &mut Context<Self>) {
         if let Some(call) = &self.calls.current {
             let shown = &call.state.shown;
-            self.calls.films.hidden.retain(|film| shown.contains(film));
+            let films = &mut self.calls.films;
+            films.hidden.retain(|film| shown.contains(film));
+            (films.quiet).retain(|&who| {
+                let show = Show::Screen;
+                shown.contains(&Film { who, show })
+            });
         }
         let watched = self.watched();
         if self.calls.passed != watched {
@@ -201,6 +211,7 @@ impl Workspace {
     pub(super) fn follow_pictures(&mut self, pictures: Pictures, cx: &Context<Self>) {
         self.calls.films.follow = Some(cx.spawn(async move |this, cx| {
             loop {
+                let begun = Instant::now();
                 let came = pictures.next().await;
                 let came = this.read_with(cx, |this, _| {
                     let theater = this.calls.theater.as_ref().map(|it| it.film);
@@ -225,6 +236,10 @@ impl Workspace {
                     .is_err()
                 {
                     return;
+                }
+                let early = TOGETHER.saturating_sub(begun.elapsed());
+                if !early.is_zero() {
+                    cx.background_executor().timer(early).await;
                 }
             }
         }));
@@ -260,6 +275,23 @@ impl Workspace {
         }
     }
 
+    /// Whose screens are not to be heard: put away, or watched in silence.
+    pub(super) fn quiet_screens(&self) -> BTreeSet<UserId> {
+        let films = &self.calls.films;
+        let away = films.hidden.iter().filter(|film| film.show == Show::Screen);
+        let away = away.map(|film| film.who);
+        away.chain(films.quiet.iter().copied()).collect()
+    }
+
+    /// Turns the sound of somebody's screen off, only here, or on again.
+    pub(super) fn quiet_screen(&mut self, who: UserId, cx: &mut Context<Self>) {
+        let quiet = &mut self.calls.films.quiet;
+        if !quiet.remove(&who) {
+            quiet.insert(who);
+        }
+        self.pass_setup(cx);
+    }
+
     /// Puts a film away, so that it is not sent here, or takes it out again.
     pub(super) fn hide_film(&mut self, film: Film, cx: &mut Context<Self>) {
         let hidden = &mut self.calls.films.hidden;
@@ -270,8 +302,9 @@ impl Workspace {
                 open.close(cx);
             }
         }
+        // Its sound goes with it, also while it is out of sight.
+        self.pass_setup(cx);
         self.follow_films(cx);
-        cx.notify();
     }
 }
 

@@ -71,6 +71,8 @@ pub(super) struct Seat {
     pub(super) weak: bool,
     /// Whether others can see their screen or camera.
     pub(super) shows: Shows,
+    /// Whether their screen has sound.
+    pub(super) loud: bool,
     /// What to say in place of the signs: "Connecting".
     pub(super) state: Option<&'static str>,
     /// They are not in the call, but were rung.

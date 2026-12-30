@@ -154,6 +154,7 @@ impl Workspace {
         if current.state.stage != Stage::In {
             return;
         }
+        self.ready_to_hear();
         // A page that is not drawn any more needs no pictures.
         self.follow_films(cx);
         self.follow_shown(cx);
@@ -230,6 +231,7 @@ impl Workspace {
                 silenced: prefs.muted(user),
                 weak: call.state.weak.contains(&user),
                 shows,
+                loud: call.state.loud_screens.contains(&user),
                 state: state.filter(|_| user == me),
                 rung: None,
             }
@@ -246,6 +248,7 @@ impl Workspace {
             silenced: false,
             weak: false,
             shows: Shows::default(),
+            loud: false,
             state: None,
             rung: Some(rung),
         });
