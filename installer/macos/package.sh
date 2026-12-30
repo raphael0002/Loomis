@@ -50,8 +50,11 @@ plutil -lint "$app/Contents/Info.plist"
 # Apple silicon runs only signed code. LOOMIS_SIGN_AS names a certificate of our own: with the same
 # one in every version, the Keychain knows an update as the same app and gives it the saved sign-in
 # without asking for a password. "-" is no identity. Neither is an Apple Developer account's.
-codesign --force --sign "${LOOMIS_SIGN_AS:--}" "$app"
+# The hardened runtime keeps the libraries of other programs out of Loomis.
+codesign --force --sign "${LOOMIS_SIGN_AS:--}" --options runtime \
+  --entitlements "$here/entitlements.plist" "$app"
 codesign --verify --strict "$app"
+[[ $(codesign -dv "$app" 2>&1) =~ flags=[^[:space:]]*runtime ]]
 
 python3 -m venv --clear "$tools"
 "$tools/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: \
