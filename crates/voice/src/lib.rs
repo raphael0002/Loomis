@@ -25,7 +25,7 @@ pub use film::{
 };
 pub use sound::{Device, Devices, devices};
 
-use sound::Sound;
+use sound::{Chimes, Sound};
 
 /// `LiveKit` needs more than the 1 MB that Windows gives the main thread.
 const STACK: usize = 16 << 20;
@@ -181,6 +181,7 @@ pub struct Call {
     setup: watch::Sender<Setup>,
     state: watch::Receiver<State>,
     pictures: Pictures,
+    chimes: Chimes,
 }
 
 impl Call {
@@ -190,11 +191,16 @@ impl Call {
         let (told, state) = watch::channel(State::default());
         let pictures = Pictures::default();
         let shown = pictures.clone();
+        let chimes = Chimes::default();
+        let sounds = chimes.clone();
         let call = async move |told: &watch::Sender<State>| {
             let Some(sound) = Sound::open() else {
                 return Some(End::NoSound);
             };
-            Box::pin(call::run(&pass, wanted, told, sound, shown)).await
+            sounds.turn(true);
+            let end = Box::pin(call::run(&pass, wanted, told, sound, shown)).await;
+            sounds.turn(false);
+            end
         };
         let started = on_own_thread("voice", async move || {
             if let Some(end) = call(&told).await {
@@ -210,7 +216,15 @@ impl Call {
             setup,
             state,
             pictures,
+            chimes,
         }
+    }
+
+    /// Plays a sound of Loomis itself, 48 kHz and one channel, so that the others do not hear it
+    /// through this person's microphone. `false` when the call plays nothing: it has to be played
+    /// in another way then.
+    pub fn play(&self, samples: &[i16]) -> bool {
+        self.chimes.play(samples)
     }
 
     pub fn set(&self, setup: Setup) {
@@ -237,6 +251,7 @@ impl Call {
             setup,
             state,
             pictures,
+            chimes: Chimes::default(),
         };
         (call, told, wanted)
     }

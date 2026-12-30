@@ -203,7 +203,7 @@ bool AudioDeviceController::recording_is_initialized() const {
 }
 
 bool AudioDeviceController::stop_playout() const {
-  return adm_proxy_->StopPlayout() == 0;
+  return adm_proxy_->HaltPlayout() == 0;
 }
 
 bool AudioDeviceController::init_playout() const {
@@ -216,6 +216,10 @@ bool AudioDeviceController::start_playout() const {
 
 bool AudioDeviceController::playout_is_initialized() const {
   return adm_proxy_->PlayoutIsInitialized();
+}
+
+bool AudioDeviceController::keep_playout(bool keep) const {
+  return adm_proxy_->KeepPlayout(keep);
 }
 
 bool AudioDeviceController::builtin_aec_is_available() const {

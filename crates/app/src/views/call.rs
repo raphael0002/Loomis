@@ -306,6 +306,8 @@ pub(super) struct Calls {
     shown: Shown,
     choosing: Option<Choosing>,
     theater: Option<Theater>,
+    /// Its window is on the way.
+    theater_opens: Option<Task<()>>,
     sound: Sound,
 }
 
@@ -340,6 +342,7 @@ impl Calls {
             shown: Shown::default(),
             choosing: None,
             theater: None,
+            theater_opens: None,
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
@@ -470,11 +473,13 @@ impl Workspace {
     }
 
     pub(super) fn leave_call(&mut self, cx: &mut Context<Self>) {
-        if self.calls.current.as_ref().is_some_and(|it| it.tries.began) {
-            self.hear(Noise::Leave);
-        }
         self.stop_showing(cx);
-        if let Some(current) = self.calls.current.take() {
+        if let Some(mut current) = self.calls.current.take() {
+            // First: a sound within the call would end with it.
+            current.call = None;
+            if current.tries.began {
+                self.hear(Noise::Leave);
+            }
             self.stop_rings(current.channel);
             self.follow_waiting();
             self.engine.set_voice(None);
@@ -801,6 +806,8 @@ impl Workspace {
         self.engine.set_voice(None);
         match next {
             Next::Again(wait) => {
+                // A sound within the call would end with it.
+                current.call = None;
                 if lost {
                     self.hear(Noise::Lost);
                 }

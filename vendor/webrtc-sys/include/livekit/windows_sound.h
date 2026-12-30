@@ -38,6 +38,12 @@ class SoundCapturer {
   bool over_ = false;
 };
 
+struct SoundChanges;
+
+// What changed among the microphones and loudspeakers. Costs nothing: Windows
+// tells of it, while to list the devices holds up a call for 100 ms.
+SoundChanges sound_changes();
+
 // Whether this Windows can keep the sound of programs apart.
 bool is_sound_capture_supported();
 

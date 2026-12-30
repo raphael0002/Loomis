@@ -53,6 +53,7 @@ pub mod desktop_capturer;
 pub mod gpu_capturer;
 #[cfg(target_os = "windows")]
 pub mod sound_capturer;
+pub mod sound_changes;
 pub mod ice_candidate;
 pub mod media_stream;
 pub mod media_stream_track;

@@ -48,6 +48,7 @@ pub mod ffi {
         fn init_playout(self: &AudioDeviceController) -> bool;
         fn start_playout(self: &AudioDeviceController) -> bool;
         fn playout_is_initialized(self: &AudioDeviceController) -> bool;
+        fn keep_playout(self: &AudioDeviceController, keep: bool) -> bool;
 
         fn builtin_aec_is_available(self: &AudioDeviceController) -> bool;
         fn builtin_agc_is_available(self: &AudioDeviceController) -> bool;

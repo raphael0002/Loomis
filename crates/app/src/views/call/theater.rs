@@ -119,6 +119,9 @@ impl Render for View {
 impl Workspace {
     /// Opens `film` in a window of its own, or brings that to the front.
     pub(super) fn open_theater(&mut self, film: Film, cx: &mut Context<Self>) {
+        if self.calls.theater_opens.is_some() {
+            return;
+        }
         if let Some(open) = self.calls.theater.take() {
             let same = open.film == film;
             // One at a time: the other one closes, and this opens in its place.
@@ -153,25 +156,27 @@ impl Workspace {
             theme::follow(window, cx);
             cx.new(|cx| View::new(&workspace, (film, title), window, cx))
         });
-        cx.spawn(async move |this, cx| {
+        self.calls.theater_opens = Some(cx.spawn(async move |this, cx| {
             let opened = opens.await;
             // Loomis may be gone, and the window goes with it.
-            let _ = this.update(cx, |this, cx| match opened {
-                Ok((window, view)) => {
-                    this.calls.theater = Some(Theater {
-                        film,
-                        view: view.downgrade(),
-                        window,
-                    });
-                    this.follow_films(cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    this.show_toast(format!("The window did not open: {error}"), cx);
+            let _ = this.update(cx, |this, cx| {
+                this.calls.theater_opens = None;
+                match opened {
+                    Ok((window, view)) => {
+                        this.calls.theater = Some(Theater {
+                            film,
+                            view: view.downgrade(),
+                            window,
+                        });
+                        this.follow_films(cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        this.show_toast(format!("The window did not open: {error}"), cx);
+                    }
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     /// Another one may be open by now.

@@ -250,6 +250,17 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().stop_playout()
     }
 
+    /// Loomis: keeps the loudspeaker running for a whole call. Whether it runs.
+    pub fn keep_playout(&self, keep: bool) -> bool {
+        self.sys_handle.audio_device().keep_playout(keep)
+    }
+
+    /// Loomis: plays `samples`, 48 kHz and one channel, within the call, so that the echo
+    /// canceller knows them. `false` while the call plays nothing.
+    pub fn play_own_sound(&self, samples: &[i16]) -> bool {
+        self.sys_handle.play_own_sound(samples)
+    }
+
     /// Initialize playout
     pub fn init_playout(&self) -> bool {
         self.sys_handle.audio_device().init_playout()

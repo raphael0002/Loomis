@@ -119,6 +119,7 @@ class AudioTrackSource {
     void AddSink(webrtc::AudioTrackSinkInterface* sink) override;
     void RemoveSink(webrtc::AudioTrackSinkInterface* sink) override;
 
+    webrtc::AudioOptions own_options() const;
     void set_options(const webrtc::AudioOptions& options);
 
     bool capture_frame(rust::Slice<const int16_t> audio_data,

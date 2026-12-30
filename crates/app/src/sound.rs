@@ -107,6 +107,16 @@ impl Sound {
             .collect()
     }
 
+    /// Its samples at `loud`, from 0 to 1, as a call plays them.
+    pub(crate) fn within_a_call(self, loud: f32) -> Vec<i16> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a cast of a float keeps to the ends"
+        )]
+        let sample = |sample: f32| (sample * loud * f32::from(i16::MAX)) as i16;
+        self.samples().into_iter().map(sample).collect()
+    }
+
     /// The sound of a call whose people were `before` and are `now`. None in a large call, where
     /// it would never stop.
     pub(crate) fn between<T: Ord>(before: &BTreeSet<T>, now: &BTreeSet<T>) -> Option<Self> {

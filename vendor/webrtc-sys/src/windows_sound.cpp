@@ -8,9 +8,11 @@
 #include <wrl/implements.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cwchar>
 
 #include "rtc_base/logging.h"
+#include "webrtc-sys/src/windows_sound.rs.h"
 
 namespace livekit_ffi {
 
@@ -67,6 +69,60 @@ class Opened
   ComPtr<IAudioClient> client_;
 };
 
+// Hears from Windows for as long as the program runs.
+class Notices
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          IMMNotificationClient> {
+ public:
+  bool Listen() {
+    HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                                      CLSCTX_ALL, IID_PPV_ARGS(&devices_));
+    if (SUCCEEDED(result)) {
+      result = devices_->RegisterEndpointNotificationCallback(this);
+    }
+    return SUCCEEDED(result);
+  }
+
+  SoundChanges Now() const {
+    return {true, came_or_went_, microphone_, speaker_};
+  }
+
+  STDMETHOD(OnDeviceStateChanged)(LPCWSTR, DWORD) override { return Count(); }
+  STDMETHOD(OnDeviceAdded)(LPCWSTR) override { return Count(); }
+  STDMETHOD(OnDeviceRemoved)(LPCWSTR) override { return Count(); }
+  STDMETHOD(OnDefaultDeviceChanged)
+  (EDataFlow flow, ERole role, LPCWSTR) override {
+    if (role == eCommunications) {
+      ++(flow == eCapture ? microphone_ : speaker_);
+    }
+    return S_OK;
+  }
+  STDMETHOD(OnPropertyValueChanged)(LPCWSTR, const PROPERTYKEY) override {
+    return S_OK;
+  }
+
+ private:
+  HRESULT Count() {
+    ++came_or_went_;
+    return S_OK;
+  }
+
+  ComPtr<IMMDeviceEnumerator> devices_;
+  std::atomic<uint32_t> came_or_went_{0};
+  std::atomic<uint32_t> microphone_{0};
+  std::atomic<uint32_t> speaker_{0};
+};
+
+// Every thread without an apartment of its own is in this one.
+HRESULT Apartment() {
+  static const HRESULT apartment = [] {
+    static CO_MTA_USAGE_COOKIE cookie;
+    return CoIncrementMTAUsage(&cookie);
+  }();
+  return apartment;
+}
+
 struct FindInner {
   DWORD frame;
   DWORD found;
@@ -100,6 +156,16 @@ DWORD ProcessOf(HWND window) {
 }
 
 }  // namespace
+
+SoundChanges sound_changes() {
+  // Never let go of: Windows may tell something while the program ends.
+  static const Notices* const notices = [] {
+    auto made = SUCCEEDED(Apartment()) ? Microsoft::WRL::Make<Notices>()
+                                       : ComPtr<Notices>();
+    return made && made->Listen() ? made.Detach() : nullptr;
+  }();
+  return notices ? notices->Now() : SoundChanges{};
+}
 
 bool is_sound_capture_supported() {
   using Version = LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -228,12 +294,7 @@ bool SoundCapturer::next_sound(rust::Slice<int16_t> into, uint32_t wait_ms) {
 }
 
 std::unique_ptr<SoundCapturer> new_sound_capturer(uint64_t window) {
-  // Every thread without an apartment of its own is in this one.
-  static const HRESULT apartment = [] {
-    static CO_MTA_USAGE_COOKIE cookie;
-    return CoIncrementMTAUsage(&cookie);
-  }();
-  if (!is_sound_capture_supported() || FAILED(apartment)) {
+  if (!is_sound_capture_supported() || FAILED(Apartment())) {
     return nullptr;
   }
   const bool only = window != 0;

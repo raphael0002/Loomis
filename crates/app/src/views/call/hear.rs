@@ -64,7 +64,13 @@ impl Workspace {
     /// Plays `sound`, also one that is turned off: to know what it is.
     pub(in crate::views) fn play_sound(&mut self, sound: Sound) {
         let way = self.sound_way();
-        (self.calls.sound.play)(sound, way);
+        let call = self.calls.current.as_ref();
+        // Beside the call the others would hear it too, through this microphone.
+        let within = (call.and_then(|current| current.call.as_ref()))
+            .is_some_and(|call| way.loud > 0. && call.play(&sound.within_a_call(way.loud)));
+        if !within {
+            (self.calls.sound.play)(sound, way);
+        }
     }
 
     /// Records with the microphone that calls use.
