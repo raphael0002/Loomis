@@ -3,9 +3,12 @@
 use crate::ui::Clickable as _;
 use domain::{Day, IssueId, Priority, UserId};
 use gpui_kit::{
-    App, BoxShadow, Div, Entity, Focusable as _, FontWeight, Rgba, Role, SharedString, Stateful,
-    Window,
-    component::input::{Input, InputState},
+    App, BoxShadow, Div, Entity, Focusable as _, FontWeight, Rgba, Role, ScrollHandle,
+    SharedString, Stateful, Window,
+    component::{
+        input::{Input, InputState},
+        scroll::{Scrollbar, ScrollbarMode},
+    },
     div,
     prelude::*,
     transparent_black,
@@ -110,6 +113,24 @@ pub(in crate::views) fn card(page: &tokens::PageColors) -> Div {
         .border_1()
         .border_color(page.b1)
         .bg(page.card)
+}
+
+/// A part of the page that scrolls by itself.
+pub(in crate::views) fn scrolled(scroll: &ScrollHandle, inside: Stateful<Div>) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            inside
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll),
+        )
+        .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Scrolling))
 }
 
 /// A card's name over what it says of itself, and room for its control at the right.

@@ -146,6 +146,7 @@ struct Item {
     number: u32,
     kind: IssueType,
     priority: Priority,
+    due: Option<Day>,
     points: Option<u16>,
     who: Option<Person>,
     label: Option<String>,
@@ -326,6 +327,7 @@ impl Plan {
                 number: issue.number,
                 kind: issue.issue_type,
                 priority: issue.priority,
+                due: issue.due,
                 points: issue.estimate,
                 who: who.map(|member| Person {
                     user: member.user,

@@ -2,6 +2,7 @@
 //! header, toolbar, board and table are the project page's own; the workload, the compose bar and
 //! what the bulk bar adds are here.
 use crate::ui::Clickable as _;
+use client::insights::tasks_text;
 use domain::{Layout, logged_text};
 use gpui_kit::{
     AnyElement, Div, Focusable, FontWeight, Role, SharedString, Stateful, Window,
@@ -14,7 +15,7 @@ use gpui_kit::{
 use super::{
     super::{
         GroupBy, OpenFilter, OrderBy, ToggleLayout, Workspace, board,
-        home::{empty, glow, overdue_note, strip, tasks_text},
+        home::{empty, glow, overdue_note, strip},
         list,
         panel::Property,
         planning::{day_and_minute, today},
@@ -155,10 +156,10 @@ fn header(
     let focus = this
         .sidebar
         .keyed(&SharedString::from("work-open-inbox"), cx);
-    let inbox = project_header::end_button("work-open-inbox", "Open inbox", &focus, p)
+    let inbox = project_header::end_button("work-open-inbox", "Open notifications", &focus, p)
         .on_click(cx.listener(|this, _, window, cx| this.open_inbox(window, cx)))
         .child(ui::icon(Icon::Chat, 15., p.text))
-        .child(ui::words("Open inbox"));
+        .child(ui::words("Open notifications"));
     Some(project_header::heading(
         this.title.clone(),
         "My tasks".into(),

@@ -1,7 +1,7 @@
 //! Issue status categories, priority, type and the default workflow.
 use serde::{Deserialize, Serialize};
 
-use crate::DomainError;
+use crate::{Day, DomainError};
 
 /// Fixed categories every project status maps to, in workflow order (PLAN principle 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -68,6 +68,35 @@ impl Priority {
             Self::Low => 4,
         }
     }
+}
+
+/// How strongly a task asks to be looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Urgency {
+    pub level: Priority,
+    /// It asks now, not only one day.
+    pub pressing: bool,
+}
+
+/// What `priority` and the day a task is due ask for on `today`. The higher the priority, the
+/// earlier it presses: urgent always, high from two days before, medium on the day itself.
+/// Low never does, and closed tasks and those without a priority ask for nothing.
+pub fn urgency(priority: Priority, closed: bool, due: Option<Day>, today: Day) -> Option<Urgency> {
+    if closed {
+        return None;
+    }
+    let within = |days| due.is_some_and(|due| due <= today.plus(days));
+    let pressing = match priority {
+        Priority::None => return None,
+        Priority::Urgent => true,
+        Priority::High => within(2),
+        Priority::Medium => within(0),
+        Priority::Low => false,
+    };
+    Some(Urgency {
+        level: priority,
+        pressing,
+    })
 }
 
 impl TryFrom<u8> for Priority {

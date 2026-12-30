@@ -45,6 +45,9 @@ pub(crate) fn money_series(mode: Mode) -> Rgba {
 
 pub(crate) const FOCUS_RING: Rgba = argb(0x6366F1FF);
 
+/// A folder: its back with the tab, and its front.
+pub(crate) const FOLDER: [Rgba; 2] = [argb(0xDFA02AFF), argb(0xF6C65BFF)];
+
 /// How much of a button is left while it is held down.
 pub(crate) const PRESSED: f32 = 0.72;
 /// The Inbox's kind badges, the same in both themes (`Inbox.dc.html:181`).
@@ -93,10 +96,24 @@ pub(crate) const SYNC_OFF: Rgba = argb(0xF59E0BFF);
 /// The Inbox unread dot and the close button hover.
 pub(crate) const UNREAD: Rgba = argb(0xEF4444FF);
 pub(crate) const CLOSE_HOVER: Rgba = argb(0xC42B1CFF);
-/// Priority flags (`PRC`, `Main.dc.html:365`), the same in both modes.
-pub(crate) const PRIORITY_HIGH: Rgba = argb(0xEF4444FF);
-pub(crate) const PRIORITY_MED: Rgba = argb(0xEAB308FF);
-pub(crate) const PRIORITY_LOW: Rgba = argb(0x22C55EFF);
+/// Priorities, from urgent to low: a mark's colour, then that of words on its own tint, which
+/// read at 4.5 to 1. No two are alike, and none is the green of what is done.
+pub(crate) const fn priorities(mode: Mode) -> [(Rgba, Rgba); 4] {
+    match mode {
+        Mode::Light => [
+            (argb(0xDC2626FF), argb(0xB91C1CFF)),
+            (argb(0xEA580CFF), argb(0xB93C0AFF)),
+            (argb(0xCA8A04FF), argb(0x854D0EFF)),
+            (argb(0x2563EBFF), argb(0x1D4ED8FF)),
+        ],
+        Mode::Dark => [
+            (argb(0xF87171FF), argb(0xFCA5A5FF)),
+            (argb(0xFB923CFF), argb(0xFDBA74FF)),
+            (argb(0xFACC15FF), argb(0xFDE047FF)),
+            (argb(0x60A5FAFF), argb(0x93C5FDFF)),
+        ],
+    }
+}
 /// Marks the design draws the same in both themes: meter parts (done, in review, in
 /// progress), health dots and the milestone tick.
 pub(crate) const MARK_DONE: Rgba = argb(0x22C55EFF);
