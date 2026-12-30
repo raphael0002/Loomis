@@ -71,6 +71,8 @@ pub enum DomainError {
     InvalidAmount,
     #[error("not an issue export")]
     InvalidExport,
+    #[error("an export of too many rows or columns")]
+    ExportTooLarge,
     #[error("not an https address")]
     InvalidUrl,
     #[error("not rules for files")]

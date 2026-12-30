@@ -97,8 +97,8 @@ pub use id::{
     WorkflowStateId, WorkspaceId,
 };
 pub use import::{
-    Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import, import_format,
-    import_priority, landing_state, parse_records, read_export, status_category,
+    EXPORT_ROWS_MAX, Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import,
+    import_format, import_priority, landing_state, parse_records, read_export, status_category,
 };
 pub use insights::{
     Change, Dates, Lasts, StageTime, WIP_LIMIT, axis_top, burn_rate, change, cumulative_cost,
