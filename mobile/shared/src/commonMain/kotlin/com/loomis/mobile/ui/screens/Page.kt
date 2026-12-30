@@ -93,7 +93,6 @@ enum class TaskView(val title: String) { Board("Board"), List("List") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
-    data object Account : Over
     data object Email : Over
 
     /** This person's picture, or what stands for the [workspace]. */
@@ -200,6 +199,9 @@ interface Go {
 
     /** A role, or a new one that starts [from] another. */
     fun role(id: String?, from: String? = null)
+
+    /** Everything there is to set, their own things and the workspace's. */
+    fun account()
 
     /** This person's own name, job and hours, and from there their devices. */
     fun profile()
@@ -313,7 +315,7 @@ private fun Who() {
     val said = session.said(LocalHere.current)
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f, fill = false).press({ go.open(Over.Account) }, CircleShape).semantics { contentDescription = "Your account, status and settings"; stateDescription = said }
+            Modifier.weight(1f, fill = false).press({ go.account() }, CircleShape).semantics { contentDescription = "Your account, status and settings"; stateDescription = said }
                 .heightIn(min = 48.dp).padding(start = 6.dp, end = 8.dp),
             Arrangement.spacedBy(10.dp),
             Alignment.CenterVertically,

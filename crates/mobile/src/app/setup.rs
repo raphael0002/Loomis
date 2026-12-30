@@ -1,14 +1,23 @@
 //! The settings, and what of them only the server knows: other devices, the audit log and new
 //! workspaces.
-use client::{AuthError, time_zones};
-use protocol::{AuditKind, AuditQuery, MyWorkspace, SessionRow};
+use std::path::Path;
+
+use client::{
+    AuthError, import_outcome, import_problem, import_refusal, read_export_file, rows_left_out,
+    time_zones,
+};
+use domain::{ImportFormat, ProjectId, import_format, landing_state, read_export};
+use protocol::{AuditQuery, MyWorkspace, SessionRow};
 use uuid::Uuid;
 
 use super::{Answer, DONE, Desk, Mail, NO_ANSWER, SIGN_IN, choice, done, extras::Rest};
 use crate::{
-    message::{Setup, SignedInOn},
+    message::{ImportLands, ImportSeen, Setup, SignedInOn},
     writes::{checked_name, setup_ops},
 };
+
+/// How many tasks of an export are named before it is imported.
+const LISTED: usize = 4;
 
 impl Desk {
     /// `None` when the answer comes later.
@@ -17,8 +26,37 @@ impl Desk {
             Setup::TimeZones => return Some(done(time_zones())),
             Setup::Devices => self.devices(id),
             Setup::EndDevice { id: device } => self.end_device(id, device),
-            Setup::Audit { kind, text, before } => self.audit(id, kind, &text, before),
+            Setup::Audit {
+                kind,
+                text,
+                before,
+                person,
+                ip,
+                from_ms,
+            } => {
+                let text = text.trim();
+                let query = AuditQuery {
+                    kind,
+                    q: (!text.is_empty()).then(|| text.to_owned()),
+                    before,
+                    person,
+                    from_ms,
+                    until_ms: None,
+                    ip,
+                };
+                self.audit(id, query)
+            }
             Setup::MakeWorkspace { name } => self.make_workspace(id, &name),
+            Setup::ReadImport {
+                project,
+                path,
+                format,
+            } => return Some(self.read_import(project, &path, format.as_deref())),
+            Setup::Import {
+                project,
+                path,
+                format,
+            } => self.import(id, project, &path, &format),
             other => return Some(self.set_up(other)),
         };
         asked.err().map(Err)
@@ -34,6 +72,64 @@ impl Desk {
             return Ok(DONE);
         }
         self.edit(ops)
+    }
+
+    fn read_import(&self, project: ProjectId, path: &str, format: Option<&str>) -> Answer {
+        let live = self.live.as_ref().ok_or(SIGN_IN)?;
+        let text = read_export_file(Path::new(path))?;
+        let format = (format.and_then(ImportFormat::named))
+            .or_else(|| import_format(&text).ok())
+            .unwrap_or(ImportFormat::Csv);
+        let read = read_export(format, &text);
+        let problem = import_problem(format, &read);
+        let export = read.unwrap_or_default();
+        let model = live.engine.model();
+        let mut states: Vec<_> = (model.states())
+            .filter(|state| state.project == project)
+            .collect();
+        states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.id.cmp(&b.id)));
+        let mut lands: Vec<_> = states
+            .iter()
+            .map(|to| ImportLands {
+                name: to.name.clone(),
+                tasks: 0,
+            })
+            .collect();
+        for issue in &export.issues {
+            let found = landing_state(&issue.status, &states, |to| Some(to.category));
+            let at = found.and_then(|found| states.iter().position(|to| to.id == found.id));
+            if let Some(at) = at {
+                lands[at].tasks += 1;
+            }
+        }
+        lands.retain(|to| to.tasks > 0);
+        done(ImportSeen {
+            format: format.name().to_owned(),
+            tasks: export.issues.len(),
+            first: (export.issues.iter().take(LISTED))
+                .map(|issue| issue.title.clone())
+                .collect(),
+            lands,
+            left_out: (!export.untitled.is_empty()).then(|| rows_left_out(&export.untitled)),
+            problem,
+        })
+    }
+
+    fn import(&self, id: i64, project: ProjectId, path: &str, format: &str) -> Result<(), String> {
+        let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
+        let format = ImportFormat::named(format).ok_or("This kind of file is not known.")?;
+        let text = read_export_file(Path::new(path))?;
+        let name = (engine.model().project(project))
+            .map_or_else(|| "the project".to_owned(), |row| row.name.clone());
+        let asked = engine.ask(async move |auth, token, workspace| {
+            auth.import_tasks(&token, workspace, project, (format, text))
+                .await
+        });
+        self.await_answer(id, asked, move |got| match got {
+            Ok(came) => done(import_outcome(came, &name)),
+            Err(error) => Err(import_refusal(&error, &name)),
+        });
+        Ok(())
     }
 
     fn devices(&self, id: i64) -> Result<(), String> {
@@ -56,20 +152,8 @@ impl Desk {
         Ok(())
     }
 
-    fn audit(
-        &self,
-        id: i64,
-        kind: Option<AuditKind>,
-        text: &str,
-        before: Option<Uuid>,
-    ) -> Result<(), String> {
+    fn audit(&self, id: i64, query: AuditQuery) -> Result<(), String> {
         let engine = &self.live.as_ref().ok_or(SIGN_IN)?.engine;
-        let text = text.trim();
-        let query = AuditQuery {
-            kind,
-            q: (!text.is_empty()).then(|| text.to_owned()),
-            before,
-        };
         let asked = engine
             .ask(async move |auth, token, workspace| auth.audit(&token, workspace, &query).await);
         self.await_worded(id, asked, |got, view| match got {

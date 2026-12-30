@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -55,10 +56,10 @@ import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
@@ -68,6 +69,7 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.layoutOut
@@ -199,10 +201,10 @@ private fun LazyListScope.templates(data: TriageData, sheets: Sheets<TemplateOve
             Message(Icons.Copy, "No templates yet", how, Modifier.layoutOut(20.dp))
         }
     }
-    items(data.templates, key = { it.id }) { template ->
+    itemsIndexed(data.templates, key = { _, one -> one.id }) { at, template ->
         val act = data.canMake || data.canRepeat
-        LinkRow(template.name, template.title.takeIf { it != template.name }, { if (act) sheets.show(TemplateOver.Menu(template)) }, moves().layoutOut(20.dp)) {
-            Icon(Icons.Copy, null, Modifier.size(22.dp), tint = LoomisTheme.colors.text2)
+        PanelRow(at, data.templates.size, moves()) {
+            SheetRow(template.name, template.title.takeIf { it != template.name }, mark = { Tile(Icons.Copy) }, onClick = if (act) ({ sheets.show(TemplateOver.Menu(template)) }) else null)
         }
     }
     if (data.repeats.isEmpty()) return

@@ -24,12 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableIntState
@@ -50,7 +49,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -76,17 +74,19 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Clear
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
+import com.loomis.mobile.ui.parts.FactRow
+import com.loomis.mobile.ui.parts.FactSign
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.Meter
 import com.loomis.mobile.ui.parts.OneLine
-import com.loomis.mobile.ui.parts.ProjectMark
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -94,6 +94,7 @@ import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Shelf
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.Square
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.entrance
@@ -149,22 +150,20 @@ internal fun ReportsScreen() {
         if (reports.measures.isNotEmpty() && reports.weeks.isNotEmpty()) item("measures") { Measures(reports, Modifier.arrives()) }
         item("more") {
             Column(Modifier.arrives().padding(top = 18.dp)) {
-                LinkRow("Insights", "What stands out", { go.insights() }, end = { Onward() }) { Badge(Icons.Reports) }
-                LinkRow("Share a report", "As a file for a spreadsheet", { sharing = true }) { Badge(Icons.Share) }
+                Panel(null, Modifier.padding(horizontal = 20.dp)) {
+                    SheetRow("Insights", "What stands out", mark = { Tile(Icons.Reports) }) { go.insights() }
+                    SheetRow("Share a report", "As a file for a spreadsheet", mark = { Tile(Icons.Share) }) { sharing = true }
+                }
             }
         }
-        if (reports.projects.isNotEmpty()) item("projects") { Heading("Projects", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 4.dp)) }
-        items(reports.projects, key = { it.project.id }) { StandingRow(it, Modifier.arrives()) { go.open(Over.Facts(it.project)) } }
+        if (reports.projects.isNotEmpty()) item("projects") { Heading("Projects", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 10.dp)) }
+        itemsIndexed(reports.projects, key = { _, one -> one.project.id }) { at, one ->
+            PanelRow(at, reports.projects.size, Modifier.arrives().padding(horizontal = 20.dp)) { StandingRow(one) { go.open(Over.Facts(one.project)) } }
+        }
     }
     back?.let { SendBackSheet(it) { back = null } }
     if (sharing) ShareSheet(null, null, 8) { sharing = false }
 }
-
-@Composable
-private fun Badge(icon: ImageVector) = Box(Modifier.size(38.dp).background(LoomisTheme.colors.soft, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(19.dp), tint = LoomisTheme.colors.text2) }
-
-@Composable
-private fun Onward() = Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
 
 @Composable
 private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
@@ -273,7 +272,7 @@ internal fun <T> NumberTabs(tabs: List<NumberTab<T>>, chosen: T, onChoose: (T) -
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
         tabs.forEach { tab ->
             val on = tab.value == chosen
-            val edge by animateColorAsState(if (on) colors.text else colors.line, tween(150))
+            val fill by animateColorAsState(if (on) colors.info.fill else colors.soft, tween(180))
             Column(
                 Modifier.weight(1f).press(
                     {
@@ -283,7 +282,7 @@ internal fun <T> NumberTabs(tabs: List<NumberTab<T>>, chosen: T, onChoose: (T) -
                     Corners.Control,
                     enabled = tab.enabled,
                     role = Role.Tab,
-                ).semantics { selected = on }.border(1.5.dp, edge, Corners.Control).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 11.dp),
+                ).semantics { selected = on }.background(fill, Corners.Control).border(1.5.dp, if (on) colors.info.mark else fill, Corners.Control).padding(horizontal = 12.dp, vertical = 11.dp),
             ) {
                 OneLine(tab.name, style = type(13f), color = colors.quiet)
                 OneLine(tab.number, style = type(20f, Strong, -0.025f, figures = true))
@@ -404,12 +403,12 @@ internal fun Standing.word(): Pair<String, Color>? {
 }
 
 @Composable
-private fun StandingRow(standing: Standing, modifier: Modifier, onClick: () -> Unit) {
+private fun StandingRow(standing: Standing, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     val color = colors.chosen(standing.project.color)
     val percent = standing.used ?: standing.progress.percent
     Column(
-        modifier.fillMaxWidth().tap(onClick).heightIn(min = 74.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().tap(onClick, Corners.Control).heightIn(min = 70.dp).padding(horizontal = 12.dp, vertical = 10.dp),
         Arrangement.spacedBy(9.dp, Alignment.CenterVertically),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -443,24 +442,28 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
             if (standing == null) {
                 Loading()
             } else {
-                standing.word()?.let { (text) -> SheetRow("Health", end = text, onClick = null) }
-                standing.used?.let { SheetRow("Budget", standing.budget, "$it%", onClick = null) }
-                val lasts = when (val lasts = standing.lasts) {
-                    null -> null
-                    Lasts.UsedUp -> "Used up"
-                    Lasts.Open -> "No end in sight"
-                    is Lasts.Until -> shortDay(lasts.day, here.today)
+                Panel(null, Modifier.padding(horizontal = 10.dp)) {
+                    standing.word()?.let { (text, tint) -> FactRow("Health", text, null, tint) { FactSign(Icons.Check) } }
+                    standing.used?.let { FactRow("Budget", listOfNotNull(standing.budget, "$it%").joinToString(" \u00b7 "), null) { FactSign(Icons.Coins) } }
+                    val lasts = when (val lasts = standing.lasts) {
+                        null -> null
+                        Lasts.UsedUp -> "Used up"
+                        Lasts.Open -> "No end in sight"
+                        is Lasts.Until -> shortDay(lasts.day, here.today)
+                    }
+                    lasts?.let { FactRow("Budget lasts until", it, null) { FactSign(Icons.Clock) } }
+                    FactRow("Tasks finished", "${standing.progress.done} of ${standing.progress.total}", null) { FactSign(Icons.Tasks) }
+                    FactRow("Next milestone", standing.next?.let { "${it.name}, ${shortDay(it.day, here.today)}" } ?: "No dates set", null) { FactSign(Icons.Milestone) }
+                    standing.target?.let { FactRow("Target date", shortDay(it, here.today), null) { FactSign(Icons.Calendar) } }
                 }
-                lasts?.let { SheetRow("Budget lasts until", end = it, onClick = null) }
-                SheetRow("Next milestone", end = standing.next?.let { "${it.name}, ${shortDay(it.day, here.today)}" } ?: "No dates set", onClick = null)
-                SheetRow("Tasks finished", end = "${standing.progress.done} of ${standing.progress.total}", onClick = null)
-                standing.target?.let { SheetRow("Target date", end = shortDay(it, here.today), onClick = null) }
             }
-            if (open[project.id]?.card?.budget == true) SheetRow("Open the budget", mark = { ProjectMark(project) }) { close(); go.budget(project.id) }
-            SheetRow("See its insights", mark = { ProjectMark(project) }) { close(); go.insights(project.id) }
-            SheetRow("Open the board", mark = { ProjectMark(project) }) { close(); go.project(project.id, TaskView.Board) }
-            SheetRow("See the timeline", mark = { ProjectMark(project) }) { close(); go.timeline(project.id) }
-            SheetRow("Milestones & releases", mark = { ProjectMark(project) }) { close(); go.plans(project.id) }
+            Panel("Open", Modifier.padding(start = 10.dp, end = 10.dp, top = 22.dp)) {
+                SheetRow("Board", mark = { Tile(Icons.Cards) }) { close(); go.project(project.id, TaskView.Board) }
+                SheetRow("Timeline", mark = { Tile(Icons.Timeline) }) { close(); go.timeline(project.id) }
+                SheetRow("Milestones & releases", mark = { Tile(Icons.Milestone) }) { close(); go.plans(project.id) }
+                SheetRow("Insights", mark = { Tile(Icons.Reports) }) { close(); go.insights(project.id) }
+                if (open[project.id]?.card?.budget == true) SheetRow("Budget", mark = { Tile(Icons.Coins) }) { close(); go.budget(project.id) }
+            }
         }
     }
 }

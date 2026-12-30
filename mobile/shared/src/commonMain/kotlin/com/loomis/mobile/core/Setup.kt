@@ -77,7 +77,14 @@ sealed interface Setup : Call {
     /** Replies with an [AuditLog][com.loomis.mobile.ui.model.AuditLog]: the newest entries, or those older than [before]. */
     @Serializable
     @SerialName("Audit")
-    data class Audit(val kind: AuditKind? = null, val text: String = "", val before: String? = null) : Setup
+    data class Audit(
+        val kind: AuditKind? = null,
+        val text: String = "",
+        val before: String? = null,
+        val person: String? = null,
+        val ip: String? = null,
+        val fromMs: Long? = null,
+    ) : Setup
 
     /** Posts a project's task updates to the channel behind an address. */
     @Serializable
@@ -87,6 +94,16 @@ sealed interface Setup : Call {
     @Serializable
     @SerialName("RemoveHook")
     data class RemoveHook(val id: String) : Setup
+
+    /** Reads the export at [path]; replies with `ImportSeen` and makes nothing yet. Without a [format] its columns tell. */
+    @Serializable
+    @SerialName("ReadImport")
+    data class ReadImport(val project: String, val path: String, val format: String? = null) : Setup
+
+    /** Makes the tasks of the export at [path]; replies with what came of it, in words. */
+    @Serializable
+    @SerialName("Import")
+    data class Import(val project: String, val path: String, val format: String) : Setup
 }
 
 @Serializable

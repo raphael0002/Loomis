@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,19 +33,24 @@ import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.parts.Alerts
-import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Hero
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
-import com.loomis.mobile.ui.parts.Prefs
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
+import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.StatusPill
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.press
@@ -58,153 +62,172 @@ import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.launch
 
+private enum class AccountOver { SignOut }
+
+/** The settings: this person's own things, how the app looks and calls on them, and the workspace's. */
 @Composable
-internal fun AccountSheet(prefs: Prefs, onClosed: () -> Unit) {
+internal fun AccountPage() {
+    val go = LocalGo.current
+    val session = LocalSession.current
+    val here = LocalHere.current
+    val sheets = remember { Sheets<AccountOver>() }
+    val gap = Modifier.padding(top = 24.dp)
+    SetupPage("Settings", ready = true) {
+        item("hero") {
+            Hero(session.me, session.workspaceName, onPicture = { go.open(Over.Portrait(workspace = false)) }) {
+                StatusPill(session.me.presence, session.said(here), Modifier.padding(top = 10.dp)) { go.open(Over.Status) }
+            }
+        }
+        item("you") {
+            Panel("You", gap) {
+                SheetRow("Profile", "Name, job title and working hours", mark = { Tile(Icons.Person, LoomisTheme.colors.info) }, onClick = go::profile)
+                SheetRow("Signed-in devices", "Where you are signed in", mark = { Tile(Icons.Screen, LoomisTheme.colors.info) }, onClick = go::devices)
+            }
+        }
+        item("look") { Appearance(gap) }
+        item("told") { Told(gap) }
+        item("workspace") { Workspace(gap) }
+        item("workspaces") { Workspaces(gap) }
+        item("app") { TheApp(gap) }
+        item("out") {
+            Panel(null, gap) {
+                SheetRow("Sign out", color = LoomisTheme.colors.bad.text, mark = { Tile(Icons.Leave, LoomisTheme.colors.bad) }) { sheets.show(AccountOver.SignOut) }
+            }
+        }
+    }
+    if (sheets.open != null) SignOutSheet(sheets::closed)
+}
+
+@Composable
+private fun SignOutSheet(onClosed: () -> Unit) {
+    val waiting = LocalSession.current.waiting
+    val actions = LocalActions.current
+    Confirm(
+        when (waiting) {
+            0 -> "Sign out of Loomis?"
+            1 -> "1 change is not sent yet"
+            else -> "$waiting changes are not sent yet"
+        },
+        if (waiting == 0) {
+            "This phone stops getting your notifications and calls until you sign in again."
+        } else {
+            "Signing out now loses what was not sent. To keep it, go online and wait a moment."
+        },
+        if (waiting == 0) "Sign out" else "Sign out anyway",
+        { actions.send(Call.SignOut) },
+        onClosed,
+    )
+}
+
+@Composable
+private fun Appearance(modifier: Modifier) {
+    val prefs = LocalPrefs.current
+    val haptics = LocalHaptics.current
+    Panel("Appearance", modifier) {
+        Segments(listOf(Look.System to "Like the phone", Look.Light to "Light", Look.Dark to "Dark"), prefs.look, { prefs.look = it }, Modifier.padding(6.dp))
+        SheetRow("Touch feedback", "A light tap when something is done", turned = prefs.haptics, mark = { Tile(Icons.Touch) }) {
+            prefs.haptics = !prefs.haptics
+            haptics.toggle(prefs.haptics)
+        }
+    }
+}
+
+/** What Loomis calls on this person for, and how. */
+@Composable
+private fun Told(modifier: Modifier) {
+    val go = LocalGo.current
+    val me = LocalSession.current.me.id
+    val prefs = LocalPrefs.current
+    val haptics = LocalHaptics.current
+    val loomis = LocalActions.current.loomis
+    val tone = LoomisTheme.colors.warn
+    Panel("Notifications and calls", modifier) {
+        LocalPhone.current.alerts?.let { alerts ->
+            SheetRow("Notifications", "Mentions, tasks and messages while Loomis is closed", turned = alerts.on, mark = { Tile(Icons.Bell, tone) }) {
+                haptics.toggle(!alerts.on)
+                alerts.turn(!alerts.on)
+            }
+        }
+        SheetRow("Email", "What you get when you have not read it here", mark = { Tile(Icons.Mail, tone) }) { go.open(Over.Email) }
+        val calls = loomis.calls.collectAsStateWithLifecycle().value
+        if (calls != null && loomis.chats.collectAsStateWithLifecycle().value?.voice == true) {
+            SheetRow("Let calls ring", calls.ringsFrom.said, mark = { Tile(Icons.Phone, tone) }) { go.open(Over.RingsFrom) }
+            val atOnce = prefs.turnsCameraOn(me)
+            SheetRow("Camera on without asking", "Otherwise you see yourself first", turned = atOnce, mark = { Tile(Icons.Camera, tone) }) {
+                haptics.toggle(!atOnce)
+                prefs.turnCameraOn(me, !atOnce)
+            }
+        }
+    }
+}
+
+/** The settings of the workspace that this person may open. */
+@Composable
+private fun Workspace(modifier: Modifier) {
+    val go = LocalGo.current
+    val session = LocalSession.current
+    val tone = LoomisTheme.colors.ok
+    Panel(session.workspaceName, modifier) {
+        if (session.offers.any { it != Offer.NewWorkspace }) {
+            SheetRow("Workspace settings", "Name, working time, days off, security", mark = { Tile(Icons.Settings, tone) }, onClick = go::workspace)
+        }
+        SheetRow("People", "Members, invitations and roles", mark = { Tile(Icons.People, tone) }, onClick = go::people)
+        SheetRow("Projects", "Their names, leads, dates and people", mark = { Tile(Icons.Projects, tone) }, onClick = go::projects)
+        if (session.setsRates) SheetRow("Rates", "What an hour of everyone costs and is billed at", mark = { Tile(Icons.Coins, tone) }, onClick = go::rates)
+        if (session.dresses) {
+            SheetRow("Files", "How much room they take, and what may be uploaded", mark = { Tile(Icons.Folder, tone) }, onClick = go::storage)
+            SheetRow("Workspace picture", "A picture or a shape", mark = { Tile(Icons.Pencil, tone) }) { go.open(Over.Portrait(workspace = true)) }
+        }
+        if (session.addsEmoji) SheetRow("Emoji", "Your workspace’s own", mark = { Tile(Icons.Smile, tone) }) { go.open(Over.OwnEmoji) }
+    }
+}
+
+/** The workspaces one is in, to switch between them. */
+@Composable
+private fun Workspaces(modifier: Modifier) {
     val go = LocalGo.current
     val session = LocalSession.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
-    val colors = LoomisTheme.colors
-    var asking by rememberSaveable { mutableStateOf(false) }
+    val makes = Offer.NewWorkspace in session.offers
+    if (session.workspaces.size < 2 && !makes) return
+    Panel("Your workspaces", modifier) {
+        session.workspaces.forEach { workspace ->
+            val here = workspace.id == session.workspace
+            SheetRow(workspace.name, chosen = here, leads = false, mark = { WorkspaceMark(workspace.mark, size = 36.dp) }, onClick = {
+                if (!here) {
+                    haptics.tick()
+                    actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
+                }
+            })
+        }
+        if (makes) SheetRow("New workspace", mark = { Tile(Icons.Plus) }) { go.open(Over.NewWorkspace) }
+    }
+}
+
+/** Its version, and the server it talks to. */
+@Composable
+private fun TheApp(modifier: Modifier) {
+    val go = LocalGo.current
+    val session = LocalSession.current
+    val loomis = LocalActions.current.loomis
+    val haptics = LocalHaptics.current
     val scope = rememberCoroutineScope()
     var looked by remember { mutableStateOf("Whether a newer Loomis is out") }
-    if (asking) {
-        return Confirm(
-            when (session.waiting) {
-                0 -> "Sign out of Loomis?"
-                1 -> "1 change is not sent yet"
-                else -> "${session.waiting} changes are not sent yet"
-            },
-            if (session.waiting == 0) {
-                "This phone stops getting your notifications and calls until you sign in again."
-            } else {
-                "Signing out now loses what was not sent. To keep it, go online and wait a moment."
-            },
-            if (session.waiting == 0) "Sign out" else "Sign out anyway",
-            { actions.send(Call.SignOut) },
-            onClosed,
-        )
-    }
-    Sheet(session.me.name, onClosed) { close ->
-        SheetRows {
-            SheetRow("Status", session.said(LocalHere.current), mark = { Avatar(session.me, size = 36.dp) }) {
-                go.open(Over.Status)
-                close()
+    Panel("App", modifier) {
+        SheetRow("Check for updates", looked, mark = { Tile(Icons.Refresh) }, leads = false) {
+            if (looked == LOOKING) return@SheetRow
+            haptics.tick()
+            looked = LOOKING
+            scope.launch {
+                val reply = loomis.call(Call.LookForUpdate)
+                val found = reply.read(Looked.serializer())
+                val newer = found?.newer
+                looked = reply.error ?: if (newer == null) "This is the newest one, ${found?.running}" else "Loomis ${newer.version} is out"
+                if (newer != null) go.open(Over.Update(newer))
             }
-            SheetRow("Your picture", if (session.me.picture == null) "People see your initials" else "Change or remove it") {
-                go.open(Over.Portrait(workspace = false))
-                close()
-            }
-            SheetRow("Your profile", "Name, working hours and signed-in devices") {
-                go.profile()
-                close()
-            }
-            if (session.dresses) {
-                SheetRow("Workspace picture", "A picture or a shape for ${session.workspaceName}") {
-                    go.open(Over.Portrait(workspace = true))
-                    close()
-                }
-                SheetRow("Files", "How much room they take, and what may be uploaded") {
-                    go.storage()
-                    close()
-                }
-            }
-            if (session.addsEmoji) {
-                SheetRow("Emoji", "Your workspace’s own emoji") {
-                    go.open(Over.OwnEmoji)
-                    close()
-                }
-            }
-            if (session.offers.any { it != Offer.NewWorkspace }) {
-                SheetRow("Workspace settings", "What ${session.workspaceName} is called, days off, security") {
-                    go.workspace()
-                    close()
-                }
-            }
-            SheetRow("People", "Members, invitations and roles") {
-                go.people()
-                close()
-            }
-            SheetRow("Projects", "Their names, leads, dates and people") {
-                go.projects()
-                close()
-            }
-            if (session.setsRates) {
-                SheetRow("Rates", "What an hour of everyone costs and is billed at") {
-                    go.rates()
-                    close()
-                }
-            }
-            session.workspaces.forEach { workspace ->
-                val here = workspace.id == session.workspace
-                SheetRow(workspace.name, chosen = here, mark = {
-                    WorkspaceMark(workspace.mark, size = 36.dp)
-                }) {
-                    if (!here) {
-                        haptics.tick()
-                        actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
-                    }
-                    close()
-                }
-            }
-            if (Offer.NewWorkspace in session.offers) {
-                SheetRow("New workspace", mark = { Box(Modifier.size(36.dp), Alignment.Center) { Icon(Icons.Plus, null) } }) {
-                    go.open(Over.NewWorkspace)
-                    close()
-                }
-            }
-            val set = { look: Look ->
-                haptics.toggle(look != Look.Light)
-                prefs.look = look
-            }
-            SheetRow("Dark mode", turned = colors.dark) { set(if (colors.dark) Look.Light else Look.Dark) }
-            SheetRow("Match the phone", "Dark when the phone is dark", turned = prefs.look == Look.System) {
-                set(if (prefs.look != Look.System) Look.System else if (colors.dark) Look.Dark else Look.Light)
-            }
-            SheetRow("Touch feedback", "A light tap when something is done", turned = prefs.haptics) {
-                prefs.haptics = !prefs.haptics
-                haptics.toggle(prefs.haptics)
-            }
-            LocalPhone.current.alerts?.let { alerts ->
-                SheetRow("Notifications", "Mentions, tasks and messages while Loomis is closed", turned = alerts.on) {
-                    haptics.toggle(!alerts.on)
-                    alerts.turn(!alerts.on)
-                }
-            }
-            val calls = actions.loomis.calls.collectAsStateWithLifecycle().value
-            if (calls != null && actions.loomis.chats.collectAsStateWithLifecycle().value?.voice == true) {
-                SheetRow("Let calls ring", calls.ringsFrom.said) {
-                    go.open(Over.RingsFrom)
-                    close()
-                }
-                val atOnce = prefs.turnsCameraOn(session.me.id)
-                SheetRow("Turn my camera on without asking", "Otherwise you see yourself first", turned = atOnce) {
-                    haptics.toggle(!atOnce)
-                    prefs.turnCameraOn(session.me.id, !atOnce)
-                }
-            }
-            SheetRow("Email", "What you get when you have not read it here") {
-                go.open(Over.Email)
-                close()
-            }
-            SheetRow("Check for updates", looked) {
-                if (looked == LOOKING) return@SheetRow
-                haptics.tick()
-                looked = LOOKING
-                scope.launch {
-                    val reply = actions.loomis.call(Call.LookForUpdate)
-                    val found = reply.read(Looked.serializer())
-                    val newer = found?.newer
-                    looked = reply.error ?: "This is the newest one, ${found?.running}"
-                    if (newer != null) {
-                        go.open(Over.Update(newer))
-                        close()
-                    }
-                }
-            }
-            SheetRow("Server", session.server.substringAfter("://"), session.link.said, onClick = null)
-            SheetRow("Sign out", color = colors.bad.text) { asking = true }
         }
+        SheetRow("Server", session.server.substringAfter("://"), end = session.link.said, mark = { Tile(Icons.Server) }, onClick = null)
     }
 }
 

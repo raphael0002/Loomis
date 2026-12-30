@@ -7,7 +7,7 @@ use domain::{
     MembershipStatus, MilestoneKind, ProjectId, REACTIONS, StatusCategory, Target, UserId,
     WorkflowStateId, can, can_change_file, can_create_project, can_delete_comment,
     can_edit_comment, can_track_time, due_as, has_copies, health, leaf_progress, opens_outside,
-    progress_percent, progress_step, shown_health,
+    progress_percent, progress_step, shown_health, urgency,
 };
 use protocol::{AttachmentRow, IssueRow, LabelRow, MessageRow, ProjectRow, StateRow};
 
@@ -15,8 +15,8 @@ use crate::{
     message::{
         Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Looking,
         Options, Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData,
-        ReactionCount, Screen, SearchHits, Showing, State, Task, TaskData, TaskFile, TaskGroup,
-        TasksData,
+        ReactionCount, Screen, SearchHits, Showing, State, Task, TaskChanged, TaskData, TaskFile,
+        TaskGroup, TasksData,
     },
     rich::Texts,
 };
@@ -322,6 +322,8 @@ impl<'a> View<'a> {
             project: project_ref(project),
             state: state_of(state),
             priority: issue.priority,
+            pressing: urgency(issue.priority, self.finished(issue), issue.due, self.today)
+                .is_some_and(|urgency| urgency.pressing),
             assignee: issue.assignee.and_then(|user| self.person(user)),
             labels: issue
                 .labels
@@ -466,6 +468,7 @@ impl<'a> View<'a> {
     fn project(&self, id: ProjectId) -> Option<ProjectData> {
         let row = self.model.project(id)?;
         let showing = self.showing(id);
+        let within = self.within(id, &showing);
         Some(ProjectData {
             today: self.today,
             card: self.card(row),
@@ -477,7 +480,7 @@ impl<'a> View<'a> {
                     tasks: self
                         .column(state.id)
                         .into_iter()
-                        .filter(|issue| self.shows(&showing, issue))
+                        .filter(|issue| within(issue.id) && self.shows(&showing, issue))
                         .filter_map(|issue| self.task(issue))
                         .collect(),
                 })
@@ -545,8 +548,30 @@ impl<'a> View<'a> {
             comments_loaded: history.is_some(),
             news: history.is_some() && !self.model.unread_about(id).is_empty(),
             older_comments: history.is_some_and(client::History::has_older),
+            changes: history.map_or_else(Vec::new, |history| self.changes(history)),
+            older_changes: history.is_some_and(|history| !history.complete),
             can_comment: self.may(issue.project, issue.assignee, Action::Comment),
         })
+    }
+
+    fn changes(&self, history: &client::History) -> Vec<TaskChanged> {
+        let mut changes: Vec<_> = (history.activity.iter())
+            .filter_map(|row| {
+                let who = row.actor.and_then(|user| self.person(user));
+                Some(TaskChanged {
+                    name: match (&who, row.actor) {
+                        (Some(who), _) => who.name.clone(),
+                        (None, Some(_)) => "Former member".to_owned(),
+                        (None, None) => "An integration".to_owned(),
+                    },
+                    who,
+                    did: self.model.told(row, self.today)?,
+                    at_ms: row.at_ms,
+                })
+            })
+            .collect();
+        changes.reverse();
+        changes
     }
 
     fn comments(&self, issue: &IssueRow) -> Vec<Comment> {

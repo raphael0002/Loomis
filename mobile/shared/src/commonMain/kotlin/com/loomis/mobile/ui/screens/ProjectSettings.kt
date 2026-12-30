@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +49,8 @@ import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.ProjectMark
@@ -58,6 +60,7 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Square
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
@@ -65,7 +68,6 @@ import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.firstDay
 import com.loomis.mobile.ui.parts.label
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.planDay
 import com.loomis.mobile.ui.parts.rememberOnce
@@ -82,6 +84,7 @@ private sealed interface SettingsOver {
     data object Start : SettingsOver
     data object Target : SettingsOver
     data object Add : SettingsOver
+    data object Import : SettingsOver
     data class Role(val who: Teammate) : SettingsOver
     data class Out(val who: Teammate) : SettingsOver
     data object Archive : SettingsOver
@@ -111,17 +114,21 @@ internal fun ProjectsPage() {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("title") { Text("Projects", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
-                items(shown.projects, { it.project.id }) { card ->
-                    LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }, moves()) { ProjectMark(card.project) }
+                itemsIndexed(shown.projects, { _, card -> card.project.id }) { at, card ->
+                    PanelRow(at, shown.projects.size, moves().padding(horizontal = 20.dp)) {
+                        LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }) { ProjectMark(card.project) }
+                    }
                 }
                 if (shown.projects.isEmpty()) item("none") { Quiet("Projects you are added to show up here.", Modifier.padding(horizontal = 20.dp), 15f) }
                 if (shown.archived.isEmpty()) return@LazyColumn
-                item("archived") { Heading("Archived", moves().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 4.dp), count = shown.archived.size) }
-                items(shown.archived, { it.id }) { project ->
-                    LinkRow(project.name, "Bring it back", {
-                        haptics.confirm()
-                        actions.send(Call.EditProject(project.id, ProjectChange.Archived(false)), "Restored ${project.name}")
-                    }, moves()) { ProjectMark(project) }
+                item("archived") { Heading("Archived", moves().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp), count = shown.archived.size) }
+                itemsIndexed(shown.archived, { _, one -> one.id }) { at, project ->
+                    PanelRow(at, shown.archived.size, moves().padding(horizontal = 20.dp)) {
+                        LinkRow(project.name, "Bring it back", {
+                            haptics.confirm()
+                            actions.send(Call.EditProject(project.id, ProjectChange.Archived(false)), "Restored ${project.name}")
+                        }) { ProjectMark(project) }
+                    }
                 }
             }
         }
@@ -161,12 +168,14 @@ internal fun SettingsPage(project: String) {
                     }
                 }
                 if (data.team.isEmpty()) item("nobody") { Quiet("Nobody is in it yet.", size = 15f) }
-                items(data.team, { it.person.id }) { one ->
-                    val row = moves().layoutOut(20.dp)
-                    if (data.canManage) {
-                        LinkRow(one.person.name, one.role.name, { sheets.show(SettingsOver.Role(one)) }, row) { Avatar(one.person, size = 40.dp) }
-                    } else {
-                        Column(row.padding(horizontal = 8.dp)) { SheetRow(one.person.name, one.role.name, mark = { Avatar(one.person, size = 40.dp) }, onClick = null) }
+                itemsIndexed(data.team, { _, one -> one.person.id }) { at, one ->
+                    PanelRow(at, data.team.size, moves()) {
+                        SheetRow(one.person.name, one.role.name, mark = { Avatar(one.person, size = 40.dp) }, onClick = if (data.canManage) ({ sheets.show(SettingsOver.Role(one)) }) else null)
+                    }
+                }
+                if (data.canImport) item("import") {
+                    Panel(null, moves().padding(top = 24.dp)) {
+                        SheetRow("Import tasks", "From Jira, Linear or a spreadsheet", mark = { Tile(Icons.Rows) }) { sheets.show(SettingsOver.Import) }
                     }
                 }
                 if (data.canManage) item("end") { WideButton("Archive project", { sheets.show(SettingsOver.Archive) }, Modifier.padding(top = 28.dp), outline = true) }
@@ -191,7 +200,7 @@ private fun Facts(data: SettingsData, sheets: Sheets<SettingsOver>) {
         val who = if (data.private) " Only the people in it can open it." else ""
         val change = if (data.canManage || data.archived) "" else " Admins and the lead can change it."
         Quiet("Its tasks are numbered ${data.project.key}-1 and on.$who$change", Modifier.padding(bottom = 8.dp))
-        Column(Modifier.layoutOut(12.dp)) {
+        Panel(null, Modifier.padding(top = 6.dp)) {
             Fact("Name", data.project.name, SettingsOver.Name)
             Fact("Colour", color, SettingsOver.Color)
             Fact("Lead", data.lead?.name ?: "No lead", SettingsOver.Lead)
@@ -250,6 +259,7 @@ private fun SettingsSheets(data: SettingsData, sheets: Sheets<SettingsOver>) {
             }
             close()
         }
+        SettingsOver.Import -> ImportSheet(project, sheets::closed)
         is SettingsOver.Role -> RoleSheet(project, sheet.who, { sheets.show(SettingsOver.Out(sheet.who)) }, sheets::closed)
         is SettingsOver.Out -> LeaveSheet(project, sheet.who.person, sheets::closed)
         SettingsOver.Archive -> Confirm("Archive $name?", "Nobody sees it in their list any more. Its tasks and time are kept, and you can restore it later.", "Archive project", {

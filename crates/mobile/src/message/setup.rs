@@ -1,7 +1,7 @@
 //! The settings: this person's own, the workspace's, who may sign in, and what else posts there.
 use client::Makers;
-use domain::{Day, ProjectId, WebhookId};
-use protocol::{AuditKind, Provider, WebhookKind};
+use domain::{Day, ProjectId, UserId, WebhookId};
+use protocol::{AuditCount, AuditKind, Provider, WebhookKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -70,6 +70,15 @@ pub enum Setup {
         text: String,
         #[serde(default)]
         before: Option<Uuid>,
+        /// Only what this person did.
+        #[serde(default)]
+        person: Option<UserId>,
+        /// Only what was done from this address.
+        #[serde(default)]
+        ip: Option<String>,
+        /// Only entries from here on, in milliseconds since 1970.
+        #[serde(default)]
+        from_ms: Option<i64>,
     },
     /// Posts a project's task updates to the channel behind an address.
     ConnectHook {
@@ -80,6 +89,43 @@ pub enum Setup {
     RemoveHook {
         id: WebhookId,
     },
+    /// Reads the export at `path`; replies with `ImportSeen` and makes nothing yet.
+    ReadImport {
+        project: ProjectId,
+        path: String,
+        /// `domain::ImportFormat::name`; without one its columns tell.
+        #[serde(default)]
+        format: Option<String>,
+    },
+    /// Makes the tasks of the export at `path`; replies with what came of it, in words.
+    Import {
+        project: ProjectId,
+        path: String,
+        format: String,
+    },
+}
+
+/// What an export would make.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSeen {
+    pub format: String,
+    pub tasks: usize,
+    /// The titles of the first few.
+    pub first: Vec<String>,
+    /// The statuses of the project that get some.
+    pub lands: Vec<ImportLands>,
+    /// "Row 3 has no title and will be left out."
+    pub left_out: Option<String>,
+    /// Why there is nothing to import.
+    pub problem: Option<String>,
+}
+
+/// How many tasks go to the status with this name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportLands {
+    pub name: String,
+    pub tasks: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +256,8 @@ pub struct SignedInOn {
 pub struct AuditLog {
     pub entries: Vec<Audited>,
     pub more: bool,
+    /// How many of each kind there are; with the newest entries only.
+    pub counts: Vec<AuditCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +269,13 @@ pub struct Audited {
     /// Whoever did it is not in the workspace any more; without them and `by` nobody was signed in.
     pub left: bool,
     pub what: String,
+    pub kind: AuditKind,
     /// Empty when it was not done from a named device.
     pub device: String,
+    /// "Loomis 0.4.0 on Windows"; empty when unknown.
+    pub app: String,
+    pub ip: Option<String>,
+    /// What the person had signed in with.
+    pub provider: Option<Provider>,
+    pub session: Option<Uuid>,
 }

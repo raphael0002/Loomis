@@ -112,10 +112,29 @@ enum class AuditKind {
     /** Asked for, it finds the sign-ins too. */
     @SerialName("security")
     Security,
+
+    /** Projects, tasks, rates and connections that were taken away, brought back or changed. */
+    @SerialName("work")
+    Work,
+
+    @SerialName("sign_in")
+    SignIn,
+
+    /** A kind from a newer server. */
+    @SerialName("unknown")
+    Unknown,
 }
 
 @Serializable
-data class AuditLog(val entries: List<Audited>, val more: Boolean)
+data class AuditCount(val kind: AuditKind, val count: Long)
+
+@Serializable
+data class AuditLog(
+    val entries: List<Audited>,
+    val more: Boolean,
+    /** How many of each kind there are; with the newest entries only. */
+    val counts: List<AuditCount> = emptyList(),
+)
 
 @Serializable
 data class Audited(
@@ -125,6 +144,31 @@ data class Audited(
     /** Whoever did it is not in the workspace any more; without them and [by] nobody was signed in. */
     val left: Boolean,
     val what: String,
+    val kind: AuditKind = AuditKind.Unknown,
     /** Empty when it was not done from a named device. */
     val device: String,
+    /** "Loomis 0.4.0 on Windows"; empty when unknown. */
+    val app: String = "",
+    val ip: String? = null,
+    /** What the person had signed in with. */
+    val provider: Provider? = null,
+    val session: String? = null,
 )
+
+/** What an export would make. */
+@Serializable
+data class ImportSeen(
+    val format: String,
+    val tasks: Int,
+    /** The titles of the first few. */
+    val first: List<String>,
+    /** The statuses of the project that get some. */
+    val lands: List<ImportLands>,
+    /** "Row 3 has no title and will be left out." */
+    val leftOut: String? = null,
+    /** Why there is nothing to import. */
+    val problem: String? = null,
+)
+
+@Serializable
+data class ImportLands(val name: String, val tasks: Int)

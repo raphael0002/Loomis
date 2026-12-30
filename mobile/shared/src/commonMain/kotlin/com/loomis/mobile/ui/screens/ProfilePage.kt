@@ -19,20 +19,23 @@ import com.loomis.mobile.core.ProfileChange
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Setup
 import com.loomis.mobile.ui.model.ProfileData
-import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.Hero
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.StatusPill
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.clockTime
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.hm
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 
@@ -65,38 +68,45 @@ internal fun ProfilePage() {
     Watch(Screen.Profile)
     val go = LocalGo.current
     val data by LocalActions.current.loomis.profile.collectAsStateWithLifecycle()
+    val session = LocalSession.current
+    val here = LocalHere.current
     val sheets = remember { Sheets<ProfileOver>() }
-    SetupPage("Your profile", ready = data != null) {
+    SetupPage(null, ready = data != null) {
         val shown = data ?: return@SetupPage
+        item("hero") {
+            Hero(session.me.copy(name = shown.name), listOf(shown.title, session.workspaceName).filter { it.isNotEmpty() }.joinToString(" at "), size = 104.dp, onPicture = { go.open(Over.Portrait(workspace = false)) }) {
+                StatusPill(session.me.presence, session.said(here), Modifier.padding(top = 10.dp)) { go.open(Over.Status) }
+            }
+        }
         item("who") { Who(shown, sheets) }
         item("hours") { Hours(shown, sheets) }
         item("devices") {
-            Column(Modifier.padding(top = 20.dp).layoutOut(12.dp)) { SheetRow("Signed-in devices", "Where you are signed in, and signing out there") { go.devices() } }
+            Panel("Safety", Modifier.padding(top = 24.dp)) { SheetRow("Signed-in devices", "Where you are signed in, and signing out there", mark = { Tile(Icons.Screen) }) { go.devices() } }
         }
     }
     data?.let { ProfileSheets(it, sheets) }
 }
 
 @Composable
-private fun Who(data: ProfileData, sheets: Sheets<ProfileOver>) = Column(Modifier.layoutOut(12.dp)) {
-    SheetRow("Name", end = data.name) { sheets.show(ProfileOver.Name) }
-    SheetRow("Job title", end = data.title.ifEmpty { "Add" }) { sheets.show(ProfileOver.Title) }
-    SheetRow("Email", data.email, onClick = null)
+private fun Who(data: ProfileData, sheets: Sheets<ProfileOver>) = Panel("About you", Modifier.padding(top = 24.dp)) {
+    SheetRow("Name", end = data.name, mark = { Tile(Icons.Person) }) { sheets.show(ProfileOver.Name) }
+    SheetRow("Job title", end = data.title.ifEmpty { "Add" }, mark = { Tile(Icons.Tag) }) { sheets.show(ProfileOver.Title) }
+    SheetRow("Email", data.email, mark = { Tile(Icons.Mail) }, onClick = null)
 }
 
 @Composable
-private fun Hours(data: ProfileData, sheets: Sheets<ProfileOver>) = Column {
+private fun Hours(data: ProfileData, sheets: Sheets<ProfileOver>) {
     val full = LocalHere.current.fullDay
-    Heading("Working hours", Modifier.padding(top = 24.dp, bottom = 4.dp))
-    Column(Modifier.layoutOut(12.dp)) {
+    Panel("Working hours", Modifier.padding(top = 24.dp)) {
         SheetRow(
             "Agreed week",
             if (data.canSetWeek) "Used for your timesheet and planned work" else "Someone who manages members sets it",
             end = weekWords(data.weekMinutes),
+            mark = { Tile(Icons.Calendar) },
             onClick = if (data.canSetWeek) ({ sheets.show(ProfileOver.Week) }) else null,
         )
-        SheetRow("Usual day", "Teammates see it before they write to you", end = dayWords(data.starts, data.ends, full)) { sheets.show(ProfileOver.Hours) }
-        SheetRow("Time zone", "The same for the whole workspace", end = zoneWords(data.zone), onClick = null)
+        SheetRow("Usual day", "Teammates see it before they write to you", end = dayWords(data.starts, data.ends, full), mark = { Tile(Icons.Clock) }) { sheets.show(ProfileOver.Hours) }
+        SheetRow("Time zone", "The same for the whole workspace", end = zoneWords(data.zone), mark = { Tile(Icons.Today) }, onClick = null)
     }
 }
 

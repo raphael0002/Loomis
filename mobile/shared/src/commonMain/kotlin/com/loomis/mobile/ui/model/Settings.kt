@@ -26,6 +26,8 @@ data class SettingsData(
     /** Everyone else who can be put in it, by name. */
     val others: List<Person>,
     val canManage: Boolean,
+    /** Whether this person can bring tasks from another tracker into it. */
+    val canImport: Boolean = false,
 )
 
 @Serializable

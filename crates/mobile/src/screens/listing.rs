@@ -1,7 +1,7 @@
 //! The tasks of a project as a list, and which of them the list and the board show.
 use domain::{
-    Facets, Grouping, MembershipStatus, MilestoneId, MilestoneKind, Priority, ProjectId, Ranked,
-    priority_rank,
+    Facets, Grouping, IssueId, MembershipStatus, MilestoneId, MilestoneKind, Priority, ProjectId,
+    Ranked, priority_rank,
 };
 use protocol::{CycleRow, IssueRow, ViewRow};
 
@@ -58,11 +58,23 @@ impl View<'_> {
             && any_of(&showing.sprints, &issue.cycle)
     }
 
+    /// Which tasks of the project are in the week or month that shows.
+    pub(super) fn within(
+        &self,
+        project: ProjectId,
+        showing: &Showing,
+    ) -> impl Fn(IssueId) -> bool + use<> {
+        let period = showing.period;
+        let tasks = period.map(|period| self.model.tasks_in(project, period, showing.count_by));
+        move |id| tasks.as_ref().is_none_or(|tasks| tasks.contains(&id))
+    }
+
     fn groups(&self, id: ProjectId, showing: &Showing) -> Vec<ListGroup> {
+        let within = self.within(id, showing);
         let all = self.all_issues(id).iter().copied();
         let mut issues: Vec<_> = all
             .filter(|issue| !issue.triage && (showing.archived || !issue.archived))
-            .filter(|issue| self.shows(showing, issue))
+            .filter(|issue| within(issue.id) && self.shows(showing, issue))
             .collect();
         issues.sort_by(|a, b| showing.order.compare(&ranked(a), &ranked(b)));
         let group = |name: &str, holds: &dyn Fn(&IssueRow) -> bool| ListGroup {

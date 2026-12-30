@@ -165,7 +165,7 @@ internal fun ChatsScreen(place: Place) {
     TabPage("Chat", loaded = session.loaded, fresh = activity) {
         item("views") {
             Segments(
-                listOf(View.All to "All", View.Unread to numbered("Unread", news.size), View.Activity to numbered("Activity", session.unread)),
+                listOf(View.All to "All", View.Unread to numbered("Unread", news.size), View.Activity to numbered("Notifications", session.unread)),
                 if (activity) View.Activity else if (fresh) View.Unread else View.All,
                 {
                     place.activity = it == View.Activity

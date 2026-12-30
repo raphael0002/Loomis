@@ -178,17 +178,18 @@ internal fun SheetRow(
     text: String,
     detail: String? = null,
     end: String? = null,
-    chosen: Boolean = false,
+    chosen: Boolean? = null,
     turned: Boolean? = null,
     color: Color = LoomisTheme.colors.text,
     mark: (@Composable () -> Unit)? = null,
+    leads: Boolean = LocalPanel.current && turned == null && chosen == null && color == LoomisTheme.colors.text,
     onClick: (() -> Unit)?,
 ) {
     val colors = LoomisTheme.colors
     val acts = when {
         onClick == null -> Modifier.semantics(mergeDescendants = true) { }
         turned != null -> Modifier.tap(onClick, Corners.Control, role = Role.Switch).semantics { toggleableState = ToggleableState(turned) }
-        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen }
+        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen == true }
     }
     Row(
         Modifier.fillMaxWidth().then(acts).heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -204,7 +205,8 @@ internal fun SheetRow(
         }
         if (end != null) Text(end, if (said) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
         if (turned != null) Knob(turned)
-        if (chosen) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
+        if (chosen == true) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
+        if (leads && onClick != null) Icon(Icons.Next, null, Modifier.size(15.dp), tint = colors.faint)
     }
 }
 

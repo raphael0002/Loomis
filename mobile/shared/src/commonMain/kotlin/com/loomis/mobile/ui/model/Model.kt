@@ -118,6 +118,8 @@ data class Task(
     val project: ProjectRef,
     val state: State,
     val priority: Priority,
+    /** Its priority and its date ask for work on it now. */
+    val pressing: Boolean = false,
     val assignee: Person? = null,
     val labels: List<Label>,
     val due: Int? = null,
@@ -285,11 +287,25 @@ data class Showing(
     val milestones: List<String?> = emptyList(),
     val releases: List<String?> = emptyList(),
     val sprints: List<String?> = emptyList(),
+    /** Only the tasks of this week or month. */
+    val period: Period? = null,
+    val countBy: CountBy = CountBy.Due,
     val archived: Boolean = false,
     val group: GroupBy = GroupBy.Status,
     val order: Order = Order.Manual,
     val saved: String? = null,
 )
+
+/** A week from its Monday, or a month from its first day. */
+@Serializable
+data class Period(val every: Every, val first: Int)
+
+@Serializable
+enum class Every { Week, Month }
+
+/** The day of a task that puts it in a [Period]: when it is due, every day from its start to then, or when it was made. */
+@Serializable
+enum class CountBy { Due, Plan, Made }
 
 @Serializable
 enum class GroupBy { Status, Milestone, Release, Assignee, Priority, None }
@@ -418,7 +434,15 @@ data class TaskData(
     val sprint: SprintRef? = null,
     /** Whether it waits on triage. */
     val triage: Boolean = false,
+    /** What happened to it, newest first. */
+    val changes: List<TaskChanged> = emptyList(),
+    /** The server has more of them than it sent. */
+    val olderChanges: Boolean = false,
 )
+
+/** One change of a task, in words: "moved it from Todo to In progress". Without [who] an integration did it, or someone who left. */
+@Serializable
+data class TaskChanged(val who: Person? = null, val name: String, val did: String, val atMs: Long)
 
 /** How one task belongs to another: it is a step of it, waits for it, or holds it up. */
 enum class Tie { Parent, WaitsFor, Blocks }

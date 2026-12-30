@@ -243,6 +243,8 @@ private fun ScreenRow(title: String, about: String, live: Boolean, act: String, 
 private fun Watched(seat: Seat, tall: Dp) {
     val go = LocalGo.current
     val calling = LocalCalling.current
+    val own by calling.own.collectAsStateWithLifecycle()
+    val sounding by calling.sounding.collectAsStateWithLifecycle()
     val films by calling.films.collectAsStateWithLifecycle()
     val user = seat.person.id
     Box(Modifier.fillMaxWidth().height(tall).clip(Corners.Card).background(Color.Black).press({ go.watch(user) }, Corners.Card, label = "Show it on the whole phone")) {
@@ -251,6 +253,10 @@ private fun Watched(seat: Seat, tall: Dp) {
         films[Reel(user, Show.Screen)]?.Picture(whole = true, Modifier.fillMaxSize())
         FilmName("${seat.person.first}’s screen", Modifier.align(Alignment.BottomStart).padding(10.dp))
         Row(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+            if (user in sounding) {
+                val off = own?.hushed?.contains(user) == true
+                FilmAction(if (off) Icons.SoundOff else Icons.Sound, if (off) "Turn its sound on" else "Turn its sound off") { calling.hush(user, !off) }
+            }
             FilmAction(Icons.Expand, "Show it on the whole phone") { go.watch(user) }
             FilmAction(Icons.Close, "Stop watching") { calling.watch(user, false) }
         }
@@ -268,6 +274,7 @@ internal fun WatchPage(user: String) {
     val phone = LocalPhone.current
     val films by calling.films.collectAsStateWithLifecycle()
     val own by calling.own.collectAsStateWithLifecycle()
+    val sounding by calling.sounding.collectAsStateWithLifecycle()
     val voices by LocalActions.current.loomis.openVoices.collectAsStateWithLifecycle()
     val watched = own?.watches?.contains(user) == true
     LaunchedEffect(watched) { if (!watched) go.leaveWatch() }
@@ -284,6 +291,10 @@ internal fun WatchPage(user: String) {
             Row(Modifier.fillMaxWidth().background(OnFilm).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(Icons.Back, "Back to the call", go::leaveWatch, tint = Color.White)
                 Text("$name’s screen", Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() }, Color.White, style = type(17f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (user in sounding) {
+                    val off = own?.hushed?.contains(user) == true
+                    IconAction(if (off) Icons.SoundOff else Icons.Sound, if (off) "Turn its sound on" else "Turn its sound off", { calling.hush(user, !off) }, tint = Color.White)
+                }
                 TextAction("Stop watching", { calling.watch(user, false) }, color = Color.White, size = 15f)
             }
         }

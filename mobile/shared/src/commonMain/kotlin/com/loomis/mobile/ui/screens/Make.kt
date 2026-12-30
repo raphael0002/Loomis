@@ -1,10 +1,13 @@
 package com.loomis.mobile.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -13,40 +16,46 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Priority
+import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.Draft
+import com.loomis.mobile.ui.parts.FactRow
+import com.loomis.mobile.ui.parts.FactSign
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FieldPicker
 import com.loomis.mobile.ui.parts.Form
-import com.loomis.mobile.ui.parts.Group
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.PriorityBars
+import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
-import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.among
-import com.loomis.mobile.ui.parts.clockTime
+import com.loomis.mobile.ui.parts.dueAt
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
-import com.loomis.mobile.ui.parts.likelyDays
+import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.soft
+import com.loomis.mobile.ui.parts.target
 import com.loomis.mobile.ui.theme.LocalHaptics
-import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
 import kotlin.math.min
@@ -104,7 +113,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
     val data by actions.loomis.compose.collectAsStateWithLifecycle()
-    var more by rememberSaveable { mutableStateOf(false) }
+    var placing by rememberSaveable { mutableStateOf(false) }
     var field by rememberSaveable { mutableStateOf<Field?>(null) }
     var making by rememberSaveable { mutableStateOf(false) }
     val offer = data ?: return Loading()
@@ -144,47 +153,21 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
         MainButton("Add task", ::create, enabled = !sending.busy)
     }) {
         Plain(draft.title, { draft = draft.copy(title = it) }, "What needs doing?", type(22f, Medium, -0.02f), Modifier.padding(vertical = 4.dp), onDone = ::create)
-        Group("Project") {
-            offer.projects.forEach { (project) ->
-                ChipButton(project.name, project.id == chosen.project.id, { draft = draft.copy(project = chosen.project.id).into(project.id) }, color = LoomisTheme.colors.chosen(project.color))
-            }
+        Plain(draft.details, { draft = draft.copy(details = it) }, "Add details", type(16f), Modifier.soft())
+        Panel(null) {
+            val state = options.states.find { it.id == fields.state } ?: options.states.firstOrNull()
+            FactRow("Project", chosen.project.name, if (offer.projects.size > 1) ({ placing = true }) else null) { ProjectMark(chosen.project) }
+            FactRow("Assignee", options.people.find { it.id == who }?.let { if (it.id == session.me.id) "Me" else it.name } ?: "Nobody", { field = Field.Assignee }) { Avatar(options.people.find { it.id == who }, size = 24.dp) }
+            if (options.canPlan) FactRow("Due", fields.due?.let { dueAt(it, fields.dueMinute, here) } ?: "No date", { field = Field.Due }) { FactSign(Icons.Calendar) }
+            FactRow("Priority", fields.priority.label, { field = Field.Priority }) { PriorityBars(fields.priority) }
+            if (state != null) FactRow("Status", state.name, { field = Field.Status }) { StatusMark(state) }
+            FactRow("Labels", options.labels.filter { it.id in fields.labels }.joinToString { it.name }.ifEmpty { "None" }, { field = Field.Labels }) { FactSign(Icons.Tag) }
         }
-        if (options.canPlan) Group("Due") {
-            val days = likelyDays(today).filter { it.second != today + 14 }
-            days.forEach { (name, day) -> ChipButton(name, fields.due == day, { set(fields.copy(due = day)) }) }
-            val other = fields.due?.takeIf { day -> days.none { it.second == day } }
-            ChipButton(other?.let { shortDay(it, today) } ?: "Another date", other != null, { field = Field.Due })
-            ChipButton("No date", fields.due == null, { set(fields.copy(due = null, dueMinute = null)) })
-            val minute = fields.dueMinute
-            ChipButton(minute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Add a time", minute != null, { field = Field.Due })
-        }
-        Group("Who") {
-            val me = session.me.id
-            options.people.sortedByDescending { it.id == me }.forEach { person ->
-                ChipButton(if (person.id == me) "Me" else person.among(options.people), who == person.id, { set(fields.copy(assignee = person.id)) })
-            }
-            ChipButton("Nobody", who == null, { set(fields.copy(assignee = null)) })
-        }
-        if (more) {
-            Group("How urgent") {
-                Priority.entries.forEach { ChipButton(if (it == Priority.None) "Not said" else it.label, fields.priority == it, { set(fields.copy(priority = it)) }) }
-            }
-            Group("Status and labels") {
-                val state = options.states.find { it.id == fields.state }
-                ChipButton(state?.name ?: "Status", state != null, { field = Field.Status })
-                val labels = options.labels.filter { it.id in fields.labels }
-                if (options.labels.isNotEmpty()) ChipButton(labels.joinToString { it.name }.ifEmpty { "Labels" }, labels.isNotEmpty(), { field = Field.Labels })
-            }
-            Plain(
-                draft.details,
-                { draft = draft.copy(details = it) },
-                "Add details",
-                type(16f),
-                Modifier.soft(),
-            )
-        } else {
-            TextAction("Add urgency, labels or details", { more = true }, Modifier.offset(x = (-12).dp))
-        }
+    }
+    if (placing) {
+        Picker("Which project?", offer.projects.map { (project) -> Option(project.id, project.name) { ProjectMark(project) } }, setOf(chosen.project.id), {
+            draft = draft.copy(project = chosen.project.id).into(it)
+        }, { placing = false })
     }
     if (making) return NewLabelSheet(chosen.project.id, options.labels.size, { set(fields.copy(labels = fields.labels + it)) }) { making = false }
     field?.let { FieldPicker(it, options, today, fields, ::set, { making = true }) { field = null } }
@@ -201,6 +184,7 @@ private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit
     val data by actions.loomis.tasks.collectAsStateWithLifecycle()
     val opened by actions.loomis.openTasks.collectAsStateWithLifecycle()
     var dating by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
     // The one it was opened from stands first, also when it is someone else's.
     val first = remember { draft.task }
     first?.let { Watch(Screen.Task(it)) }
@@ -223,21 +207,16 @@ private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit
         }, enabled = task != null && !sending.busy)
     }) {
         Stepper(draft.minutes) { draft = draft.copy(minutes = it) }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            listOf(15, 30, 60, 120, 240).forEach { ChipButton(target(it).takeIf { _ -> it >= 60 } ?: "$it min", draft.minutes == it, { draft = draft.copy(minutes = it) }) }
+        }
         if (tasks.isEmpty()) {
             if (data == null || first != null) Loading() else Quiet("You have no open task to log time on. Open a task and log it from there.", size = 15f)
         } else {
-            Group("Task") {
-                tasks.forEach { ChipButton(it.title, it.id == task?.id, { draft = draft.copy(task = it.id) }, Modifier.widthIn(max = 280.dp), LoomisTheme.colors.chosen(it.project.color)) }
+            Panel(null) {
+                FactRow("Task", task?.title ?: "Choose one", if (tasks.size > 1) ({ choosing = true }) else null) { if (task != null) ProjectMark(task.project) else FactSign(Icons.Tasks) }
+                FactRow("Day", pastDay(day, here.today), { dating = true }) { FactSign(Icons.Calendar) }
             }
-        }
-        Group("Quick amounts") {
-            listOf(30, 60, 120, 240).forEach { ChipButton(hm(it), draft.minutes == it, { draft = draft.copy(minutes = it) }) }
-        }
-        Group("Day") {
-            ChipButton("Today", day == here.today, { draft = draft.copy(day = here.today) })
-            ChipButton("Yesterday", day == here.today - 1, { draft = draft.copy(day = here.today - 1) })
-            val other = day.takeIf { it < here.today - 1 }
-            ChipButton(other?.let { shortDay(it, here.today) } ?: "Another day", other != null, { dating = true })
         }
         Plain(
             draft.note,
@@ -246,6 +225,9 @@ private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit
             type(16f),
             Modifier.soft(),
         )
+    }
+    if (choosing) {
+        Picker("Which task?", tasks.map { Option(it.id, it.title, "${it.key}, ${it.project.name}") { ProjectMark(it.project) } }, setOfNotNull(task?.id), { draft = draft.copy(task = it) }, { choosing = false })
     }
     if (dating) DaySheet("Which day?", day, here.today, { draft = draft.copy(day = it) }, { dating = false }, past = true)
 }
