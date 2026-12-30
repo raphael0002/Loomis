@@ -1,10 +1,8 @@
-//! Milestones & releases (G then E): what the open project works towards and what it ships. Each
-//! opens to its tasks; whoever manages the project makes, changes and archives them here.
+//! Milestones & releases (G then E): what the open project works towards and what it ships. The
+//! list is at the left and the chosen one with its tasks at the right; whoever manages the project
+//! makes, changes and archives them here.
 use crate::ui::Clickable as _;
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{collections::HashMap, rc::Rc};
 
 use domain::{Day, IssueId, MilestoneId, MilestoneKind, ProjectId, Reach, milestone_reach};
 use gpui_kit::{
@@ -13,6 +11,7 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     div,
     prelude::*,
+    relative,
 };
 use protocol::MilestoneRow;
 
@@ -21,7 +20,12 @@ use super::{
     people::kit as form,
     planning::today,
     project_header,
-    sprints::{kit, lines::Walk, menu::Menus, rise},
+    sprints::{
+        kit,
+        lines::{Rows, Walk, lines},
+        menu::Menus,
+        rise,
+    },
 };
 use crate::{
     components::segmented::{self, Size},
@@ -34,10 +38,14 @@ use crate::{
 
 mod act;
 mod card;
+mod details;
 mod edit;
 mod filter;
 
 pub(super) use edit::{field, labelled, layer};
+
+/// A page narrower than this shows the list or the chosen one, not both.
+const NARROW: f32 = 820.;
 
 const KINDS: [MilestoneKind; 2] = [MilestoneKind::Goal, MilestoneKind::Release];
 
@@ -89,9 +97,12 @@ pub(super) struct Screen {
     kind: MilestoneKind,
     tabs: [FocusHandle; 2],
     pub(super) walk: Walk<MilestoneId>,
-    /// The tasks inside the open ones.
+    /// The tasks of the one that shows.
     tasks: Walk<IssueId>,
-    open: HashSet<MilestoneId>,
+    /// The one somebody chose; before that the first of the list shows.
+    chosen: Option<MilestoneId>,
+    /// The one that shows at the right.
+    shown: Option<MilestoneId>,
     pub(super) menus: Menus,
     dialog: Option<edit::Dialog>,
     /// Narrows the page to those whose name or line holds it.
@@ -106,7 +117,7 @@ pub(super) struct Screen {
     /// The one pressed with the right button, and where.
     aim: Option<(MilestoneId, Point<Pixels>)>,
     plan: Option<(Source, Rc<Plan>)>,
-    /// The rows of the open ones, as `plan` has them.
+    /// The rows of those that showed, as `plan` has them.
     inside: HashMap<MilestoneId, Vec<Rc<card::Task>>>,
     _searched: Subscription,
 }
@@ -155,10 +166,6 @@ impl Workspace {
         if self.milestones.is_none() {
             self.close_screens(window, cx);
             self.close_picker(window, cx);
-            let walk = Walk::new();
-            let mut tasks = Walk::new();
-            // Both are rows of one page.
-            tasks.scroll = walk.scroll.clone();
             let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
             let searched = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
                 if let InputEvent::Change = event
@@ -172,9 +179,10 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 kind: MilestoneKind::Goal,
                 tabs: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
-                walk,
-                tasks,
-                open: HashSet::new(),
+                walk: Walk::new(),
+                tasks: Walk::new(),
+                chosen: None,
+                shown: None,
                 menus: Menus::default(),
                 dialog: None,
                 search,
@@ -195,7 +203,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The page, with `id` open on it.
+    /// The page, with `id` chosen on it.
     pub(super) fn show_milestone(
         &mut self,
         id: MilestoneId,
@@ -209,7 +217,7 @@ impl Workspace {
         let reach = found.map(|one| one.reach);
         if let (Some(screen), Some(kind)) = (&mut self.milestones, kind) {
             screen.kind = kind;
-            screen.open.insert(id);
+            screen.chosen = Some(id);
             screen.show = filter::Show::All;
             if let Some(reach) = reach {
                 screen.folds.insert(reach, false);
@@ -264,8 +272,8 @@ impl Workspace {
             return;
         };
         if let Some(task) = screen.tasks.current(window)
-            && let Some(one) = plan.all.iter().find(|one| one.tasks.contains(&task))
-            && let Some(rows) = screen.inside.get(&one.row.id)
+            && let Some(rows) = screen.shown.and_then(|id| screen.inside.get(&id))
+            && rows.iter().any(|row| row.id == task)
         {
             let order: Vec<_> = rows.iter().map(|task| task.id).collect();
             return screen.tasks.step(&order, delta, window, cx);
@@ -277,11 +285,15 @@ impl Workspace {
             .map(|one| one.row.id)
             .collect();
         screen.walk.step(&order, delta, window, cx);
+        screen.chosen = screen.walk.current(window).or(screen.chosen);
     }
 
     fn show_planned(&mut self, kind: MilestoneKind, cx: &mut Context<Self>) {
-        if let Some(screen) = &mut self.milestones {
+        if let Some(screen) = &mut self.milestones
+            && screen.kind != kind
+        {
             screen.kind = kind;
+            screen.chosen = None;
             cx.notify();
         }
     }
@@ -334,7 +346,7 @@ impl Workspace {
         Plan { all, counts }
     }
 
-    /// The task rows of an open one, made once per change.
+    /// The task rows of the one that shows, made once per change.
     fn rows_inside(&mut self, one: &Planned) -> Vec<Rc<card::Task>> {
         let id = one.row.id;
         let kept = (self.milestones.as_ref()).and_then(|screen| screen.inside.get(&id));
@@ -393,9 +405,7 @@ pub(super) fn render(
     let body = if none {
         empty(kind, may, &page, cx).into_any_element()
     } else {
-        let sections = this.milestones.as_ref()?.sections(&plan.all);
-        let list = groups(this, sections, (kind, may), &p, cx);
-        rise("milestones-in", list, 0).into_any_element()
+        panes(this, (kind, may), &plan, window, &p, cx)?
     };
     let menu = card::right_menu(this, &plan.all, may, &p, cx);
     let screen = this.milestones.as_ref()?;
@@ -409,20 +419,15 @@ pub(super) fn render(
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&screen.walk.scroll)
-            .child(
-                div()
-                    .pt(px(22.))
-                    .px(px(28.))
-                    .pb(px(40.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .child(header)
-                    .child(bar)
-                    .child(body),
-            )
+            .pt(px(22.))
+            .px(px(28.))
+            .pb(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(div().flex_none().child(header))
+            .child(bar.flex_none())
+            .child(body)
             .children(menu)
             .into_any_element(),
     )
@@ -548,42 +553,110 @@ fn empty(
         .children(button.map(|button| div().mt(px(12.)).child(button)))
 }
 
-/// Late, Upcoming, No date yet and Reached: each folds, and has its rows in one card.
-fn groups(
+/// The list beside the one chosen in it. A narrow page has room for one of the two: the list until
+/// somebody chooses, then that one with a way back.
+fn panes(
     this: &mut Workspace,
-    sections: Vec<filter::Section>,
     (kind, may): (MilestoneKind, bool),
+    plan: &Plan,
+    window: &Window,
     p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+) -> Option<AnyElement> {
+    let narrow = this.page_width(window) < NARROW;
+    let screen = this.milestones.as_mut()?;
+    let sections = screen.sections(&plan.all);
+    let rows = || sections.iter().flat_map(|section| &section.rows);
+    let chosen = rows().find(|one| Some(one.row.id) == screen.chosen);
+    let first = || {
+        let open = sections.iter().find(|section| section.open);
+        open.and_then(|section| section.rows.first())
+            .or_else(|| rows().next())
+    };
+    let one = if narrow {
+        chosen
+    } else {
+        chosen.or_else(first)
+    };
+    let one = one.cloned();
+    let id = one.as_ref().map(|one| one.row.id);
+    if screen.shown != id {
+        screen.shown = id;
+        screen.tasks = Walk::new();
+    }
+    let details = one.map(|one| details::draw(this, &one, (may, narrow), p, cx));
+    let list = (!narrow || details.is_none()).then(|| {
+        let list = list(this, sections, kind, p, cx);
+        if details.is_none() {
+            list.flex_1()
+        } else {
+            list.flex_none().w(relative(0.4)).max_w(px(420.))
+        }
+    });
+    let row = div()
+        .id("planned")
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .gap(px(16.))
+        .children(list)
+        .children(details);
+    Some(rise("milestones-in", row, 0).into_any_element())
+}
+
+/// Late, Upcoming, No date yet and Reached: each folds away. Only the rows in view are drawn.
+fn list(
+    this: &mut Workspace,
+    sections: Vec<filter::Section>,
+    kind: MilestoneKind,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let page = tokens::page(p.mode);
-    let list = div().id("planned").flex().flex_col().gap(px(20.));
+    let card = kit::card(&page).overflow_hidden().flex().flex_col();
+    let Some(scroll) = (this.milestones.as_ref()).map(|screen| screen.walk.scroll.clone()) else {
+        return card;
+    };
     if sections.is_empty() {
-        return list.child(kit::card(&page).child(kit::nothing(
+        return card.child(kit::nothing(
             "Nothing here",
             "Try a different filter or search.",
             &page,
-        )));
+        ));
     }
     let sections: Vec<_> = sections
         .into_iter()
         .map(|section| {
             let head = section_head(this, &section, kind, &page, cx);
-            let open = section.open;
-            let rows = section.rows.into_iter().filter(|_| open).enumerate();
-            let rows: Vec<_> = rows
-                .map(|(at, one)| card::draw(this, &one, (may, at == 0), p, cx))
-                .collect();
-            let card = open.then(|| kit::card(&page).children(rows));
+            let rows = section.open.then(|| {
+                lines(
+                    Rows {
+                        items: section.rows,
+                        height: card::ROW,
+                        id: |one| one.row.id,
+                        walk: |this| this.milestones.as_mut().map(|screen| &mut screen.walk),
+                    },
+                    card::draw,
+                    cx,
+                )
+            });
             div()
+                .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(px(4.))
                 .child(head)
-                .children(card)
+                .children(rows)
         })
         .collect();
-    list.children(sections)
+    let inside = div()
+        .id("planned-list")
+        .p(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .children(sections);
+    card.child(kit::scrolled(&scroll, inside))
 }
 
 /// A heading with how many there are: a press folds its rows away or opens them.

@@ -1,4 +1,5 @@
-//! One milestone or release: how far it is, its date and its menu, and once open its tasks.
+//! The parts of one milestone or release: its line in the list, how far it is, its day, its menu
+//! and the lines of its tasks.
 use crate::ui::Clickable as _;
 use std::{collections::HashMap, rc::Rc};
 
@@ -12,7 +13,6 @@ use protocol::IssueRow;
 use super::{Planned, Workspace, words};
 use crate::{
     icons::Icon,
-    motion,
     scale::px,
     theme::{self, Palette, StatusLook},
     ui::{self, Band, tokens},
@@ -21,11 +21,14 @@ use crate::{
         planning::{date_text, issue_key, today},
         sprints::{
             kit::{self, Person},
-            lines::{Line, Rows, lines},
+            lines::Line,
             menu::{self, Look, Mark, Row},
         },
     },
 };
+
+/// How tall a line of the list is.
+pub(super) const ROW: f32 = 60.;
 
 /// The menu a right press opens.
 const RIGHT_MENU: &str = "planned-menu";
@@ -37,10 +40,10 @@ pub(super) struct Task {
     priority: Priority,
     status: String,
     /// The status's place in the pills' colours.
-    slot: usize,
-    closed: bool,
+    pub(super) slot: usize,
+    pub(super) closed: bool,
     due: Option<Day>,
-    who: Option<Person>,
+    pub(super) who: Option<Person>,
 }
 
 /// `rows` as the page lists them: open ones first.
@@ -79,11 +82,8 @@ pub(super) fn tasks(
     tasks
 }
 
-/// The room of a line right of its name: how far it is, its date and its menu.
-const FIGURES: f32 = 340.;
-
 /// "Jan 5 · in 8 days", "Jan 5 · 3 days late", "Released Jan 5", and its ink.
-fn when(one: &Planned, page: &tokens::PageColors) -> (String, Rgba) {
+pub(super) fn when(one: &Planned, page: &tokens::PageColors) -> (String, Rgba) {
     let now = today();
     if let Some(day) = one.row.released {
         return (format!("Released {}", date_text(day, now)), page.ok_fg);
@@ -116,22 +116,30 @@ fn count(one: &Planned) -> String {
     }
 }
 
-/// How much is done, as a ring and in figures; a tick once it is reached.
-fn progress(one: &Planned, page: &tokens::PageColors) -> Div {
+/// How much is done, as a ring; a tick once it is reached.
+pub(super) fn ring(one: &Planned, size: f32, page: &tokens::PageColors) -> Div {
     let part = |count: u32| f32::from(u16::try_from(count).unwrap_or(u16::MAX));
-    let share = part(one.done) / part(one.total.max(1));
     let reached = one.reach == Reach::Reached;
-    let ink = if reached { page.ok_fg } else { page.acc };
+    let share = if reached {
+        1.
+    } else {
+        part(one.done) / part(one.total.max(1))
+    };
+    let ink = match one.reach {
+        Reach::Reached => page.ok_fg,
+        Reach::Late => page.bad_fg,
+        Reach::Upcoming | Reach::Undated => page.acc,
+    };
     let (arcs, track) = ([(share, ink)], page.track);
     let band = Band {
-        radius: 8.,
+        radius: size.mul_add(0.5, -2.),
         width: 3.,
         round: true,
     };
-    let ring = div()
+    div()
         .relative()
         .flex_none()
-        .size(px(20.))
+        .size(px(size))
         .flex()
         .items_center()
         .justify_center()
@@ -143,106 +151,56 @@ fn progress(one: &Planned, page: &tokens::PageColors) -> Div {
             .absolute()
             .inset_0(),
         )
-        .when(reached, |ring| ring.child(ui::icon(Icon::Check, 9., ink)));
-    let count = match one.total {
-        0 => "No tasks".to_owned(),
-        total => format!("{} of {total}", one.done),
-    };
-    div()
-        .flex_none()
-        .w(px(92.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(ring)
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_features(theme::tabular())
-                .text_color(if one.total == 0 { page.mu } else { page.tx3 })
-                .child(count),
-        )
+        .when(reached, |ring| {
+            ring.child(ui::icon(Icon::Check, size * 0.46, ink))
+        })
 }
 
-/// One line of the list: it opens to its tasks in place.
+/// One line of the list: its name, its day and how far it is. A press shows it beside the list, a
+/// right press its menu.
 pub(super) fn draw(
     this: &mut Workspace,
-    one: &Planned,
-    (may, first): (bool, bool),
-    p: &Palette,
+    one: &Rc<Planned>,
+    line: &Line,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let page = tokens::page(p.mode);
-    let Some(screen) = &this.milestones else {
-        return div().into_any_element();
-    };
-    let open = screen.open.contains(&one.row.id);
-    let menu = menu(this, one, may, p, cx);
-    // An empty one asks for its first tasks where it stands.
-    let start = (may && one.tasks.is_empty() && !open && one.row.released.is_none())
-        .then(|| add_button(one, "first", &page, cx));
-    let head = head(this, one, (open, start.is_some()), &page, cx);
-    let inside = open.then(|| inside(this, one, may, &page, cx));
-    let more = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(px(10.))
-        .flex()
-        .items_center()
-        .child(menu);
-    // Before the figures, so that those stand in columns down the page.
-    let start = start.map(|start| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(px(FIGURES))
-            .flex()
-            .items_center()
-            .child(start.border_color(transparent_black()).text_color(page.tx3))
-    });
-    div()
-        .when(!first, |line| line.border_t_1().border_color(page.line))
-        .child(
-            div()
-                .relative()
-                .p(px(3.))
-                .child(head)
-                .children(start)
-                .child(more),
-        )
-        .children(inside)
-        .into_any_element()
-}
-
-/// Its name, how far it is and its date; a press opens it, a right press its menu.
-fn head(
-    this: &mut Workspace,
-    one: &Planned,
-    (open, start): (bool, bool),
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+    let page = tokens::page(line.p.mode);
     let id = one.row.id;
-    let focus = (this.milestones.as_mut()).map(|screen| screen.walk.focus(id, cx));
-    let (when, ink) = when(one, page);
-    let about = one.row.description.clone();
+    let on = (this.milestones.as_ref()).is_some_and(|screen| screen.shown == Some(id));
+    let (when, ink) = when(one, &page);
     let name = SharedString::from(one.row.name.clone());
-    let says = [name.to_string(), count(one), when.clone(), about.clone()];
+    let about = one.row.description.clone();
+    let says = [name.to_string(), count(one), when.clone(), about];
     let says: Vec<_> = says.into_iter().filter(|part| !part.is_empty()).collect();
     let selector = format!("planned-{name}");
     let hov = page.row_hov_card;
+    let bar = div()
+        .absolute()
+        .left_0()
+        .top(px(16.))
+        .bottom(px(16.))
+        .w(px(3.))
+        .rounded_full()
+        .bg(page.acc);
+    let figures = (one.total > 0).then(|| {
+        div()
+            .flex_none()
+            .text_size(px(12.5))
+            .font_features(theme::tabular())
+            .text_color(page.tx3)
+            .child(format!("{}/{}", one.done, one.total))
+    });
     div()
         .id(SharedString::from(format!("planned-{}", id.as_uuid())))
         .debug_selector(move || selector)
         .role(Role::Button)
         .aria_label(says.join(". "))
-        .aria_expanded(open)
-        .when_some(focus, |head, focus| head.track_focus(&focus))
-        .h(px(42.))
-        .pl(px(11.))
-        .pr(px(48.))
+        .aria_selected(on)
+        .track_focus(line.focus)
+        .relative()
+        .w_full()
+        .h(px(ROW))
+        .px(px(12.))
         .flex()
         .items_center()
         .gap(px(12.))
@@ -250,9 +208,15 @@ fn head(
         .border_1()
         .border_color(transparent_black())
         .clickable()
-        .hover(move |head| head.bg(hov))
-        .focus_visible(|head| head.border_color(tokens::FOCUS_RING))
-        .on_click(cx.listener(move |this, _, _, cx| this.fold_planned(id, cx)))
+        .map(|row| {
+            if on {
+                row.bg(page.row_sel).child(bar)
+            } else {
+                row.hover(move |row| row.bg(hov))
+            }
+        })
+        .focus_visible(|row| row.border_color(tokens::FOCUS_RING))
+        .on_click(cx.listener(move |this, _, _, cx| this.choose_planned(Some(id), cx)))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -263,66 +227,43 @@ fn head(
                 this.open_page_menu(&RIGHT_MENU.into(), window, cx);
             }),
         )
-        .child(motion::fold(
-            SharedString::from(format!("planned-chevron-{}", id.as_uuid())),
-            open,
-            11.,
-            page.mu,
-        ))
-        .child(names(name, &about, page).when(start, |names| names.mr(px(112.))))
-        .child(progress(one, page))
-        .child(
-            div()
-                .flex_none()
-                .w(px(168.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .font_features(theme::tabular())
-                .text_color(ink)
-                .child(ui::icon(Icon::Due, 14., ink))
-                .child(when),
-        )
-}
-
-/// The name, and after it what it is for.
-fn names(name: SharedString, about: &str, page: &tokens::PageColors) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_baseline()
-        .gap(px(10.))
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(page.tx)
-                .child(name),
-        )
+        .child(ring(one, 24., &page))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(page.mu)
-                .child(about.to_owned()),
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(page.tx)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_features(theme::tabular())
+                        .text_color(ink)
+                        .child(when),
+                ),
         )
+        .children(figures)
+        .into_any_element()
 }
 
-fn add_button(
+pub(super) fn add_button(
     one: &Planned,
-    part: &'static str,
     page: &tokens::PageColors,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
     let id = one.row.id;
     form::button(
-        format!("planned-{part}-{}", id.as_uuid()),
+        format!("planned-add-{}", id.as_uuid()),
         format!("Add tasks to {}", one.row.name),
         page,
         move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -334,75 +275,7 @@ fn add_button(
     .child("Add tasks")
 }
 
-/// The tasks of an open one, and the button that adds more.
-fn inside(
-    this: &mut Workspace,
-    one: &Planned,
-    may: bool,
-    page: &tokens::PageColors,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let (id, kind) = (one.row.id, one.row.kind);
-    let words = words(kind);
-    let ship = may && kind == MilestoneKind::Release && one.row.released.is_none();
-    let none = one.tasks.is_empty();
-    let add = add_button(one, "add", page, cx);
-    let ship = ship.then(|| {
-        form::button(
-            format!("planned-ship-{}", id.as_uuid()),
-            format!("Mark {} as released", one.row.name),
-            page,
-            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-                this.ship(id, window, cx);
-            },
-            cx,
-        )
-        .child(ui::icon(Icon::Release, 14., page.tx3))
-        .child("Mark as released")
-    });
-    let rows = lines(
-        Rows {
-            items: this.rows_inside(one),
-            height: kit::ROW,
-            id: |task| task.id,
-            walk: |this| this.milestones.as_mut().map(|screen| &mut screen.tasks),
-        },
-        task_row,
-        cx,
-    );
-    let hint = format!(
-        "Nothing is in this {} yet. Add tasks here, or pick it in a task’s {} field.",
-        words.one, words.field
-    );
-    let hint = div()
-        .px(px(8.))
-        .pt(px(8.))
-        .text_size(px(13.))
-        .text_color(page.mu)
-        .child(hint);
-    div()
-        .mx(px(8.))
-        .mb(px(8.))
-        .rounded(px(10.))
-        .bg(page.soft)
-        .p(px(6.))
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(if none { hint } else { div().child(rows) })
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .px(px(8.))
-                .pb(px(8.))
-                .child(add)
-                .children(ship),
-        )
-}
-
-fn task_row(
+pub(super) fn task_row(
     _: &mut Workspace,
     task: &Rc<Task>,
     line: &Line,
@@ -411,7 +284,7 @@ fn task_row(
     let page = tokens::page(line.p.mode);
     let id = task.id;
     let at = (id, task.key.as_str());
-    let (middle, look) = (line.width > 620., page.status_pills[task.slot]);
+    let (middle, look) = (line.width > 560., page.status_pills[task.slot]);
     let says = format!("{} {}, {}", task.key, task.title, task.status);
     let selector = format!("planned-task-{}", task.key);
     kit::row(
@@ -457,7 +330,7 @@ pub(super) fn right_menu(
 }
 
 /// The "…" button and what it offers.
-fn menu(
+pub(super) fn menu(
     this: &mut Workspace,
     one: &Planned,
     may: bool,

@@ -291,15 +291,8 @@ impl Workspace {
             return;
         }
         self.close_planned_dialog(window, cx);
-        // Open, so that adding tasks to it is the next thing one sees. Others without tasks fold.
-        let plan = self.milestone_plan(kind);
-        if let Some(screen) = &mut self.milestones {
-            if let Some(plan) = plan.filter(|_| editing.is_none()) {
-                let full = |id| plan.all.iter().any(|one| one.row.id == id && one.total > 0);
-                screen.open.retain(|open| full(*open));
-            }
-            screen.open.insert(id);
-        }
+        // It shows, so that adding tasks to it is the next thing one sees.
+        self.choose_planned(Some(id), cx);
     }
 }
 
