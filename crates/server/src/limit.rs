@@ -68,29 +68,32 @@ impl Limiter {
     }
 }
 
-/// Who to count a request against; `None` for this machine itself. The proxy runs on this machine
-/// or in the next container and appends the real client to `X-Forwarded-For`, so only the last
-/// hop is trusted, and only from loopback or a private address. An IPv6 client is its /64: one host can hold a whole /64.
+/// Who to count a request against; `None` for this machine itself. An IPv6 client is its /64: one
+/// host can hold a whole /64.
 pub(crate) fn client_key(peer: SocketAddr, headers: &HeaderMap) -> Option<IpAddr> {
+    if peer.ip().to_canonical().is_loopback() && !headers.contains_key("x-forwarded-for") {
+        return None;
+    }
+    Some(match client_ip(peer, headers) {
+        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX))),
+        client @ IpAddr::V4(_) => client,
+    })
+}
+
+/// The address a request came from. The proxy runs on this machine or in the next container and
+/// appends the real client to `X-Forwarded-For`, so only the last hop is trusted, and only from
+/// loopback or a private address.
+pub(crate) fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     let peer = peer.ip().to_canonical();
     let near = match peer {
         IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
         IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
     };
-    let client = match headers.get("x-forwarded-for").filter(|_| near) {
-        Some(forwarded) => forwarded
-            .to_str()
-            .ok()
-            .and_then(|hops| hops.rsplit(',').next())
-            .and_then(|hop| hop.trim().parse::<IpAddr>().ok())
-            .map_or(peer, |ip| ip.to_canonical()),
-        None if peer.is_loopback() => return None,
-        None => peer,
-    };
-    Some(match client {
-        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX))),
-        IpAddr::V4(_) => client,
-    })
+    headers
+        .get("x-forwarded-for")
+        .filter(|_| near)
+        .and_then(|hops| hops.to_str().ok()?.rsplit(',').next()?.trim().parse().ok())
+        .map_or(peer, |ip: IpAddr| ip.to_canonical())
 }
 
 #[cfg(test)]

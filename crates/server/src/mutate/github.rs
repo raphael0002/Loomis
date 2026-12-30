@@ -4,6 +4,7 @@ use protocol::{GitKind, GitState, Op, RejectCode, RepoRow, Row};
 
 use super::{MutationError, Write, reject, visibility_only};
 use crate::{
+    audit::Kind,
     db::{self, RepoRecord},
     github::{EXTERNAL_MAX, TITLE_MAX, commit_id, url_path},
 };
@@ -78,6 +79,9 @@ impl Write {
             last_error: None,
             last_error_ms: None,
         });
+        let name = self.project_name(project).await?;
+        let what = format!("Connected {full_name} to the project {name}");
+        self.audit(Kind::Work, &what).await?;
         self.log(project, row, id.as_uuid(), "insert").await
     }
 
@@ -111,6 +115,13 @@ impl Write {
         )
         .fetch_one(&mut *self.tx)
         .await?;
+        let name = self.project_name(project).await?;
+        let what = if archived {
+            format!("Disconnected {} from the project {name}", repo.full_name)
+        } else {
+            format!("Connected {} to the project {name}", repo.full_name)
+        };
+        self.audit(Kind::Work, &what).await?;
         self.log(project, Row::Repo(repo.into()), id.as_uuid(), "update")
             .await
     }

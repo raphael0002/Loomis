@@ -171,6 +171,8 @@ pub enum AuditKind {
     /// Someone took private data out, or opened it.
     Private,
     SignIn,
+    /// Projects, tasks, rates and connections that were taken away, brought back or changed.
+    Work,
     /// A kind from a newer server.
     #[serde(other)]
     Unknown,
@@ -185,6 +187,7 @@ impl AuditKind {
             Self::Security => "security",
             Self::Private => "private",
             Self::SignIn => "sign_in",
+            Self::Work => "work",
             Self::Unknown => "unknown",
         }
     }
@@ -194,10 +197,17 @@ impl AuditKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditQuery {
     pub kind: Option<AuditKind>,
-    /// Text in the entry or the name of who did it.
+    /// Text in the entry, the device, the address, or the name or mail address of who did it.
     pub q: Option<String>,
     /// The last entry of the page before.
     pub before: Option<Uuid>,
+    /// Only what this person did.
+    pub person: Option<UserId>,
+    /// Only entries from here on, and before the other, in milliseconds since 1970.
+    pub from_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    /// Only what was done from this address.
+    pub ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +215,15 @@ pub struct AuditPage {
     pub entries: Vec<AuditEntry>,
     /// Whether older ones follow.
     pub more: bool,
+    /// How many of each kind there are, whichever kind was asked for; with the first page only.
+    #[serde(default)]
+    pub counts: Vec<AuditCount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditCount {
+    pub kind: AuditKind,
+    pub count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +237,40 @@ pub struct AuditEntry {
     pub what: String,
     /// Empty when it was not done from a named device.
     pub device: String,
+    /// The app and its version, as it names itself: "Loomis/0.4.0 (windows)". Empty when unknown.
+    #[serde(default)]
+    pub app: String,
+    /// The internet address it was done from.
+    #[serde(default)]
+    pub ip: Option<String>,
+    /// What the person had signed in with.
+    #[serde(default)]
+    pub provider: Option<Provider>,
+    /// The sign-in it was done from.
+    #[serde(default)]
+    pub session: Option<Uuid>,
+}
+
+impl AuditEntry {
+    /// "Loomis 0.4.0 on Windows" for "Loomis/0.4.0 (windows)"; anything else as it is.
+    pub fn app_text(&self) -> String {
+        let parts = self
+            .app
+            .strip_suffix(')')
+            .and_then(|app| app.split_once(" ("));
+        let Some((name, system)) = parts else {
+            return self.app.clone();
+        };
+        let system = match system {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            "android" => "Android",
+            "ios" => "iOS",
+            other => other,
+        };
+        format!("{} on {system}", name.replacen('/', " ", 1))
+    }
 }
 
 /// `GET /workspaces/{id}/invite-link`: the page where people of the company ask to join.
@@ -319,3 +372,6 @@ pub struct ImportDone {
     /// Rows that were imported before and are kept as they are.
     pub kept: u32,
 }
+
+#[cfg(test)]
+mod tests;

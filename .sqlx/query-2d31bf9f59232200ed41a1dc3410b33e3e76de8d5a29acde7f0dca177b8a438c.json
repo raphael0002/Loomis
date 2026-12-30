@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sessions (id, user_id, access_hash, refresh_hash, access_expires_at, refresh_expires_at, device_name, provider, ip, app) VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int), now() + make_interval(secs => $6::int), $7, $8, $9::text::inet, $10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bytea",
+        "Bytea",
+        "Int4",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2d31bf9f59232200ed41a1dc3410b33e3e76de8d5a29acde7f0dca177b8a438c"
+}

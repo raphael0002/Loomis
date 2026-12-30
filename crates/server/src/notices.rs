@@ -586,7 +586,7 @@ fn letter(items: &[Item], place: (WorkspaceId, &str), off: &str) -> (String, Str
         ),
         _ => (
             format!("{} updates in {workspace}", items.len()),
-            Some(("Open your Inbox", inbox.as_str())),
+            Some(("Open your notifications", inbox.as_str())),
         ),
     };
     let more = items.len().saturating_sub(MAIL_SHOWS_MAX);
@@ -600,8 +600,8 @@ fn letter(items: &[Item], place: (WorkspaceId, &str), off: &str) -> (String, Str
         .collect();
     let after = match more {
         0 => String::new(),
-        1 => "And 1 more in your Inbox.".to_owned(),
-        more => format!("And {more} more in your Inbox."),
+        1 => "And 1 more in your notifications.".to_owned(),
+        more => format!("And {more} more in your notifications."),
     };
     let heading = match items {
         [_] => "You have an update".to_owned(),

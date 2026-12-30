@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{MutationError, Write, reject};
 use crate::{
+    audit::Kind,
     db::{self, DbError},
     money::{self, BudgetRecord, RateRecord},
 };
@@ -128,6 +129,12 @@ impl Write {
     async fn rate_changed(&mut self, record: RateRecord) -> Result<(), MutationError> {
         let row = RateRow::from(record);
         let (user, project, id) = (row.user, row.project, row.id);
+        // Without the amount: not everyone who reads the log may see money.
+        let member = db::member_row(&mut self.tx, user).await?;
+        let name = member.map_or_else(|| "a former member".to_owned(), |member| member.name);
+        let done = if row.archived { "Removed" } else { "Set" };
+        self.audit(Kind::Work, &format!("{done} a rate of {name}"))
+            .await?;
         self.log_in(project, Row::Rate(row), id.as_uuid()).await?;
         let projects = match project {
             Some(project) => vec![project],

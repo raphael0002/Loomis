@@ -11,8 +11,8 @@ use domain::{
     can_create_workspace, csv_cell, workspace_name, workspace_slug,
 };
 use protocol::{
-    AuditEntry, AuditPage, AuditQuery, EmailChoices, InviteLink, InviteLinkChange, MyWorkspace,
-    NewWorkspace, RejectCode, SessionRow,
+    AuditCount, AuditEntry, AuditPage, AuditQuery, EmailChoices, InviteLink, InviteLinkChange,
+    MyWorkspace, NewWorkspace, Provider, RejectCode, SessionRow,
 };
 use uuid::Uuid;
 
@@ -53,32 +53,43 @@ pub(crate) async fn audit_page(
 ) -> Result<Json<AuditPage>, ApiError> {
     let mut tx = db::begin_read(&state.pool, workspace).await?;
     check(&mut tx, &session, Permission::ReadAudit).await?;
-    let kinds: Option<Vec<String>> = query.kind.map(|kind| {
-        let sign_ins = (kind == Kind::Security).then_some(Kind::SignIn);
-        let kinds = [Some(kind), sign_ins];
-        (kinds.into_iter().flatten())
-            .map(|kind| kind.name().to_owned())
-            .collect()
-    });
-    let search: String = (query.q.unwrap_or_default().trim().chars())
-        .take(SEARCH_MAX)
-        .collect();
+    let (kinds, search) = asked(&query);
+    let person = query.person.map(UserId::as_uuid);
     let mut found = sqlx::query!(
-        r#"SELECT a.id, (extract(epoch FROM a.at) * 1000)::bigint AS "at_ms!", a.actor_id,
-                  a.kind, a.what, a.device
-           FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
-           WHERE ($1::text[] IS NULL OR a.kind = ANY($1))
-             AND strpos(lower(a.what || ' ' || COALESCE(u.name, '')), lower($2)) > 0
-             AND ($3::uuid IS NULL
-                  OR (a.at, a.id) < (SELECT at, id FROM audit_log WHERE id = $3))
-           ORDER BY a.at DESC, a.id DESC LIMIT $4"#,
+        r#"SELECT id AS "id!", (extract(epoch FROM at) * 1000)::bigint AS "at_ms!", actor_id,
+                  kind AS "kind!", what AS "what!", device AS "device!", host(ip) AS ip,
+                  app AS "app!", provider, session_id
+           FROM audit_found($1, $2, $3, $4, $5, $6)
+           WHERE $7::uuid IS NULL OR (at, id) < (SELECT at, id FROM audit_log WHERE id = $7)
+           ORDER BY at DESC, id DESC LIMIT $8"#,
         kinds.as_deref(),
         search,
+        person,
+        query.from_ms,
+        query.until_ms,
+        query.ip,
         query.before,
         i64::try_from(AUDIT_PAGE + 1).unwrap_or(i64::MAX)
     )
     .fetch_all(&mut *tx)
     .await?;
+    // How many of each kind the other filters leave, with the first page.
+    // ponytail: reads all of them; keep daily counts when a log reaches millions of entries.
+    let counts = if query.before.is_none() {
+        sqlx::query!(
+            r#"SELECT kind AS "kind!", count(*) AS "count!"
+               FROM audit_found(NULL, $1, $2, $3, $4, $5) GROUP BY kind"#,
+            search,
+            person,
+            query.from_ms,
+            query.until_ms,
+            query.ip
+        )
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
     tx.commit().await?;
     let more = found.len() > AUDIT_PAGE;
     found.truncate(AUDIT_PAGE);
@@ -90,9 +101,40 @@ pub(crate) async fn audit_page(
             kind: kind(&entry.kind),
             what: entry.what,
             device: entry.device,
+            app: entry.app,
+            ip: entry.ip,
+            provider: entry.provider.as_deref().and_then(provider),
+            session: entry.session_id,
         })
         .collect();
-    Ok(Json(AuditPage { entries, more }))
+    let counts = (counts.into_iter())
+        .map(|found| AuditCount {
+            kind: kind(&found.kind),
+            count: found.count,
+        })
+        .collect();
+    Ok(Json(AuditPage {
+        entries,
+        more,
+        counts,
+    }))
+}
+
+/// The kinds and the text that `query` asks for.
+fn asked(query: &AuditQuery) -> (Option<Vec<String>>, String) {
+    let kinds = query.kind.map(|kind| {
+        let sign_ins = (kind == Kind::Security).then_some(Kind::SignIn);
+        let kinds = [Some(kind), sign_ins].into_iter().flatten();
+        kinds.map(|kind| kind.name().to_owned()).collect()
+    });
+    let typed = query.q.as_deref().unwrap_or_default().trim();
+    (kinds, typed.chars().take(SEARCH_MAX).collect())
+}
+
+fn provider(stored: &str) -> Option<Provider> {
+    [Provider::Google, Provider::Microsoft, Provider::GitHub]
+        .into_iter()
+        .find(|provider| db::provider_sql(*provider) == stored)
 }
 
 fn kind(stored: &str) -> Kind {
@@ -102,36 +144,52 @@ fn kind(stored: &str) -> Kind {
         Kind::Security,
         Kind::Private,
         Kind::SignIn,
+        Kind::Work,
     ]
     .into_iter()
     .find(|kind| kind.name() == stored)
     .unwrap_or(Kind::Unknown)
 }
 
-/// The whole log as a spreadsheet. Taking it out is an entry of its own, in one transaction with
+/// The entries `query` asks for, or all, as a spreadsheet. Taking it out is an entry of its own,
+/// in one transaction with
 /// the reading.
 pub(crate) async fn audit_export(
     State(state): State<AppState>,
     session: Authenticated,
     Path(workspace): Path<WorkspaceId>,
+    Query(query): Query<AuditQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = db::begin_write(&state.pool, workspace).await?;
     check(&mut tx, &session, Permission::ReadAudit).await?;
+    let (kinds, search) = asked(&query);
     // ponytail: the log is built in memory, under the workspace's write lock; stream it in pages
     // when a log reaches hundreds of thousands of entries.
     let entries = sqlx::query!(
         r#"SELECT to_char(a.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS "at!",
                   COALESCE(u.name, '') AS "name!", COALESCE(u.email, '') AS "email!",
-                  a.kind, a.what, a.device
-           FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
-           ORDER BY a.at DESC, a.id DESC"#
+                  a.kind AS "kind!", a.what AS "what!", a.device AS "device!",
+                  COALESCE(host(a.ip), '') AS "ip!", a.app AS "app!",
+                  COALESCE(a.provider, '') AS "provider!"
+           FROM audit_found($1, $2, $3, $4, $5, $6) a LEFT JOIN users u ON u.id = a.actor_id
+           ORDER BY a.at DESC, a.id DESC"#,
+        kinds.as_deref(),
+        search,
+        query.person.map(UserId::as_uuid),
+        query.from_ms,
+        query.until_ms,
+        query.ip
     )
     .fetch_all(&mut *tx)
     .await?;
-    let what = "Exported the audit log";
+    let what = if query == AuditQuery::default() {
+        "Exported the audit log"
+    } else {
+        "Exported a part of the audit log"
+    };
     audit::record(&mut tx, workspace, session.by(), Kind::Private, what).await?;
     tx.commit().await?;
-    let mut csv = "time_utc,name,email,kind,what,device\r\n".to_owned();
+    let mut csv = "time_utc,name,email,kind,what,device,ip,app,signed_in_with\r\n".to_owned();
     for entry in entries {
         let cells = [
             &entry.at,
@@ -140,6 +198,9 @@ pub(crate) async fn audit_export(
             &entry.kind,
             &entry.what,
             &entry.device,
+            &entry.ip,
+            &entry.app,
+            &entry.provider,
         ];
         csv.push_str(&cells.map(|cell| csv_cell(cell)).join(","));
         csv.push_str("\r\n");

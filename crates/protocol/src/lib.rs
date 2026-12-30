@@ -17,8 +17,8 @@ mod ring;
 mod row;
 
 pub use auth::{
-    ApiTokenRow, AttachTo, AttachmentLink, AuditEntry, AuditKind, AuditPage, AuditQuery,
-    AuthConfig, ClosedWorkspace, EmailChoices, ImportDone, ImportRequest, InviteLink,
+    ApiTokenRow, AttachTo, AttachmentLink, AuditCount, AuditEntry, AuditKind, AuditPage,
+    AuditQuery, AuthConfig, ClosedWorkspace, EmailChoices, ImportDone, ImportRequest, InviteLink,
     InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX,
     Provider, PushDevice, RefreshRequest, SessionRow, SignInNumber, SignInRequest,
     StatementRequest, Tokens,

@@ -4,7 +4,7 @@ use domain::{Action, ProjectId, Target, WebhookId, can, hook_url};
 use protocol::{Op, RejectCode, Row, WebhookKind, WebhookRow};
 
 use super::{MutationError, Write, reject};
-use crate::db::DbError;
+use crate::{audit::Kind, db::DbError};
 
 /// Shortest and longest signing secret kept.
 const SECRET_MIN: usize = 16;
@@ -72,6 +72,9 @@ impl Write {
         .execute(&mut *self.tx)
         .await
         .map_err(DbError::from)?;
+        let name = self.project_name(project).await?;
+        let what = format!("Connected {} to the project {name}", service(kind));
+        self.audit(Kind::Work, &what).await?;
         let row = WebhookRow {
             id,
             project,
@@ -104,15 +107,32 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
+        let kind = crate::db::webhook_kind(&found.kind)?;
+        let name = self.project_name(project).await?;
+        let what = if archived {
+            format!("Disconnected {} from the project {name}", service(kind))
+        } else {
+            format!("Connected {} to the project {name}", service(kind))
+        };
+        self.audit(Kind::Work, &what).await?;
         let row = WebhookRow {
             id,
             project,
-            kind: crate::db::webhook_kind(&found.kind)?,
+            kind,
             url: found.url,
             archived,
         };
         self.log(project, Row::Webhook(row), id.as_uuid(), "update")
             .await
+    }
+}
+
+/// What the audit log calls a connection. Its address stays out: whoever has it can post there.
+const fn service(kind: WebhookKind) -> &'static str {
+    match kind {
+        WebhookKind::Slack => "Slack",
+        WebhookKind::Teams => "Teams",
+        WebhookKind::Generic | WebhookKind::Unknown => "a webhook",
     }
 }
 

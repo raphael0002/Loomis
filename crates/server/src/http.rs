@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::{
-    audit::By,
+    audit::{By, Origin},
     auth::{self, AccountSheet, AuthError, OidcProvider},
     calls, chat, db,
     files::{self, FileStore, Signer},
@@ -480,6 +480,7 @@ async fn google_number(State(state): State<AppState>) -> Result<Json<SignInNumbe
 
 async fn google_sign_in(
     State(state): State<AppState>,
+    from: Origin,
     Json(request): Json<StatementRequest>,
 ) -> Result<Json<Tokens>, AuthError> {
     let sheet = sheet(&state)?;
@@ -490,17 +491,18 @@ async fn google_sign_in(
         signer,
         ..
     } = &state;
-    let signed = auth::sign_in_with_statement(pool, hub, http, signer, sheet, &request);
+    let signed = auth::sign_in_with_statement(pool, hub, http, signer, sheet, &request, &from);
     Ok(Json(signed.await?))
 }
 
 async fn sign_in(
     State(state): State<AppState>,
+    from: Origin,
     Json(request): Json<SignInRequest>,
 ) -> Result<Json<Tokens>, AuthError> {
     let chosen = provider(&state, Some(request.provider))?;
     Ok(Json(
-        auth::sign_in(&state.pool, &state.hub, &state.http, chosen, request).await?,
+        auth::sign_in(&state.pool, &state.hub, &state.http, chosen, request, &from).await?,
     ))
 }
 
@@ -517,7 +519,7 @@ async fn sign_out(
     State(state): State<AppState>,
     session: Authenticated,
 ) -> Result<StatusCode, AuthError> {
-    auth::sign_out(&state.pool, &state.hub, session.id).await?;
+    auth::sign_out(&state.pool, &state.hub, session.by(), session.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -658,7 +660,7 @@ async fn ask_to_join(
 /// `timesheet` or `approvals`, in the app. It says only what the address does, as anybody can open it.
 async fn open_page(Path((workspace, what)): Path<(WorkspaceId, String)>) -> Response {
     let named = match what.as_str() {
-        "inbox" => "Your Inbox".to_owned(),
+        "inbox" => "Your notifications".to_owned(),
         "chat" => "Chat".to_owned(),
         "timesheet" => "Your timesheet".to_owned(),
         "approvals" => "Weeks to decide".to_owned(),
@@ -667,7 +669,7 @@ async fn open_page(Path((workspace, what)): Path<(WorkspaceId, String)>) -> Resp
             return page(
                 StatusCode::NOT_FOUND,
                 "This link is not valid",
-                "Open Loomis and look in your Inbox.",
+                "Open Loomis and look at your notifications.",
             );
         }
     };
@@ -824,13 +826,14 @@ impl FromRequestParts<AppState> for Authenticated {
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AuthError> {
+        let Ok(from) = Origin::from_request_parts(parts, state).await;
         let token = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .ok_or(AuthError::Unauthorized)?;
-        let (id, user) = auth::authenticate(&state.pool, token).await?;
+        let (id, user) = auth::authenticate(&state.pool, token, Some(&from)).await?;
         Ok(Self { id, user })
     }
 }
