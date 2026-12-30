@@ -107,6 +107,7 @@ impl Auth {
             server.set_path(&path);
         }
         let http = crate::http::builder()
+            .user_agent(crate::http::app_name())
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;

@@ -26,14 +26,19 @@ pub fn address(typed: &str) -> String {
     format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
-/// A client that names its version and system, and trusts what this device trusts. Android's own certificate checker needs a Java
-/// helper that Loomis does not ship, so there the system's certificates are read as files.
-pub(crate) fn builder() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder().user_agent(format!(
+/// What the app tells its own server about itself, for the audit log. No other address gets it.
+pub(crate) fn app_name() -> String {
+    format!(
         "Loomis/{} ({})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS
-    ));
+    )
+}
+
+/// A client that trusts what this device trusts. Android's own certificate checker needs a Java
+/// helper that Loomis does not ship, so there the system's certificates are read as files.
+pub(crate) fn builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
     #[cfg(target_os = "android")]
     let builder = builder.tls_certs_only(
         rustls_native_certs::load_native_certs()
