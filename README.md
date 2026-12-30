@@ -218,7 +218,7 @@ docker run -d --name loomis --restart unless-stopped --env-file loomis.env -p 12
 docker exec loomis loomis-server bootstrap you@example.com my-company "My Company"
 ```
 
-**5. Put https in front of it** with Caddy, nginx, Coolify or whatever you use, passing WebSockets on to port 8080. Then open Loomis, choose **Change server**, and invite your team.
+**5. Put https in front of it** with Caddy, nginx, Coolify or whatever you use, passing WebSockets on to port 8080. Exactly one proxy: Loomis limits requests by the last address in `X-Forwarded-For`, so with two in a row everybody shares one limit. Then open Loomis, choose **Change server**, and invite your team.
 
 <details>
 <summary><b>All settings</b></summary>
@@ -228,7 +228,8 @@ docker exec loomis loomis-server bootstrap you@example.com my-company "My Compan
 | Setting | Needed | For |
 |---|---|---|
 | `DATABASE_URL` | yes | The PostgreSQL database |
-| `LOOMIS_PUBLIC_URL` | yes, once people connect to it | The address the apps connect to, such as `https://loomis.example.com`. Emails link to it, and a sign-in meant for another server is refused |
+| `LOOMIS_PUBLIC_URL` | yes, once people connect to it | Exactly the address people type into the apps, such as `https://loomis.example.com`, with its port if it has one. Emails link to it, and a sign-in through any other address is refused |
+| `LOOMIS_SECRET_KEY` | no | A long random text, at least 32 characters, for example from `openssl rand -base64 48`. With it people can protect their sign-in with six-digit codes from their phone. Keep it: without the same text those codes stop working |
 | `LOOMIS_LISTEN` | no | Address and port; the container uses `0.0.0.0:8080` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | one of the three | Sign-in with Google (a client of type *Desktop app*) |
 | `GOOGLE_APP_CLIENT_ID`, `GOOGLE_ANDROID_CLIENT_ID` | no | Google's own account sheet in the Android app: a client of type *Web application* and one of type *Android*. Without them the phone signs in through the browser |
@@ -237,9 +238,11 @@ docker exec loomis loomis-server bootstrap you@example.com my-company "My Compan
 | `RESEND_API_KEY`, `MAIL_FROM` | no | Emails, sent through [Resend](https://resend.com) |
 | `FIREBASE_SERVICE_ACCOUNT` | no | Phone notifications: the key file of your Firebase project, as it is or in base64 |
 | `LOOMIS_FILES_DIR` | no | A folder for the files people upload, on a disk that stays. Previews and the search inside files need it; without it the files are kept in the database |
+| `LOOMIS_WORKSPACE_GB` | no | How much the files of one workspace may take, in whole GB. Without it half of the disk that `LOOMIS_FILES_DIR` is on, or a fifth of `LOOMIS_DATABASE_GB` |
+| `LOOMIS_DATABASE_GB` | no | How large the database may grow by files, in whole GB, when they are kept there; 50 without it |
 | `LIVEKIT_URL`, `LIVEKIT_API_URL`, `LIVEKIT_KEY`, `LIVEKIT_SECRET` | no | Voice channels, calls and screen sharing, through your own [LiveKit](https://docs.livekit.io/home/self-hosting/deployment/): where the apps connect (`wss://...`), where this server reaches it, and its key. Calls show once all four are set |
 
-`/healthz` answers when the server is well. Back up the PostgreSQL database, and `LOOMIS_FILES_DIR` if you set it; without it the files people upload are in the database too.
+`/healthz` answers when the server is well. Back up the PostgreSQL database, and `LOOMIS_FILES_DIR` if you set it; without it the files people upload are in the database too. A backup holds everything everybody wrote: encrypt it before it leaves the machine, for example with a [crypt](https://rclone.org/crypt/) remote of rclone, and keep its password somewhere else too.
 
 </details>
 
