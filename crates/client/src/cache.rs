@@ -105,7 +105,8 @@ impl Cache {
         let tx = self.conn.transaction()?;
         tx.execute_batch("DELETE FROM rows; DELETE FROM meta WHERE key = 'cursor';")?;
         if ours.is_some() {
-            tx.execute_batch("DELETE FROM outbox; DELETE FROM drafts;")?;
+            // Writes that nobody can read any more are told about when they are looked for.
+            tx.execute_batch("DELETE FROM drafts;")?;
         } else {
             seal_column(&tx, &seal, "outbox", "seq", "payload")?;
             seal_column(&tx, &seal, "drafts", "hex(channel) || hex(thread)", "text")?;

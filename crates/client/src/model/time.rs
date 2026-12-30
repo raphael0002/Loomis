@@ -94,14 +94,16 @@ impl Model {
                 archived,
                 day,
                 ..
-            } if minutes.is_some() || day.is_some() => match self.time_entry(*id) {
-                Some(entry) if !archived.unwrap_or(entry.archived) => (
-                    *id,
-                    day.unwrap_or(entry.day),
-                    minutes.unwrap_or(entry.minutes),
-                ),
-                _ => return true,
-            },
+            } if minutes.is_some() || day.is_some() || *archived == Some(false) => {
+                match self.time_entry(*id) {
+                    Some(entry) if !archived.unwrap_or(entry.archived) => (
+                        *id,
+                        day.unwrap_or(entry.day),
+                        minutes.unwrap_or(entry.minutes),
+                    ),
+                    _ => return true,
+                }
+            }
             _ => return true,
         };
         let (mut was, mut now) = (0, u32::from(minutes));

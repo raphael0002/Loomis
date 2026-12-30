@@ -25,7 +25,7 @@ impl Seal {
     /// new key then would make unreadable what is kept.
     pub fn of(store: &Arc<CredentialStore>, profile: &str) -> Result<Self, StoreError> {
         let entry = TokenStore::new(store, &format!("offline:{profile}"))?;
-        let kept = entry.load()?.and_then(|kept| STANDARD.decode(kept).ok());
+        let kept = entry.read()?.and_then(|kept| STANDARD.decode(kept).ok());
         if let Some(seal) = kept.and_then(|key| Self::with(&key)) {
             return Ok(seal);
         }
