@@ -419,17 +419,18 @@ internal fun SmallCall(call: OwnCall, modifier: Modifier = Modifier) {
             reel,
             offer,
             Modifier.offset { (rest() + finger.value).round() }.onSizeChanged { card = it }.pointerInput(room) {
-                detectDragGestures(
-                    onDragEnd = {
-                        val now = rest() + finger.value
-                        right = now.x > room.x / 2
-                        down = if (room.y == 0f) 0f else (now.y / room.y).coerceIn(0f, 1f)
-                        scope.launch {
-                            finger.snapTo(now - rest())
-                            finger.animateTo(Offset.Zero, tween(if (still) 0 else 200))
-                        }
-                    },
-                ) { change, by ->
+                val settle = {
+                    val now = rest() + finger.value
+                    right = now.x > room.x / 2
+                    down = if (room.y == 0f) 0f else (now.y / room.y).coerceIn(0f, 1f)
+                    scope.launch {
+                        finger.snapTo(now - rest())
+                        finger.animateTo(Offset.Zero, tween(if (still) 0 else 200))
+                    }
+                    Unit
+                }
+                // Android can take the finger away in the middle of it.
+                detectDragGestures(onDragEnd = settle, onDragCancel = settle) { change, by ->
                     change.consume()
                     scope.launch { finger.snapTo(finger.value + by) }
                 }

@@ -57,7 +57,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
             // Pictures nobody looks at are not sent, in either direction.
             adaptiveStream = true,
             dynacast = true,
-            audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = BITRATE, dtx = true, red = false),
+            audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = BITRATE, dtx = true, red = true),
         ),
         LiveKitOverrides(audioOptions = AudioOptions(audioHandler = NoAudioHandler())),
     )
@@ -197,7 +197,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
         val track = room.localParticipant.createScreencastTrack(mediaProjectionPermissionResultData = yes) { dropped.tryEmit(Show.Screen) }
         screen = track
         track.startCapture()
-        return send(track, ScreenSharePresets.H1080_FPS15.encoding, Track.Source.SCREEN_SHARE)
+        return send(track, ScreenSharePresets.H1080_FPS30.encoding, Track.Source.SCREEN_SHARE)
     }
 
     private suspend fun send(track: LocalVideoTrack, encoding: VideoEncoding, source: Track.Source): Boolean = try {
