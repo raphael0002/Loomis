@@ -447,7 +447,13 @@ fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32) -> NotShown {
         );
         capturer.capture_frame();
         if over.load(Ordering::Acquire) {
-            return NotShown::Gone;
+            // A screen that was listed a moment ago is not gone: the computer keeps it back.
+            let refused = source.kind == Kind::Screen && !take.has_begun();
+            return if refused {
+                NotShown::Refused
+            } else {
+                NotShown::Gone
+            };
         }
         if !take.has_begun() && begun.elapsed() > FIRST_LIMIT {
             return NotShown::Refused;

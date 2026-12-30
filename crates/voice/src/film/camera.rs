@@ -7,6 +7,7 @@ use std::{
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
+    time::Duration,
 };
 
 use livekit::webrtc::{native::yuv_helper, video_frame::I420Buffer};
@@ -25,6 +26,11 @@ const SIZE: (u32, u32) = (1280, 720);
 const RATE: u32 = 30;
 /// Slower than this looks broken.
 const SMOOTH: u32 = 15;
+/// Slow ones take a few seconds until the first picture. One that never comes is not waited for: the
+/// library would, without end.
+const FIRST_LIMIT: Duration = Duration::from_secs(10);
+/// To name the cameras takes far less, unless one that hangs holds everything up.
+const LIST_LIMIT: Duration = Duration::from_secs(5);
 /// The kinds of pictures understood here, the cheapest first.
 const KINDS: [FrameFormat; 3] = [FrameFormat::NV12, FrameFormat::YUYV, FrameFormat::MJPEG];
 
@@ -48,7 +54,7 @@ fn ask(job: Job) -> bool {
 pub fn cameras() -> Vec<Device> {
     let (to, list) = mpsc::channel();
     if ask(Job::List(to)) {
-        list.recv().unwrap_or_default()
+        list.recv_timeout(LIST_LIMIT).unwrap_or_default()
     } else {
         Vec::new()
     }
@@ -58,7 +64,25 @@ pub fn cameras() -> Vec<Device> {
 pub(crate) fn start(camera: Option<String>, feed: &Arc<Feed>) {
     if !ask(Job::Run(camera, feed.clone())) {
         feed.fail(NotShown::Refused);
+    } else if nokhwa::nokhwa_check() {
+        limit(feed, FIRST_LIMIT);
     }
+}
+
+/// Gives up on `feed` if it has no picture after `wait`.
+fn limit(feed: &Arc<Feed>, wait: Duration) {
+    let feed = Arc::downgrade(feed);
+    // Without the thread it is waited for.
+    let _ = thread::Builder::new()
+        .name("camera-limit".to_owned())
+        .spawn(move || {
+            thread::sleep(wait);
+            if let Some(feed) = feed.upgrade()
+                && feed.size.borrow().is_none()
+            {
+                feed.fail(NotShown::Refused);
+            }
+        });
 }
 
 fn work(jobs: &Receiver<Job>) {
@@ -127,9 +151,13 @@ impl Running {
         if feed.is_stopped() {
             return None;
         }
-        if !allowed() {
-            feed.fail(NotShown::Refused);
-            return None;
+        if !nokhwa::nokhwa_check() {
+            if !allowed() {
+                feed.fail(NotShown::Refused);
+                return None;
+            }
+            // Not while the person was asked.
+            limit(&feed, FIRST_LIMIT);
         }
         let cameras = nokhwa::query(ApiBackend::Auto).unwrap_or_default();
         let named = cameras.iter().find(|camera| Some(&*id(camera)) == wanted);
@@ -153,7 +181,13 @@ impl Running {
     /// Takes the next picture; `false` when it is over.
     fn next(&mut self) -> bool {
         let Ok(frame) = self.camera.frame() else {
-            self.feed.fail(NotShown::Gone);
+            // Another program that has it is only noticed at the first picture.
+            let shown = self.feed.size.borrow().is_some();
+            self.feed.fail(if shown {
+                NotShown::Gone
+            } else {
+                NotShown::Refused
+            });
             return false;
         };
         let size = frame.resolution();
@@ -166,11 +200,8 @@ impl Running {
     }
 }
 
-/// Asks the computer where it wants to be asked, which is on macOS.
+/// Asks this person, as macOS wants it.
 fn allowed() -> bool {
-    if nokhwa::nokhwa_check() {
-        return true;
-    }
     let (to, answer) = mpsc::channel();
     nokhwa::nokhwa_initialize(move |allowed| {
         let _ = to.send(allowed);
