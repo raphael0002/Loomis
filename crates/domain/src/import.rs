@@ -151,7 +151,7 @@ struct Records<'a> {
 
 fn records(text: &str) -> Result<Records<'_>, DomainError> {
     let mut rows = Rows::new(text, ',');
-    let header: Arc<[String]> = rows.next().map(|(_, row)| row.into()).unwrap_or_default();
+    let header: Arc<[String]> = rows.next().map_or_else(Arc::default, |(_, row)| row.into());
     if header.len() > COLUMNS_MAX {
         return Err(DomainError::ExportTooLarge);
     }
