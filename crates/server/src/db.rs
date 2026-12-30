@@ -12,14 +12,17 @@ use domain::{
 };
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, FolderRow, GitChecks,
-    GitKind, GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MemberRow,
-    MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow, RepoRow,
-    RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind, WorkspaceEmoji,
-    WorkspaceRow, encode_row,
+    GitKind, GitLinkRow, GitState, InvitationRow, InvitationState, IssueRow, LinkState, MAX_FRAME,
+    MemberRow, MilestoneRow, NotificationKind, NotificationRow, ProjectRow, Provider, RecurringRow,
+    RepoRow, RoleRow, Row, TemplateRow, TimeEntryRow, TimeSource, ViewRow, WebhookKind,
+    WorkspaceEmoji, WorkspaceRow, encode_row,
 };
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
+/// The largest row that is stored: it still has to fit in a message to the apps, with what goes
+/// around it.
+const STORED_MAX: usize = MAX_FRAME - 16 * 1024;
 const POOL_SIZE: u32 = 20;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 /// `users.name` limit in the schema.
@@ -360,6 +363,10 @@ pub(crate) async fn log_change(
         Row::ChannelLayout(_) => "channel_layout",
         Row::Unknown => return Err(protocol::ProtocolError::Malformed.into()),
     };
+    let payload = encode_row(row)?;
+    if payload.len() > STORED_MAX {
+        return Err(DbError::Invalid);
+    }
     let sync_id = sqlx::query_scalar!(
         "INSERT INTO change_log (workspace_id, project_id, entity, entity_id, op, payload, actor_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING sync_id",
@@ -368,7 +375,7 @@ pub(crate) async fn log_change(
         entity,
         entity_id,
         op,
-        encode_row(row)?,
+        payload,
         actor.map(UserId::as_uuid),
     )
     .fetch_one(&mut **tx)

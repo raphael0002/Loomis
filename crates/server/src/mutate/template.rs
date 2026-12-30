@@ -1,8 +1,9 @@
 //! Issue templates, recurring issues and the Triage queue. Every rule comes from `domain`; this
 //! checks them against stored rows and writes.
 use domain::{
-    Action, Day, ESTIMATE_MAX, IssueId, IssueType, Priority, ProjectId, RECURRENCE_EVERY_MAX,
-    RecurringId, SortKey, Target, TemplateId, can, issue_labels, template_name,
+    Action, DESCRIPTION_MAX, Day, ESTIMATE_MAX, IssueId, IssueType, Priority, ProjectId,
+    RECURRENCE_EVERY_MAX, RecurringId, SortKey, Target, TemplateId, can, issue_labels,
+    template_name,
 };
 use protocol::{IssuePatch, Op, RejectCode, Row, Set, TriageAction};
 
@@ -116,7 +117,9 @@ impl Write {
             .to_owned();
         let labels = issue_labels(&labels).map_err(|_| reject(RejectCode::Invalid))?;
         self.require_labels(project, &labels).await?;
-        if estimate.is_some_and(|points| points > ESTIMATE_MAX) {
+        if estimate.is_some_and(|points| points > ESTIMATE_MAX)
+            || description_md.chars().count() > DESCRIPTION_MAX
+        {
             return Err(reject(RejectCode::Invalid));
         }
         let record = sqlx::query_as!(

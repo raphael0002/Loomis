@@ -9,7 +9,7 @@ use domain::{
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
-    Row, Set, StateRow, ViewRow,
+    Row, Set, StateRow, ViewRow, encode_row,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -44,6 +44,9 @@ mod workspace;
 pub(crate) use approval::{ApprovalRecord, waiting_minutes};
 pub use import::Imported;
 pub(crate) use planning::NewAttachment;
+
+/// Most one write may change, as stored: every connected app is sent it whole.
+const LOGGED_MAX: usize = 32 * 1024 * 1024;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
 #[derive(Debug)]
@@ -266,6 +269,8 @@ struct Write {
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
     renamed: bool,
+    /// How many bytes `changes` take as stored.
+    logged: usize,
     /// The change that already made it so, for a write with nothing to do.
     already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
@@ -313,6 +318,7 @@ impl Write {
                 actor,
                 session,
                 changes: Vec::new(),
+                logged: 0,
                 signed_out: Vec::new(),
                 renamed: false,
                 already: None,
@@ -541,6 +547,10 @@ impl Write {
         entity: Uuid,
         op: &str,
     ) -> Result<(), MutationError> {
+        self.logged += encode_row(&row).map_err(DbError::from)?.len();
+        if self.logged > LOGGED_MAX {
+            return Err(reject(RejectCode::Invalid));
+        }
         let sync_id = db::log_change(
             &mut self.tx,
             self.workspace,

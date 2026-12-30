@@ -108,9 +108,9 @@ pub use insights::{
     weekly_throughput, weekly_totals,
 };
 pub use issue::{
-    BulkMove, DEFAULT_STATES, DefaultState, IssueType, Lifecycle, Priority, REVIEW_STATE, Stamp,
-    StatusCategory, TITLE_MAX, Urgency, bulk_target, done_toggle, issue_title, start_state,
-    urgency,
+    BulkMove, DEFAULT_STATES, DESCRIPTION_MAX, DefaultState, IssueType, Lifecycle, Priority,
+    REVIEW_STATE, Stamp, StatusCategory, TITLE_MAX, Urgency, bulk_target, done_toggle, issue_title,
+    start_state, urgency,
 };
 pub use member::{
     INVITE_DAYS, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain, invite_email,
