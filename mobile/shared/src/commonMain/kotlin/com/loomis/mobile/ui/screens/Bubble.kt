@@ -157,7 +157,7 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
     if (message.call != null) return Called(message, message.call, channel, talk)
     if (message.event != null) return Happened(message, glow, talk)
     val author = message.author?.let { Modifier.press({ go.open(Over.Someone(it.id, channel)) }, CircleShape, label = "Open ${it.name}") } ?: Modifier
-    val answer = if (message.canAnswer) Swipe("Reply", colors.ownBubble) { talk.reply(message) } else null
+    val answer = if (message.canAnswer) Swipe("Reply", colors.ownBubble, Icons.Reply) { talk.reply(message) } else null
     Swiped(right = null, left = answer) {
         Column(
             Modifier.fillMaxWidth().background(glow, Corners.Small).padding(top = if (first) 15.dp else 3.dp, bottom = 1.dp).alpha(if (message.sending) 0.55f else 1f),

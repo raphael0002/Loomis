@@ -103,8 +103,8 @@ private fun Modifier.slides(scroll: ScrollState, step: Dp, enabled: Boolean): Mo
     }
 }
 
-/** Waits until the finger has moved far enough to tell, before anything under it does. False when the shelf stays out of it. */
-private suspend fun AwaitPointerEventScope.awaitSideways(down: PointerInputChange, speed: VelocityTracker): Boolean {
+/** Waits until the finger has moved far enough to tell, before anything under it does. False when it goes up or down instead. */
+internal suspend fun AwaitPointerEventScope.awaitSideways(down: PointerInputChange, speed: VelocityTracker): Boolean {
     var gone = Offset.Zero
     while (true) {
         val change = awaitPointerEvent(PointerEventPass.Initial).changes.find { it.id == down.id } ?: return false

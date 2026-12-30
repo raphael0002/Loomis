@@ -1,13 +1,9 @@
 package com.loomis.mobile.ui.parts
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,13 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -42,9 +32,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,72 +51,12 @@ import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.DoneGreen
-import com.loomis.mobile.ui.theme.Glide
-import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.SwipeAmber
 import com.loomis.mobile.ui.theme.SwipeGreen
 import com.loomis.mobile.ui.theme.type
-import kotlin.math.abs
-import kotlinx.coroutines.launch
-
-/** What a row does when it is pulled aside. One that [leaves] goes all the way out first. */
-class Swipe(val text: String, val color: Color, val leaves: Boolean = false, val act: () -> Unit)
-
-/**
- * A row that slides sideways to act. The phone ticks where letting go starts to count. Every
- * action here must also have a button or menu entry.
- */
-@Composable
-fun Swiped(right: Swipe?, left: Swipe?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHaptics.current
-    val density = LocalDensity.current
-    val enough = with(density) { 92.dp.toPx() }
-    val most = with(density) { 170.dp.toPx() }
-    val offset = remember { Animatable(0f) }
-    var wide by remember { mutableIntStateOf(0) }
-    var past by remember { mutableStateOf(false) }
-    val way by remember { derivedStateOf { offset.value.compareTo(0f) } }
-    val shown = if (way > 0) right else if (way < 0) left else null
-    Box(modifier.clipToBounds().onSizeChanged { wide = it.width }) {
-        if (shown != null) {
-            Row(
-                Modifier.matchParentSize().background(shown.color).padding(horizontal = 22.dp),
-                if (way > 0) Arrangement.Absolute.Left else Arrangement.Absolute.Right,
-                Alignment.CenterVertically,
-            ) { Text(shown.text, color = Color.White, fontWeight = Strong) }
-        }
-        Box(
-            Modifier.graphicsLayer { translationX = offset.value }.draggable(
-                rememberDraggableState { delta ->
-                    val next = (offset.value + delta).coerceIn(if (left == null) 0f else -most, if (right == null) 0f else most)
-                    val now = abs(next) >= enough
-                    if (now != past) haptics.threshold()
-                    past = now
-                    scope.launch { offset.snapTo(next) }
-                },
-                Orientation.Horizontal,
-                enabled = right != null || left != null,
-                onDragStopped = {
-                    val swipe = (if (offset.value > 0) right else left).takeIf { past }
-                    past = false
-                    if (swipe?.leaves == true) {
-                        offset.animateTo(wide.toFloat(), tween(170, easing = Glide))
-                        swipe.act()
-                        offset.snapTo(0f)
-                    } else {
-                        swipe?.act?.invoke()
-                        offset.animateTo(0f, tween(200, easing = Glide))
-                    }
-                },
-            ),
-        ) { content() }
-    }
-}
 
 /** When a task is due, and how that reads. */
 @Composable
@@ -169,8 +96,8 @@ fun TaskRow(
     val tomorrow = { actions.setDue(task, today + 1, today) }
     val (due, tint) = task.dueWord(today, done)
     Swiped(
-        right = if (task.canEdit && chosen == null) Swipe(if (done) "Reopen" else "Done", SwipeGreen, leaves = true, toggle) else null,
-        left = if (task.canPlan && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, act = tomorrow) else null,
+        right = if (task.canEdit && chosen == null) Swipe(if (done) "Reopen" else "Done", SwipeGreen, if (done) Icons.Refresh else Icons.Check, leaves = true) { actions.toggleDone(task, wasDone, seen = false) } else null,
+        left = if (task.canPlan && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, Icons.Calendar, leaves = true, act = tomorrow) else null,
         modifier.shakes(actions.refused[task.id]),
     ) {
         Row(
