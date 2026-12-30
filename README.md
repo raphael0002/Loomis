@@ -227,7 +227,7 @@ docker exec loomis loomis-server bootstrap you@example.com my-company "My Compan
 
 | Setting | Needed | For |
 |---|---|---|
-| `DATABASE_URL` | yes | The PostgreSQL database |
+| `DATABASE_URL` | yes | The PostgreSQL database. When it runs on another machine, turn on `ssl` there and end the address with `?sslmode=verify-full` |
 | `LOOMIS_PUBLIC_URL` | yes, once people connect to it | Exactly the address people type into the apps, such as `https://loomis.example.com`, with its port if it has one. Emails link to it, and a sign-in through any other address is refused |
 | `LOOMIS_SECRET_KEY` | no | A long random text, at least 32 characters, for example from `openssl rand -base64 48`. With it people can protect their sign-in with six-digit codes from their phone. Keep it: without the same text those codes stop working |
 | `LOOMIS_LISTEN` | no | Address and port; the container uses `0.0.0.0:8080` |

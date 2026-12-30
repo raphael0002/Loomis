@@ -1,6 +1,6 @@
 //! PostgreSQL access. Every write runs in one transaction that sets the RLS workspace, takes the
 //! workspace write lock, changes rows and appends to `change_log`.
-use std::{sync::LazyLock, time::Duration};
+use std::{net::IpAddr, sync::LazyLock, time::Duration};
 
 use domain::{
     Actor, AttachmentId, Closed, CommentId, CycleId, Day, EntryRules, Filter, FolderId, GitLinkId,
@@ -120,7 +120,29 @@ pub async fn connect(url: &str) -> Result<PgPool, DbError> {
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .connect(url)
         .await?;
+    if elsewhere(pool.connect_options().get_host()) {
+        let encrypted: bool =
+            sqlx::query_scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+                .fetch_one(&pool)
+                .await?;
+        if !encrypted {
+            tracing::warn!(
+                "the database is reached over a network without encryption: turn on ssl in \
+                 PostgreSQL, and end DATABASE_URL with ?sslmode=verify-full"
+            );
+        }
+    }
     Ok(pool)
+}
+
+/// Whether the way to `host` leaves this computer and its private network. A name without a dot is
+/// one that a container finds its neighbours by.
+fn elsewhere(host: &str) -> bool {
+    match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(ip)) => !ip.is_loopback() && !ip.is_private(),
+        Ok(IpAddr::V6(ip)) => !ip.is_loopback() && !ip.is_unique_local(),
+        Err(_) => host.contains('.') && !host.starts_with('/'),
+    }
 }
 
 /// Refuses a role that Postgres lets past row security, such as the superuser hosting panels hand
