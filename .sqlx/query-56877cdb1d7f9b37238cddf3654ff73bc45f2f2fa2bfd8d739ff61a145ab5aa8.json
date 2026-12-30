@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT i.id, i.project_id, p.key, i.number, i.title, i.description_md,\n               s.name AS state_name, s.id AS state_id, s.category AS state_category,\n               i.type AS issue_type,\n               i.priority, i.assignee_id, i.due_date - DATE '1970-01-01' AS due,\n               i.estimate_points AS estimate, i.archived_at IS NOT NULL AS \"archived!\",\n               i.triage,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = i.id\n                     ORDER BY label_id) AS \"labels!\",\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = i.id AND archived_at IS NULL)::bigint AS \"logged!\"\n           FROM issues i\n           JOIN projects p ON p.id = i.project_id\n           JOIN workflow_states s ON s.id = i.state_id\n           WHERE p.archived_at IS NULL AND ($1::uuid IS NULL OR i.id = $1)\n           ORDER BY p.key, i.number",
+  "query": "SELECT id AS \"id!\", project_id AS \"project_id!\", key AS \"key!\", number AS \"number!\",\n               title AS \"title!\", description_md AS \"description_md!\",\n               state_name AS \"state_name!\", state_id AS \"state_id!\",\n               state_category AS \"state_category!\", issue_type AS \"issue_type!\",\n               priority AS \"priority!\", assignee_id AS \"assignee_id?\", due AS \"due?\",\n               estimate AS \"estimate?\", archived AS \"archived!\", triage AS \"triage!\",\n               labels AS \"labels!\", logged AS \"logged!\"\n           FROM (SELECT page.*, sum(octet_length(description_md))\n                   OVER (ORDER BY key, number) - octet_length(description_md) AS before\n               FROM (\n               SELECT i.id, i.project_id, p.key, i.number, i.title, i.description_md,\n               s.name AS state_name, s.id AS state_id, s.category AS state_category,\n               i.type AS issue_type,\n               i.priority, i.assignee_id, i.due_date - DATE '1970-01-01' AS due,\n               i.estimate_points AS estimate, i.archived_at IS NOT NULL AS archived,\n               i.triage,\n               ARRAY(SELECT label_id FROM issue_labels WHERE issue_id = i.id\n                     ORDER BY label_id) AS labels,\n               (SELECT COALESCE(sum(minutes), 0) FROM time_entries\n                 WHERE issue_id = i.id AND archived_at IS NULL)::bigint AS logged\n           FROM issues i\n           JOIN projects p ON p.id = i.project_id\n           JOIN workflow_states s ON s.id = i.state_id\n           WHERE p.archived_at IS NULL AND ($1::uuid IS NULL OR i.id = $1)\n             AND (p.key, i.number) > ($2, $3)\n           ORDER BY p.key, i.number\n           LIMIT $4) page) counted\n           WHERE before < $5\n           ORDER BY key, number",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "project_id",
+        "name": "project_id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -27,7 +27,7 @@
       },
       {
         "ordinal": 2,
-        "name": "key",
+        "name": "key!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "number",
+        "name": "number!",
         "type_info": "Int4",
         "origin": {
           "Table": {
@@ -49,7 +49,7 @@
       },
       {
         "ordinal": 4,
-        "name": "title",
+        "name": "title!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +60,7 @@
       },
       {
         "ordinal": 5,
-        "name": "description_md",
+        "name": "description_md!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +71,7 @@
       },
       {
         "ordinal": 6,
-        "name": "state_name",
+        "name": "state_name!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +82,7 @@
       },
       {
         "ordinal": 7,
-        "name": "state_id",
+        "name": "state_id!",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -93,7 +93,7 @@
       },
       {
         "ordinal": 8,
-        "name": "state_category",
+        "name": "state_category!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +104,7 @@
       },
       {
         "ordinal": 9,
-        "name": "issue_type",
+        "name": "issue_type!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +115,7 @@
       },
       {
         "ordinal": 10,
-        "name": "priority",
+        "name": "priority!",
         "type_info": "Int2",
         "origin": {
           "Table": {
@@ -126,7 +126,7 @@
       },
       {
         "ordinal": 11,
-        "name": "assignee_id",
+        "name": "assignee_id?",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -137,13 +137,13 @@
       },
       {
         "ordinal": 12,
-        "name": "due",
+        "name": "due?",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
         "ordinal": 13,
-        "name": "estimate",
+        "name": "estimate?",
         "type_info": "Int2",
         "origin": {
           "Table": {
@@ -160,7 +160,7 @@
       },
       {
         "ordinal": 15,
-        "name": "triage",
+        "name": "triage!",
         "type_info": "Bool",
         "origin": {
           "Table": {
@@ -184,7 +184,11 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -208,5 +212,5 @@
       null
     ]
   },
-  "hash": "ecaebf88a97e7a189413a71ee028121221372ec37f20ccb222c427738519100b"
+  "hash": "56877cdb1d7f9b37238cddf3654ff73bc45f2f2fa2bfd8d739ff61a145ab5aa8"
 }

@@ -4,7 +4,8 @@ use uuid::Uuid;
 
 use crate::db::{self, DbError, Tx};
 
-/// One live recurrence with its template, as the run reads them.
+/// One live recurrence with its template, as the run reads them. The template's text is left out: many
+/// may share a long one, and all of them are held at once.
 struct Due {
     id: Uuid,
     project_id: Uuid,
@@ -12,7 +13,7 @@ struct Due {
     next_on: i32,
     title: String,
     name: String,
-    description_md: String,
+    template: Uuid,
     issue_type: String,
     priority: i16,
     labels: Vec<Uuid>,
@@ -34,8 +35,8 @@ pub(crate) async fn make_due(
     let due = sqlx::query_as!(
         Due,
         r#"SELECT r.id, r.project_id, r.every_days, r.next_on - DATE '1970-01-01' AS "next_on!",
-               t.title, t.name, t.description_md, t.issue_type, t.priority, t.labels, t.estimate,
-               t.created_by, p.archived_at IS NOT NULL AS "archived!"
+               t.title, t.name, t.id AS template, t.issue_type, t.priority, t.labels,
+               t.estimate, t.created_by, p.archived_at IS NOT NULL AS "archived!"
            FROM recurring_issues r JOIN issue_templates t ON t.id = r.template_id
                JOIN projects p ON p.id = r.project_id
            WHERE r.archived_at IS NULL AND t.archived_at IS NULL
@@ -139,14 +140,15 @@ async fn make_one(
            INSERT INTO issues (id, workspace_id, project_id, number, title, description_md,
                state_id, type, priority, creator_id, sort_key, estimate_points, recurring_id,
                recurring_on)
-           SELECT $1, $3, $2, issue_counter, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           SELECT $1, $3, $2, issue_counter, $4,
+               (SELECT description_md FROM issue_templates WHERE id = $5), $6, $7, $8, $9, $10, $11, $12,
                DATE '1970-01-01' + $13::integer
            FROM numbered"#,
         id,
         repeat.project_id,
         workspace.as_uuid(),
         title,
-        repeat.description_md,
+        repeat.template,
         state,
         repeat.issue_type,
         repeat.priority,

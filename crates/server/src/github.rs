@@ -49,6 +49,9 @@ const LARGE_WAIT: Duration = Duration::from_secs(4);
 /// How long a delivery may take to arrive: GitHub gives up after 10 s.
 const READ_TIME: Duration = Duration::from_secs(10);
 static LARGE: Semaphore = Semaphore::const_new(LARGE_AT_ONCE);
+/// What all others may hold together until their signature is checked, in KiB.
+const HELD_KIB: usize = 128 * 1024;
+static HELD: Semaphore = Semaphore::const_new(HELD_KIB);
 const FORM: &str = "application/x-www-form-urlencoded";
 /// Most links one delivery makes: it runs under the workspace's writer lock.
 const LINKS_MAX: usize = 250;
@@ -138,10 +141,13 @@ async fn receive(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(HookError::Unknown)?;
-    // Read only once the repo is known: an unknown address costs one lookup, not a body.
-    let (body, turn) = read(repo, headers, body).await?;
+    let workspace = WorkspaceId::from_uuid(found.workspace_id);
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    if !signed(&found.secret, &body, header("x-hub-signature-256")) {
+    let tag = header("x-hub-signature-256").and_then(signature);
+    let tag = tag.ok_or(HookError::Unsigned)?;
+    // Read only once the repo is known: an unknown address costs one lookup, not a body.
+    let (body, turn) = read(workspace, headers, body).await?;
+    if !signed(&found.secret, &body, &tag) {
         return Err(HookError::Unsigned);
     }
     let delivery = header("x-github-delivery")
@@ -159,7 +165,6 @@ async fn receive(
     if matches!(event, Event::Ignored) && noting(&state.pool, repo, true).await?.is_none() {
         return Ok(());
     }
-    let workspace = WorkspaceId::from_uuid(found.workspace_id);
     let writer = state.hub.writer(workspace).await;
     let mut tx = db::begin_write(&state.pool, workspace).await?;
     let fresh = sqlx::query!(
@@ -283,8 +288,12 @@ async fn note(tx: &mut Tx, repo: RepoId, error: Option<&str>) -> Result<Option<C
     Ok(Some(Change { sync_id, row }))
 }
 
-/// Marks a repo as having a large delivery under way until dropped, also when the sender hangs up.
-struct Place(RepoId);
+/// Marks a workspace as having a large delivery under way until dropped, also when the sender hangs
+/// up.
+struct Place(WorkspaceId);
+
+/// What a delivery holds until it is read, checked and parsed.
+type Turn = (Option<Place>, SemaphorePermit<'static>);
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -292,40 +301,50 @@ impl Drop for Place {
     }
 }
 
-/// A large delivery's turn, held until it is read, checked and parsed. A repo has at most one: a
-/// sender who knows only a repo's address cannot take them all.
-async fn turn(repo: RepoId) -> Option<(Place, SemaphorePermit<'static>)> {
-    if !reading().insert(repo) {
+/// A large delivery's turn. A workspace has at most one: whoever connects many repos cannot take
+/// them all.
+async fn turn(workspace: WorkspaceId) -> Option<Turn> {
+    if !reading().insert(workspace) {
         return None;
     }
-    let place = Place(repo);
+    let place = Place(workspace);
     let permit = timeout(LARGE_WAIT, LARGE.acquire()).await.ok()?.ok()?;
-    Some((place, permit))
+    Some((Some(place), permit))
 }
 
-/// The repos with a large delivery under way.
-fn reading() -> MutexGuard<'static, HashSet<RepoId>> {
-    static READING: LazyLock<Mutex<HashSet<RepoId>>> = LazyLock::new(Mutex::default);
+/// The turn of any other, by its size.
+async fn small_turn(length: usize) -> Option<Turn> {
+    let kib = u32::try_from(length.div_ceil(1024)).ok()?;
+    let permit = timeout(LARGE_WAIT, HELD.acquire_many(kib)).await;
+    Some((None, permit.ok()?.ok()?))
+}
+
+/// The workspaces with a large delivery under way.
+fn reading() -> MutexGuard<'static, HashSet<WorkspaceId>> {
+    static READING: LazyLock<Mutex<HashSet<WorkspaceId>>> = LazyLock::new(Mutex::default);
     READING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The whole body and, for a large one, its turn.
+/// The whole body and its turn.
 async fn read(
-    repo: RepoId,
+    workspace: WorkspaceId,
     headers: &HeaderMap,
     body: Body,
-) -> Result<(Bytes, Option<(Place, SemaphorePermit<'static>)>), HookError> {
+) -> Result<(Bytes, Turn), HookError> {
     let length = headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
-    if length.is_none_or(|length| length <= BODY_MAX) {
-        return Ok((arrived(body, BODY_MAX).await?, None));
+    // One that does not say how long it is may be as long as any.
+    let small = length.unwrap_or(BODY_MAX);
+    if small <= BODY_MAX {
+        let turn = small_turn(small).await.ok_or(HookError::Busy)?;
+        return Ok((arrived(body, small).await?, turn));
     }
     if length.is_some_and(|length| length > LARGE_MAX) {
         return Err(HookError::TooLarge);
     }
-    let turn = turn(repo).await.ok_or(HookError::Busy)?;
-    Ok((arrived(body, LARGE_MAX).await?, Some(turn)))
+    let turn = turn(workspace).await.ok_or(HookError::Busy)?;
+    Ok((arrived(body, LARGE_MAX).await?, turn))
 }
 
 async fn arrived(body: Body, max: usize) -> Result<Bytes, HookError> {
@@ -354,17 +373,15 @@ async fn payload(body: Bytes) -> Result<String, HookError> {
         .map_err(|_| HookError::Malformed)
 }
 
-/// Whether `header` ("sha256=<hex>") is the HMAC-SHA256 of `body` under `secret`, compared in
-/// constant time.
-fn signed(secret: &str, body: &[u8], header: Option<&str>) -> bool {
-    let Some(tag) = header
-        .and_then(|value| value.strip_prefix("sha256="))
-        .and_then(from_hex)
-    else {
-        return false;
-    };
+/// What a delivery's header ("sha256=<hex>") says.
+fn signature(header: &str) -> Option<[u8; 32]> {
+    header.strip_prefix("sha256=").and_then(from_hex)
+}
+
+/// Whether `tag` is the HMAC-SHA256 of `body` under `secret`, compared in constant time.
+fn signed(secret: &str, body: &[u8], tag: &[u8; 32]) -> bool {
     <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
-        .is_ok_and(|mac| mac.chain_update(body).verify_slice(&tag).is_ok())
+        .is_ok_and(|mac| mac.chain_update(body).verify_slice(tag).is_ok())
 }
 
 fn from_hex(text: &str) -> Option<[u8; 32]> {

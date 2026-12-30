@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -48,6 +48,8 @@ use crate::{
 
 /// Committed batches a connection may fall behind by before it is told to reconnect.
 const LIVE_BUFFER: usize = 1024;
+/// All that is kept of the newest batches, of every workspace together, for those who are behind.
+const LIVE_BYTES: usize = 32 * 1024 * 1024;
 /// Further behind than this many changes, or than `CURSOR_MAX_AGE`, gets a snapshot.
 const SNAPSHOT_GAP: i64 = 10_000;
 const CURSOR_MAX_DAYS: i32 = 7;
@@ -98,6 +100,38 @@ pub(crate) struct Hub {
     voice: Option<Arc<LiveKit>>,
     /// Whose calls are to be looked at.
     calls: Arc<Soon>,
+    recent: Arc<Recent>,
+}
+
+/// The newest batches, up to `LIVE_BYTES`. Only this keeps them: a connection that is still to send
+/// one that is gone from here has fallen behind, however many batches that is.
+#[derive(Default)]
+struct Recent(Mutex<(usize, VecDeque<Batch>)>);
+
+struct Batch {
+    bytes: usize,
+    _changes: Arc<[Change]>,
+}
+
+impl Recent {
+    fn keep(&self, changes: Arc<[Change]>) {
+        // What cannot be encoded is not sent, and the socket that tries says so.
+        let sizes = changes.iter().map(|change| encode_row(&change.row).map_or(0, |row| row.len()));
+        let bytes = sizes.sum();
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (held, batches) = &mut *kept;
+        *held += bytes;
+        batches.push_back(Batch {
+            bytes,
+            _changes: changes,
+        });
+        while (*held > LIVE_BYTES && batches.len() > 1) || batches.len() > LIVE_BUFFER {
+            let Some(oldest) = batches.pop_front() else {
+                break;
+            };
+            *held -= oldest.bytes;
+        }
+    }
 }
 
 /// What one person has open.
@@ -144,7 +178,8 @@ struct Channel {
     phones: Option<mpsc::Sender<News>>,
     voice: Option<Arc<LiveKit>>,
     calls: Arc<Soon>,
-    changes: broadcast::Sender<Arc<[Change]>>,
+    recent: Arc<Recent>,
+    changes: broadcast::Sender<Weak<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
     /// Set once `presence` holds what is stored of people.
@@ -176,7 +211,16 @@ impl Channel {
             tracing::warn!("too much waits for phones; notifications dropped");
         }
         // No receivers means no one to tell.
-        self.changes.send(changes).ok();
+        if self.changes.receiver_count() > 0 {
+            let batch = Arc::downgrade(&changes);
+            self.recent.keep(changes);
+            self.changes.send(batch).ok();
+        }
+    }
+
+    /// Makes every socket here start over, as if it had fallen behind.
+    fn resync(&self) {
+        self.changes.send(Arc::downgrade(&Arc::from([]))).ok();
     }
 }
 
@@ -207,7 +251,7 @@ impl Writer {
 
     /// After a commit that may or may not have landed: every socket here resyncs.
     pub(crate) fn resync(&self) {
-        self.channel.changes.send(Arc::from([])).ok();
+        self.channel.resync();
     }
 }
 
@@ -223,6 +267,7 @@ impl Hub {
             phones,
             voice,
             calls: Arc::default(),
+            recent: Arc::default(),
         }
     }
 
@@ -271,6 +316,7 @@ impl Hub {
                 phones: self.phones.clone(),
                 voice: self.voice.clone(),
                 calls: Arc::clone(&self.calls),
+                recent: Arc::clone(&self.recent),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
@@ -660,7 +706,10 @@ impl Connection {
                 },
                 _ = heartbeat.tick() => self.beat(socket, heard).await?,
                 batch = live.recv() => match batch {
-                    Ok(batch) => self.forward(socket, &batch).await?,
+                    Ok(batch) => match batch.upgrade() {
+                        Some(batch) => self.forward(socket, &batch).await?,
+                        None => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
+                    },
                     Err(RecvError::Lagged(_)) => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
                     Err(RecvError::Closed) => Some(End::Gone),
                 },
@@ -1348,8 +1397,8 @@ impl Connection {
             }
             Err(MutationError::Db(error)) => {
                 // A failed commit may still have committed; without a publish, other sockets
-                // would skip that change. An empty batch makes every socket here resync.
-                channel.changes.send(Arc::from([])).ok();
+                // would skip that change.
+                channel.resync();
                 Err(error.into())
             }
         }

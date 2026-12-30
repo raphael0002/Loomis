@@ -300,6 +300,9 @@ pub(crate) async fn empty_trash(
     session: Authenticated,
     Path(workspace): Path<WorkspaceId>,
 ) -> Result<Json<u32>, ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    keeper(&mut tx, &session).await?;
+    tx.commit().await?;
     let mut erased: u32 = 0;
     loop {
         let writer = state.hub.writer(workspace).await;

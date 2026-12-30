@@ -3,7 +3,9 @@
 //! link instead, signed with a key that lives only in this process's memory, so a restart ends
 //! every open link.
 use std::{
+    collections::HashMap,
     io::{self, SeekFrom},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,9 +27,11 @@ use hmac::{Hmac, KeyInit, Mac};
 use protocol::{AttachTo, AttachmentLink, FileCopy, FileDetails, FileState, RejectCode};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::PgPool;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt},
+    sync::Semaphore,
 };
 
 use crate::{
@@ -66,8 +70,31 @@ use self::{
     store::{Folder, PIECE, hex},
 };
 
-/// How long an upload may send nothing before it is given up.
+/// How long an upload may send nothing before it is given up, and how long it may take: the apps
+/// themselves give up after five minutes.
 const SILENCE: Duration = Duration::from_secs(60);
+const UPLOAD_TIME: Duration = Duration::from_mins(6);
+/// So many files of one person are received at once. Others of theirs wait, unread.
+const UPLOADS_EACH: usize = 2;
+/// Room in memory, in MiB, for files on their way to the database. Those that find none wait.
+const HELD_MIB: usize = 192;
+static HELD: Semaphore = Semaphore::const_new(HELD_MIB);
+/// A piece of a file in the database.
+const DB_PIECE: i32 = 128 * 1024;
+
+/// The turns of one person's uploads.
+fn turns(user: UserId) -> Arc<Semaphore> {
+    static SENDING: LazyLock<Mutex<HashMap<UserId, Weak<Semaphore>>>> =
+        LazyLock::new(Mutex::default);
+    let mut sending = SENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    sending.retain(|_, turns| turns.strong_count() > 0);
+    if let Some(turns) = sending.get(&user).and_then(Weak::upgrade) {
+        return turns;
+    }
+    let turns = Arc::new(Semaphore::new(UPLOADS_EACH));
+    sending.insert(user, Arc::downgrade(&turns));
+    turns
+}
 
 /// Signs download links, and the one-time numbers of a sign-in.
 pub(crate) struct Signer {
@@ -208,7 +235,19 @@ async fn take(
     // Strangers never queue on, or send a file to, a workspace they are not in; and what cannot
     // be stored is refused before it is sent.
     let largest = admit(state, workspace, session, None, declared).await?;
-    let received = receive(state, body, largest).await?;
+    let turns = turns(session.user);
+    let _turn = turns.acquire().await.or_500()?;
+    let _held = if state.files.folder.is_none() {
+        let most = if declared > 0 { declared.min(largest) } else { largest };
+        let mib = u32::try_from(most / (1024 * 1024) + 1).or_500()?;
+        Some(HELD.acquire_many(mib).await.or_500()?)
+    } else {
+        None
+    };
+    let receiving = receive(state, body, largest);
+    let received = tokio::time::timeout(UPLOAD_TIME, receiving)
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
     let name = attachment_name(&query.name);
     let is = file_type(&name, &received.head, header(header::CONTENT_TYPE));
     // Again, now that it is known what it is, and what others sent meanwhile counts too.
@@ -660,20 +699,21 @@ async fn original(
         (Source::Disk(file), found.size, hex(content))
     } else {
         // It is there yet, or still: files moved to the folder stay in the database for now.
-        let bytes = sqlx::query_scalar!(
-            "SELECT bytes FROM attachment_blobs WHERE attachment_id = $1",
+        let size = sqlx::query_scalar!(
+            r#"SELECT octet_length(bytes) AS "size!" FROM attachment_blobs WHERE attachment_id = $1"#,
             found.id.as_uuid()
         )
         .fetch_optional(&mut *tx)
         .await
         .or_500()?;
         tx.commit().await.or_500()?;
-        let Some(bytes) = bytes else {
+        let Some(size) = size else {
             tracing::error!(id = %found.id, "a file is missing from the files folder");
             return Err(StatusCode::NOT_FOUND);
         };
-        let size = u64::try_from(bytes.len()).or_500()?;
-        (Source::Memory(bytes.into()), size, found.id.to_string())
+        let size = u64::try_from(size).or_500()?;
+        let stored = Source::Database(state.pool.clone(), workspace, found.id);
+        (stored, size, found.id.to_string())
     };
     let about = About {
         name: found.name.clone(),
@@ -693,7 +733,7 @@ async fn open(folder: &Folder, workspace: WorkspaceId, content: &Sha) -> io::Res
 }
 
 enum Source {
-    Memory(Bytes),
+    Database(PgPool, WorkspaceId, AttachmentId),
     Disk(File),
 }
 
@@ -799,9 +839,8 @@ async fn send(
         }
     };
     let body = match source {
-        Source::Memory(bytes) => {
-            let at = |place: u64| usize::try_from(place).map_err(io::Error::other);
-            Body::from(bytes.slice(at(from)?..at(end)?))
+        Source::Database(pool, workspace, id) => {
+            Body::from_stream(stored_pieces(pool, (workspace, id), from, end))
         }
         Source::Disk(mut file) => {
             file.seek(SeekFrom::Start(from)).await?;
@@ -819,6 +858,43 @@ async fn send(
         );
     }
     Ok(answer)
+}
+
+/// A file in the database from `from` up to `end`, piece by piece. Each is read when the one before
+/// is sent: a slow reader holds neither the file nor a connection.
+fn stored_pieces(
+    pool: PgPool,
+    (workspace, id): (WorkspaceId, AttachmentId),
+    from: u64,
+    end: u64,
+) -> impl futures_util::Stream<Item = io::Result<Bytes>> {
+    stream::try_unfold((pool, from), move |(pool, from)| async move {
+        if from >= end {
+            return Ok(None);
+        }
+        let left = i32::try_from(end - from).unwrap_or(i32::MAX);
+        let first = i32::try_from(from + 1).map_err(io::Error::other)?;
+        let read = async {
+            let mut tx = db::begin_read(&pool, workspace).await?;
+            let piece = sqlx::query_scalar!(
+                r#"SELECT substring(bytes FROM $2 FOR $3) AS "piece!" FROM attachment_blobs
+                   WHERE attachment_id = $1"#,
+                id.as_uuid(),
+                first,
+                left.min(DB_PIECE)
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, DbError>(piece.unwrap_or_default())
+        };
+        let piece = read.await.map_err(io::Error::other)?;
+        if piece.is_empty() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let next = from + u64::try_from(piece.len()).map_err(io::Error::other)?;
+        Ok(Some((Bytes::from(piece), (pool, next))))
+    })
 }
 
 /// The next `left` bytes of a file, piece by piece.

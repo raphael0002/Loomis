@@ -10,6 +10,7 @@ use std::{
 
 use axum::{
     Form, Json, Router,
+    body::Body,
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
         WebSocketUpgrade, rejection::FormRejection,
@@ -21,6 +22,7 @@ use axum::{
     serve::ListenerExt,
 };
 use domain::{UserId, WorkspaceId};
+use futures_util::{StreamExt, stream};
 use protocol::{
     AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInNumber, SignInRequest,
     StatementRequest, Tokens,
@@ -71,7 +73,34 @@ fn auth_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
         .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
+        .layer(DefaultBodyLimit::max(AUTH_MAX_BYTES))
+        .route_layer(middleware::from_fn_with_state(STRANGERS_TIME, in_time))
         .route_layer(middleware::from_fn_with_state(limit, limited))
+}
+
+/// The largest thing in a sign-in is a statement of Google's.
+const AUTH_MAX_BYTES: usize = 16 * 1024;
+/// How long a request's body may take, but for files and what GitHub sends: from anyone, and from
+/// people who are signed in and may send a whole export.
+const STRANGERS_TIME: Duration = Duration::from_secs(20);
+const BODY_TIME: Duration = Duration::from_mins(3);
+
+/// Gives up on a request whose body comes too slowly. What came of it is held in memory.
+async fn in_time(State(time): State<Duration>, request: Request, next: Next) -> Response {
+    next.run(request.map(|body| timed(body, time))).await
+}
+
+fn timed(body: Body, time: Duration) -> Body {
+    let end = tokio::time::Instant::now() + time;
+    Body::from_stream(stream::try_unfold(
+        body.into_data_stream(),
+        move |mut body| async move {
+            match tokio::time::timeout_at(end, body.next()).await {
+                Ok(piece) => Ok(piece.transpose()?.map(|piece| (piece, body))),
+                Err(slow) => Err(axum::Error::new(slow)),
+            }
+        },
+    ))
 }
 
 /// Serves until `shutdown` resolves, then drains in-flight requests. Sign-in offers `providers`
@@ -301,6 +330,7 @@ fn api_routes(limit: Arc<Limiter>) -> Router<AppState> {
             "/workspaces/{workspace}/audit/export",
             get(crate::settings::audit_export),
         )
+        .route_layer(middleware::from_fn_with_state(BODY_TIME, in_time))
         .route_layer(middleware::from_fn_with_state(limit, limited))
 }
 
@@ -322,6 +352,7 @@ fn join_routes(limit: Arc<Limiter>) -> Router<AppState> {
             get(email_page).post(email_chosen),
         )
         .layer(DefaultBodyLimit::max(JOIN_MAX_BYTES))
+        .route_layer(middleware::from_fn_with_state(STRANGERS_TIME, in_time))
         .route_layer(middleware::from_fn_with_state(limit, limited))
 }
 
@@ -341,8 +372,7 @@ fn views() -> Limiter {
 }
 
 /// GitHub delivers every workspace's hooks from a few shared addresses and does not retry a
-/// refused delivery on its own, so the bucket is wide; with the body cap it still bounds what a
-/// burst holds in memory (200 x 2 MB, and the few large ones `github` lets in).
+/// refused delivery on its own, so the bucket is wide. `github` bounds what a burst holds in memory.
 fn hooks() -> Limiter {
     Limiter::new(200, 20)
 }

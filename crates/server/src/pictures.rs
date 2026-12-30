@@ -84,6 +84,7 @@ pub(crate) async fn set_look(
     if look >= WORKSPACE_LOOKS {
         return Err(ApiError::Invalid("look"));
     }
+    allowed(&state, &session, workspace, can_run_workspace).await?;
     dress(&state, &session, workspace, Dress::Look(look)).await
 }
 
@@ -206,6 +207,7 @@ pub(crate) async fn remove_emoji(
     session: Authenticated,
     Path((workspace, name)): Path<(WorkspaceId, String)>,
 ) -> Result<StatusCode, ApiError> {
+    allowed(&state, &session, workspace, can_add_emoji).await?;
     own_emoji(&state, &session, workspace, &name, None).await
 }
 
