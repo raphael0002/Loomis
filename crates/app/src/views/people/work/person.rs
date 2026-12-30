@@ -14,6 +14,7 @@ use super::{
         super::{
             Workspace,
             mine::Target,
+            pager::{self, Listed, Paging},
             planning::{clock_at, date_text, day_at, day_heading},
             reports::hours,
             sprints::dates,
@@ -21,7 +22,7 @@ use super::{
         },
         ask, kit,
     },
-    Mark, Named, SMALL, Tab, between, cover, figure, percent, period, pieces, span, tasks,
+    Mark, NARROW, Named, SMALL, Tab, between, cover, figure, percent, period, pieces, span, tasks,
     week_text,
 };
 use crate::{
@@ -117,7 +118,9 @@ pub(super) fn render(
                     motion::RISE,
                 ))
         }
-        Tab::Work => body.child(kit::paged(p, |page| task_table(this, report, page, cx))),
+        Tab::Work => body.child(kit::paged(p, |page| {
+            task_table(this, (report, work.paging), width <= NARROW, page, cx)
+        })),
         Tab::Log => body.child(kit::paged(p, |page| log(this, report, width, page, cx))),
     }
 }
@@ -859,9 +862,22 @@ fn opens(this: &Workspace, issue: IssueId) -> bool {
     this.engine.model().issue(issue).is_some()
 }
 
+const PAGES: Listed = Listed {
+    id: "worker-tasks",
+    rows: "tasks",
+    turn: |this, to, cx| {
+        if let Some(work) = &mut this.work {
+            work.paging = to;
+            work.scroll.set_offset(gpui_kit::Point::default());
+            cx.notify();
+        }
+    },
+};
+
 fn task_table(
     this: &Workspace,
-    report: &PersonReport,
+    (report, paging): (&PersonReport, Paging),
+    narrow: bool,
     page: &PageColors,
     cx: &mut Context<Workspace>,
 ) -> Div {
@@ -875,9 +891,11 @@ fn task_table(
         .child(kit::column(130.).child("Status"))
         .child(kit::column(90.).child("Time"))
         .child(kit::column(120.).child("Date"));
-    let rows: Vec<AnyElement> = report
-        .tasks
-        .iter()
+    let total = u32::try_from(report.tasks.len()).unwrap_or(u32::MAX);
+    let paging = paging.within(total);
+    let rows: Vec<AnyElement> = (report.tasks.iter())
+        .skip(paging.skip() as usize)
+        .take(paging.size().into())
         .enumerate()
         .map(|(at, task)| task_row(this, at, task, report.today, page, cx).into_any_element())
         .collect();
@@ -892,7 +910,10 @@ fn task_table(
         };
         foot("worker-tasks-more", text, page)
     });
-    kit::table("worker-tasks", "Tasks", 760., head, rows, page).children(more)
+    let pages = pager::foot(PAGES, (paging, total), narrow, page, cx);
+    kit::table("worker-tasks", "Tasks", 760., head, rows, page)
+        .children(pages)
+        .children(more)
 }
 
 fn foot(id: &'static str, text: String, page: &PageColors) -> Stateful<Div> {

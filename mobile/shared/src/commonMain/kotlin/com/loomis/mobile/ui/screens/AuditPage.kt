@@ -42,6 +42,7 @@ import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.DAY_MS
+import com.loomis.mobile.ui.parts.DaysSheet
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -61,6 +62,7 @@ import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.daysBetween
 import com.loomis.mobile.ui.parts.dayOf
 import com.loomis.mobile.ui.parts.jsonSaver
 import com.loomis.mobile.ui.parts.layoutOut
@@ -98,11 +100,15 @@ private const val TYPED_MS = 250L
 
 /** What else narrows the log than its kind and the words looked for. */
 @Serializable
-private data class AuditBy(val person: String? = null, val days: Int? = null, val ip: String? = null)
+private data class AuditBy(val person: String? = null, val days: Int? = null, val ip: String? = null, val dates: Dates? = null)
+
+@Serializable
+private data class Dates(val from: Int, val to: Int)
 
 private sealed interface AuditOver {
     data object People : AuditOver
     data object Since : AuditOver
+    data object Dates : AuditOver
     data class About(val entry: Audited) : AuditOver
 }
 
@@ -127,11 +133,11 @@ internal fun AuditPage() {
     var tries by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     fun ask(before: String? = null): Setup.Audit {
-        val from = narrow.days?.let { days ->
-            val now = nowMs()
-            (here.today - days) * DAY_MS - (here.local(now) - now)
-        }
-        return Setup.Audit(kind, words, before, narrow.person, narrow.ip, from)
+        val now = nowMs()
+        // When a day here begins.
+        fun start(day: Int) = day * DAY_MS - (here.local(now) - now)
+        val from = narrow.dates?.from ?: narrow.days?.let { here.today - it }
+        return Setup.Audit(kind, words, before, narrow.person, narrow.ip, from?.let(::start), narrow.dates?.let { start(it.to + 1) })
     }
     LaunchedEffect(kind, words, narrow, tries) {
         if (log != null) delay(TYPED_MS)
@@ -173,7 +179,8 @@ internal fun AuditPage() {
                 Chips {
                     val person = narrow.person?.let { id -> people.find { it.id == id }?.name ?: "One person" }
                     ChipButton(person ?: "Anyone", person != null, { sheets.show(AuditOver.People) }, icon = Icons.Person)
-                    ChipButton(SINCE.first { it.first == narrow.days }.second, narrow.days != null, { sheets.show(AuditOver.Since) }, icon = Icons.Calendar)
+                    val time = narrow.dates?.let { daysBetween(it.from, it.to, here.today) } ?: SINCE.first { it.first == narrow.days }.second
+                    ChipButton(time, narrow.dates != null || narrow.days != null, { sheets.show(AuditOver.Since) }, icon = Icons.Calendar)
                     narrow.ip?.let { ChipButton("From $it", true, { narrow = narrow.copy(ip = null) }, icon = Icons.Close) }
                 }
                 Chips {
@@ -208,7 +215,20 @@ internal fun AuditPage() {
     when (val over = sheets.open) {
         null -> {}
         AuditOver.People -> Picker("Who did it?", listOf(Option<String?>(null, "Anyone") { Icon(Icons.People, null, Modifier.size(22.dp)) }) + people.map { Option(it.id, it.name) { Avatar(it, size = 32.dp, signed = false) } }, setOf(narrow.person), { narrow = narrow.copy(person = it) }, sheets::closed)
-        AuditOver.Since -> Picker("Since when?", SINCE.map { (days, name) -> Option(days, name) {} }, setOf(narrow.days), { narrow = narrow.copy(days = it) }, sheets::closed)
+        AuditOver.Since -> Picker(
+            "When was it?",
+            SINCE.map { (days, name) -> Option(days, name) {} },
+            if (narrow.dates == null) setOf(narrow.days) else emptySet(),
+            { narrow = narrow.copy(days = it, dates = null) },
+            sheets::closed,
+            foot = { close ->
+                SheetRow("Pick dates", end = narrow.dates?.let { daysBetween(it.from, it.to, here.today) }, chosen = narrow.dates != null) {
+                    sheets.show(AuditOver.Dates)
+                    close()
+                }
+            },
+        )
+        AuditOver.Dates -> DaysSheet("Entries between", narrow.dates?.from, narrow.dates?.to, here.today, { from, to -> narrow = narrow.copy(days = null, dates = Dates(from, to)) }, sheets::closed)
         is AuditOver.About -> About(over.entry, people, sheets::closed) {
             kind = null
             narrow = it

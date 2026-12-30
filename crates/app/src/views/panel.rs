@@ -85,6 +85,8 @@ pub(super) enum Aim {
     Log(IssueId, domain::Day),
     /// One of your time entries.
     Entry(TimeEntryId),
+    /// The first and the last day of the audit log's entries.
+    AuditDates,
     /// The workspace currency.
     Currency,
     /// A project's start and target dates.
@@ -433,6 +435,7 @@ impl Workspace {
                 | Aim::Move(_)
                 | Aim::Team(_) => true,
                 Aim::Chat(_)
+                | Aim::AuditDates
                 | Aim::Currency
                 | Aim::TimeZone
                 | Aim::DayHours
@@ -845,7 +848,8 @@ impl Workspace {
             Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
-            Aim::Currency
+            Aim::AuditDates
+            | Aim::Currency
             | Aim::DayOff
             | Aim::Dates(_)
             | Aim::Repo(_)
@@ -952,6 +956,7 @@ impl Workspace {
                     self.set_milestone_target(id, Some(day), cx);
                 }
             }
+            Aim::AuditDates => self.typed_audit_dates(text, cx),
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
             Aim::LinkGit(issue) => self.typed_git(issue, text, cx),

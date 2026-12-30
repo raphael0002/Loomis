@@ -177,12 +177,18 @@ pub struct FileListing {
     /// Files that were listed already.
     #[serde(default)]
     pub skip: u32,
+    /// How many files a page holds: 100, which is also the most.
+    #[serde(default)]
+    pub limit: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedFiles {
     pub files: Vec<FileEntry>,
     pub more: bool,
+    /// How many there are on all pages. `None` from an older server.
+    #[serde(default)]
+    pub total: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

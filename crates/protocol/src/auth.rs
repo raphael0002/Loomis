@@ -201,6 +201,13 @@ pub struct AuditQuery {
     pub q: Option<String>,
     /// The last entry of the page before.
     pub before: Option<Uuid>,
+    /// The newest entry of the first page: what came after it is left out, so that pages stay as
+    /// they are while somebody turns them.
+    pub upto: Option<Uuid>,
+    /// How many entries the pages before this one hold.
+    pub skip: Option<u32>,
+    /// How many entries a page holds: 50, and 100 at most.
+    pub limit: Option<u16>,
     /// Only what this person did.
     pub person: Option<UserId>,
     /// Only entries from here on, and before the other, in milliseconds since 1970.
@@ -215,7 +222,8 @@ pub struct AuditPage {
     pub entries: Vec<AuditEntry>,
     /// Whether older ones follow.
     pub more: bool,
-    /// How many of each kind there are, whichever kind was asked for; with the first page only.
+    /// How many of each kind there are, whichever kind was asked for; not with a page asked for by
+    /// the entry `before` it.
     #[serde(default)]
     pub counts: Vec<AuditCount>,
 }

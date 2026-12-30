@@ -33,6 +33,7 @@ impl Desk {
                 person,
                 ip,
                 from_ms,
+                until_ms,
             } => {
                 let text = text.trim();
                 let query = AuditQuery {
@@ -41,8 +42,9 @@ impl Desk {
                     before,
                     person,
                     from_ms,
-                    until_ms: None,
+                    until_ms,
                     ip,
+                    ..AuditQuery::default()
                 };
                 self.audit(id, query)
             }

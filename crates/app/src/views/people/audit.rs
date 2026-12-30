@@ -3,7 +3,7 @@
 //! shows all that is known about it.
 use std::time::Duration;
 
-use domain::UserId;
+use domain::{Day, UserId, grouped, parse_dates};
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, Rgba, Role, SharedString,
     Stateful, Subscription, Task, Window,
@@ -17,6 +17,9 @@ use uuid::Uuid;
 use super::{
     super::{
         Workspace,
+        pager::{self, Listed, Paging},
+        panel::Aim,
+        picker::{Picker, Typed, span::Span},
         planning::{clock_at, date_text, day_at, day_heading, exact_moment, ms_at, today},
         project_header::avatar_slots,
         sprints::{
@@ -47,17 +50,68 @@ const KINDS: [(Option<AuditKind>, &str, &str); 6] = [
     (Some(AuditKind::Work), "audit-work", "Work"),
 ];
 
-/// How far back the log goes: the days before today, or all of it.
-const SINCE: [(Option<i32>, &str); 5] = [
-    (None, "Any time"),
-    (Some(0), "Today"),
-    (Some(6), "Last 7 days"),
-    (Some(29), "Last 30 days"),
-    (Some(89), "Last 90 days"),
+/// From when the entries are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Time {
+    Any,
+    /// Today and so many days before it.
+    Last(i32),
+    /// Both days with it; one of them may be left out.
+    Between(Option<Day>, Option<Day>),
+}
+
+const TIMES: [(Time, &str); 5] = [
+    (Time::Any, "Any time"),
+    (Time::Last(0), "Today"),
+    (Time::Last(6), "Last 7 days"),
+    (Time::Last(29), "Last 30 days"),
+    (Time::Last(89), "Last 90 days"),
 ];
 
+impl Time {
+    /// Its first moment and the one after its last, in milliseconds since 1970.
+    fn bounds(self) -> (Option<i64>, Option<i64>) {
+        let start = |day: Day| ms_at(day, 0);
+        match self {
+            Self::Any => (None, None),
+            Self::Last(days) => (start(today().plus(-days)), None),
+            Self::Between(from, to) => (from.and_then(start), to.and_then(|to| start(to.plus(1)))),
+        }
+    }
+
+    fn name(self) -> String {
+        let text = |day| date_text(day, today());
+        match self {
+            Self::Between(Some(from), Some(to)) if from == to => text(from),
+            Self::Between(Some(from), Some(to)) => format!("{} \u{2013} {}", text(from), text(to)),
+            Self::Between(Some(from), None) => format!("From {}", text(from)),
+            Self::Between(None, Some(to)) => format!("Until {}", text(to)),
+            _ => {
+                let known = TIMES.iter().find(|(time, _)| *time == self);
+                known.map_or("Any time", |(_, name)| *name).to_owned()
+            }
+        }
+    }
+
+    /// The days `text` names, as the picker of dates gives them; none that would find nothing.
+    fn typed(text: &str) -> Option<Self> {
+        let dates = parse_dates(text, today()).ok()?;
+        let ahead = dates.start.is_some_and(|start| start > today());
+        (!ahead).then_some(match (dates.start, dates.target) {
+            (None, None) => Self::Any,
+            (from, to) => Self::Between(from, to),
+        })
+    }
+}
+
 const PERSON_MENU: &str = "audit-person";
-const SINCE_MENU: &str = "audit-since";
+const TIME_MENU: &str = "audit-since";
+
+const PAGES: Listed = Listed {
+    id: "audit",
+    rows: "entries",
+    turn: Workspace::turn_log,
+};
 
 /// How long typing rests before the log is searched.
 const TYPING: Duration = Duration::from_millis(250);
@@ -74,8 +128,12 @@ pub(super) struct Log {
     pub(super) found: Asked<AuditPage>,
     kind: Option<AuditKind>,
     person: Option<UserId>,
-    since: Option<i32>,
+    time: Time,
     ip: Option<String>,
+    paging: Paging,
+    /// The newest entry when somebody left the first page, so that later ones move nothing on the
+    /// others.
+    newest: Option<Uuid>,
     /// The entry whose details show.
     open: Option<Uuid>,
     tabs: [FocusHandle; KINDS.len()],
@@ -99,8 +157,10 @@ impl Log {
             found: Asked::default(),
             kind: None,
             person: None,
-            since: None,
+            time: Time::Any,
             ip: None,
+            paging: Paging::first(cx),
+            newest: None,
             open: None,
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             menus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -111,18 +171,41 @@ impl Log {
         }
     }
 
-    pub(super) fn query(&self, cx: &gpui_kit::App) -> AuditQuery {
+    /// What the filters and the search let through, on all pages.
+    fn query(&self, cx: &gpui_kit::App) -> AuditQuery {
         let typed = self.find.read(cx).value();
         let typed = typed.trim();
+        let (from_ms, until_ms) = self.time.bounds();
         AuditQuery {
             kind: self.kind,
             q: (!typed.is_empty()).then(|| typed.to_owned()),
-            before: None,
             person: self.person,
-            from_ms: self.since.and_then(|days| ms_at(today().plus(-days), 0)),
-            until_ms: None,
+            from_ms,
+            until_ms,
             ip: self.ip.clone(),
+            ..AuditQuery::default()
         }
+    }
+
+    /// The page of them that shows.
+    fn page_query(&self, cx: &gpui_kit::App) -> AuditQuery {
+        AuditQuery {
+            upto: self.newest.filter(|_| !self.paging.is_first()),
+            skip: Some(self.paging.skip()),
+            limit: Some(self.paging.size()),
+            ..self.query(cx)
+        }
+    }
+
+    /// Another page is to show.
+    fn turn(&mut self, to: Paging) {
+        // An answer that is still out may be of another page.
+        if self.paging.is_first() && self.found.asking.is_none() {
+            let first = self.found.here().and_then(|page| page.entries.first());
+            self.newest = first.map(|entry| entry.id);
+        }
+        self.paging = to;
+        self.open = None;
     }
 
     /// How many entries a tab has; `None` until the server said, which an older one never does.
@@ -154,12 +237,28 @@ fn when(ms: i64) -> String {
 impl Workspace {
     /// Asks for the newest entries the filter and the search let through, `after` a while.
     pub(super) fn ask_log(&mut self, after: Duration, cx: &mut Context<Self>) {
+        if let Some(people) = &mut self.people {
+            people.log.paging.restart();
+            self.ask_log_page(after, cx);
+        }
+    }
+
+    /// Shows another page of the log, from its top.
+    fn turn_log(&mut self, to: Paging, cx: &mut Context<Self>) {
+        if let Some(people) = &mut self.people {
+            people.log.turn(to);
+            people.scroll.set_offset(gpui_kit::Point::default());
+            self.ask_log_page(Duration::ZERO, cx);
+        }
+    }
+
+    fn ask_log_page(&mut self, after: Duration, cx: &mut Context<Self>) {
         let Some(log) = self.people.as_mut().map(|people| &mut people.log) else {
             return;
         };
         // They would follow the entries about to go.
         log.older = None;
-        let query = log.query(cx);
+        let query = log.page_query(cx);
         self.fetch(
             |this| Some(&mut this.people.as_mut()?.log.found),
             after,
@@ -187,11 +286,40 @@ impl Workspace {
             |log| {
                 log.kind = None;
                 log.person = None;
-                log.since = None;
+                log.time = Time::Any;
                 log.ip = None;
             },
             cx,
         );
+    }
+
+    /// Opens the calendar on the first and the last day of the entries.
+    fn open_audit_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(time) = self.people.as_ref().map(|people| people.log.time) else {
+            return;
+        };
+        let now = match time {
+            Time::Any => (None, None),
+            Time::Last(days) => (Some(today().plus(-days)), Some(today())),
+            Time::Between(from, to) => (from, to),
+        };
+        let refuse = |_, to: Day| (to > today()).then(|| "Nothing is logged after today.".into());
+        let span = Span::new(["First day", "Last day"], now, std::rc::Rc::new(refuse)).open();
+        self.show_picker(Aim::AuditDates, window, cx, |window, cx| {
+            Picker::new("Entries between", Vec::new(), None, window, cx)
+                .typed(Typed {
+                    offer: std::rc::Rc::new(|text| Some(Time::typed(text)?.name())),
+                    hint: "Or type them, such as 2026-01-05 to today.",
+                })
+                .spanned(span, cx)
+        });
+    }
+
+    pub(in crate::views) fn typed_audit_dates(&mut self, text: &str, cx: &mut Context<Self>) {
+        match Time::typed(text) {
+            Some(time) => self.filter_audit(|log| log.time = time, cx),
+            None => self.show_toast("Type two days up to today, the first one first.", cx),
+        }
     }
 
     fn unfold_audit(&mut self, entry: Uuid, cx: &mut Context<Self>) {
@@ -279,7 +407,7 @@ pub(super) fn render(
         Size::Large
     };
     let person = person_filter(this, p, cx);
-    let since = since_filter(this, p, cx);
+    let time = time_filter(this, p, cx);
     let this = &*this;
     let log = &this.people.as_ref()?.log;
     let line = "Who did what, when and from where: access, sign-ins, private data and removals.";
@@ -308,7 +436,7 @@ pub(super) fn render(
                     .items_center()
                     .gap(px(8.))
                     .child(person)
-                    .child(since)
+                    .child(time)
                     .child(finder(log, page))
                     .children(chosen(log, page, cx));
                 div()
@@ -350,7 +478,7 @@ fn kinds(
                 .ml(px(6.))
                 .text_size(px(11.5))
                 .text_color(page.mu)
-                .child(count.to_string())
+                .child(grouped(count.unsigned_abs()))
         });
         segmented::tab(id.into(), name, kind == log.kind, focus, size, p.mode)
             .flex_none()
@@ -479,22 +607,26 @@ fn person_filter(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>)
     filter(this, about, (Icon::User, name), &focus, rows, p, cx)
 }
 
-fn since_filter(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
+fn time_filter(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let Some(log) = this.people.as_ref().map(|people| &people.log) else {
         return div();
     };
-    let (chosen, focus) = (log.since, log.menus[1].clone());
-    let name = SINCE.iter().find(|(since, _)| *since == chosen);
-    let name = name.map_or("Any time", |(_, name)| *name).to_owned();
-    let rows = SINCE.into_iter().map(|(since, name)| {
+    let (chosen, focus) = (log.time, log.menus[1].clone());
+    let rows = TIMES.into_iter().map(|(time, name)| {
         Row::new(name, move |this, _, cx| {
-            this.filter_audit(|log| log.since = since, cx);
+            this.filter_audit(|log| log.time = time, cx);
         })
-        .on(since == chosen)
+        .on(time == chosen)
     });
-    let about = (SINCE_MENU, "How far back");
-    let rows = rows.collect();
-    filter(this, about, (Icon::Calendar, name), &focus, rows, p, cx)
+    let dates = Row::new("Pick dates…", |this, window, cx| {
+        this.open_audit_dates(window, cx);
+    })
+    .ruled()
+    .on(matches!(chosen, Time::Between(..)));
+    let rows = rows.chain([dates]).collect();
+    let about = (TIME_MENU, "When the entries are from");
+    let shown = (Icon::Calendar, chosen.name());
+    filter(this, about, shown, &focus, rows, p, cx)
 }
 
 fn table(
@@ -506,7 +638,7 @@ fn table(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let retry = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
-        this.ask_log(Duration::ZERO, cx);
+        this.ask_log_page(Duration::ZERO, cx);
     };
     let about = ("audit-waiting", "the audit log");
     if let Some(waiting) = ask::waiting(&log.found, about, page, retry, cx) {
@@ -562,7 +694,9 @@ fn table(
         }
     }
     let width = if narrow { 0. } else { 760. };
-    kit::table("audit", "Audit log", width, head, rows, page)
+    let total = log.count(log.kind).and_then(|all| u32::try_from(all).ok());
+    let pages = total.and_then(|total| pager::foot(PAGES, (log.paging, total), narrow, page, cx));
+    kit::table("audit", "Audit log", width, head, rows, page).children(pages)
 }
 
 /// Who did it, as far as the workspace still knows.
@@ -792,9 +926,10 @@ fn details(
     motion::fade(id, inside).into_any_element()
 }
 
-/// "Show older entries", while there are any.
+/// "Show older entries", while there are any and an older server does not say how many.
 fn foot(log: &Log, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
-    let more = log.found.here().is_some_and(|found| found.more);
+    let found = log.found.here();
+    let more = found.is_some_and(|found| found.more && found.counts.is_empty());
     let older = more.then(|| {
         let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
             this.ask_older(cx);

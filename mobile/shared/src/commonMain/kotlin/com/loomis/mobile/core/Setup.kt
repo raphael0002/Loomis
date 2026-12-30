@@ -84,6 +84,7 @@ sealed interface Setup : Call {
         val person: String? = null,
         val ip: String? = null,
         val fromMs: Long? = null,
+        val untilMs: Long? = null,
     ) : Setup
 
     /** Posts a project's task updates to the channel behind an address. */

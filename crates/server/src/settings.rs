@@ -25,7 +25,9 @@ use crate::{
     invite, mail, notices,
 };
 
-const AUDIT_PAGE: usize = 50;
+/// How many entries a page of the audit log holds, and the most that may be asked for.
+const AUDIT_PAGE: u16 = 50;
+const AUDIT_PAGE_MAX: u16 = 100;
 /// Longest text the audit log is searched for.
 const SEARCH_MAX: usize = 100;
 
@@ -55,13 +57,15 @@ pub(crate) async fn audit_page(
     check(&mut tx, &session, Permission::ReadAudit).await?;
     let (kinds, search) = asked(&query);
     let person = query.person.map(UserId::as_uuid);
+    let size = query.limit.unwrap_or(AUDIT_PAGE).clamp(1, AUDIT_PAGE_MAX);
     let mut found = sqlx::query!(
         r#"SELECT id AS "id!", (extract(epoch FROM at) * 1000)::bigint AS "at_ms!", actor_id,
                   kind AS "kind!", what AS "what!", device AS "device!", host(ip) AS ip,
                   app AS "app!", provider, session_id
            FROM audit_found($1, $2, $3, $4, $5, $6)
-           WHERE $7::uuid IS NULL OR (at, id) < (SELECT at, id FROM audit_log WHERE id = $7)
-           ORDER BY at DESC, id DESC LIMIT $8"#,
+           WHERE ($7::uuid IS NULL OR (at, id) < (SELECT at, id FROM audit_log WHERE id = $7))
+             AND ($8::uuid IS NULL OR (at, id) <= (SELECT at, id FROM audit_log WHERE id = $8))
+           ORDER BY at DESC, id DESC LIMIT $9 OFFSET $10"#,
         kinds.as_deref(),
         search,
         person,
@@ -69,21 +73,26 @@ pub(crate) async fn audit_page(
         query.until_ms,
         query.ip,
         query.before,
-        i64::try_from(AUDIT_PAGE + 1).unwrap_or(i64::MAX)
+        query.upto,
+        i64::from(size) + 1,
+        i64::from(query.skip.unwrap_or(0))
     )
     .fetch_all(&mut *tx)
     .await?;
-    // How many of each kind the other filters leave, with the first page.
+    // How many of each kind the other filters leave.
     // ponytail: reads all of them; keep daily counts when a log reaches millions of entries.
     let counts = if query.before.is_none() {
         sqlx::query!(
             r#"SELECT kind AS "kind!", count(*) AS "count!"
-               FROM audit_found(NULL, $1, $2, $3, $4, $5) GROUP BY kind"#,
+               FROM audit_found(NULL, $1, $2, $3, $4, $5)
+               WHERE $6::uuid IS NULL OR (at, id) <= (SELECT at, id FROM audit_log WHERE id = $6)
+               GROUP BY kind"#,
             search,
             person,
             query.from_ms,
             query.until_ms,
-            query.ip
+            query.ip,
+            query.upto
         )
         .fetch_all(&mut *tx)
         .await?
@@ -91,8 +100,8 @@ pub(crate) async fn audit_page(
         Vec::new()
     };
     tx.commit().await?;
-    let more = found.len() > AUDIT_PAGE;
-    found.truncate(AUDIT_PAGE);
+    let more = found.len() > usize::from(size);
+    found.truncate(usize::from(size));
     let entries = (found.into_iter())
         .map(|entry| AuditEntry {
             id: entry.id,

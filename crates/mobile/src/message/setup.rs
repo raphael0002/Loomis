@@ -76,9 +76,11 @@ pub enum Setup {
         /// Only what was done from this address.
         #[serde(default)]
         ip: Option<String>,
-        /// Only entries from here on, in milliseconds since 1970.
+        /// Only entries from here on, and before the other, in milliseconds since 1970.
         #[serde(default)]
         from_ms: Option<i64>,
+        #[serde(default)]
+        until_ms: Option<i64>,
     },
     /// Posts a project's task updates to the channel behind an address.
     ConnectHook {

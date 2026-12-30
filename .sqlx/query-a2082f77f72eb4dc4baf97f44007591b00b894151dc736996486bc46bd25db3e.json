@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind AS \"kind!\", count(*) AS \"count!\"\n               FROM audit_found(NULL, $1, $2, $3, $4, $5) GROUP BY kind",
+  "query": "SELECT kind AS \"kind!\", count(*) AS \"count!\"\n               FROM audit_found(NULL, $1, $2, $3, $4, $5)\n               WHERE $6::uuid IS NULL OR (at, id) <= (SELECT at, id FROM audit_log WHERE id = $6)\n               GROUP BY kind",
   "describe": {
     "columns": [
       {
@@ -22,7 +22,8 @@
         "Uuid",
         "Int8",
         "Int8",
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -30,5 +31,5 @@
       null
     ]
   },
-  "hash": "2dd8f269c0fa0baa4307102c87bbb668d5b296cd4fbdb9fb783a7614d599512d"
+  "hash": "a2082f77f72eb4dc4baf97f44007591b00b894151dc736996486bc46bd25db3e"
 }

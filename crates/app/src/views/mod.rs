@@ -27,6 +27,7 @@ mod mine;
 mod new_emoji;
 mod new_issue;
 mod new_project;
+mod pager;
 mod palette;
 mod panel;
 mod people;

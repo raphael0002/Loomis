@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Files in one answer.
-const PAGE: usize = 100;
+const PAGE: u16 = 100;
 
 /// What whoever looks after the files may see; refuses everyone else.
 async fn keeper(tx: &mut Tx, session: &Authenticated) -> Result<View, ApiError> {
@@ -204,25 +204,46 @@ pub(crate) async fn list(
 ) -> Result<Json<ListedFiles>, ApiError> {
     let mut tx = db::begin_read(&state.pool, workspace).await?;
     let view = keeper(&mut tx, &session).await?;
-    let mut files = page(&mut tx, &view, &asked).await?;
-    let more = files.len() > PAGE;
-    files.truncate(PAGE);
-    Ok(Json(ListedFiles { files, more }))
+    let (files, mut total) = page(&mut tx, &view, &asked).await?;
+    if files.is_empty() && asked.skip > 0 {
+        // Past the end, no file is there to say how many there are.
+        let first = FileListing {
+            skip: 0,
+            limit: Some(1),
+            ..asked.clone()
+        };
+        (_, total) = page(&mut tx, &view, &first).await?;
+    }
+    let shown = asked.skip.saturating_add(count(files.len()));
+    Ok(Json(ListedFiles {
+        more: !files.is_empty() && shown < total,
+        files,
+        total: Some(total),
+    }))
 }
 
-async fn page(tx: &mut Tx, view: &View, asked: &FileListing) -> Result<Vec<FileEntry>, DbError> {
+fn count(files: usize) -> u32 {
+    u32::try_from(files).unwrap_or(u32::MAX)
+}
+
+/// The files of one page, and how many there are on all of them.
+async fn page(
+    tx: &mut Tx,
+    view: &View,
+    asked: &FileListing,
+) -> Result<(Vec<FileEntry>, u32), DbError> {
     let (projects, channels) = reach(view);
     let trashed = work::trashed_folders(tx).await?;
     let name: String = asked.text.trim().to_lowercase().chars().take(200).collect();
-    let rows = sqlx::query_as!(
-        Kept,
+    let rows = sqlx::query!(
         r#"SELECT a.id, a.filename, a.size, a.mime, c.kind AS "kind?", a.project_id, a.issue_id,
                   a.channel_id, a.message_id, a.uploader_id, a.archived_by,
                   (extract(epoch FROM a.created_at) * 1000)::bigint AS "created_ms!",
                   -- One that is in the trash with its folder has no time of its own.
                   (extract(epoch FROM CASE WHEN $3 = 'trash'
                        THEN COALESCE(a.archived_at, a.created_at) END) * 1000)::bigint
-                      AS archived_ms
+                      AS archived_ms,
+                  count(*) OVER () AS "total!"
            FROM attachments a LEFT JOIN file_contents c ON c.sha256 = a.content
            WHERE (a.project_id = ANY($1) OR a.channel_id = ANY($2))
              AND (a.archived_at IS NOT NULL OR COALESCE(a.folder_id = ANY($11), false))
@@ -245,13 +266,31 @@ async fn page(tx: &mut Tx, view: &View, asked: &FileListing) -> Result<Vec<FileE
         asked.project.map(ProjectId::as_uuid),
         asked.person.map(UserId::as_uuid),
         asked.days.map(i32::from),
-        i64::try_from(PAGE + 1).unwrap_or(i64::MAX),
+        i64::from(asked.limit.unwrap_or(PAGE).clamp(1, PAGE)),
         i64::from(asked.skip),
         &trashed
     )
     .fetch_all(&mut **tx)
     .await?;
-    Ok(rows.into_iter().map(FileEntry::from).collect())
+    let total = rows.first().map_or(0, |row| row.total);
+    let files = rows.into_iter().map(|row| {
+        FileEntry::from(Kept {
+            id: row.id,
+            filename: row.filename,
+            size: row.size,
+            mime: row.mime,
+            kind: row.kind,
+            project_id: row.project_id,
+            issue_id: row.issue_id,
+            channel_id: row.channel_id,
+            message_id: row.message_id,
+            uploader_id: row.uploader_id,
+            created_ms: row.created_ms,
+            archived_ms: row.archived_ms,
+            archived_by: row.archived_by,
+        })
+    });
+    Ok((files.collect(), u32::try_from(total).unwrap_or(u32::MAX)))
 }
 
 /// `DELETE /workspaces/{workspace}/file-trash`: erases for good what is in the trash of the
