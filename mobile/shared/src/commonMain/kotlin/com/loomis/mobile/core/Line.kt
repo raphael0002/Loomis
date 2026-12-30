@@ -65,7 +65,11 @@ interface Line {
     /** How loud each person is, those who come later too, in percent up to 200. */
     fun loudness(of: (user: String) -> Int)
 
-    fun leave()
+    /** Nothing is said, heard or shown any more, from this moment on. */
+    fun hush()
+
+    /** Leaves the room. When this returns, the microphone and the sound of the phone are let go. */
+    suspend fun leave()
 }
 
 enum class OutputKind { Earpiece, Speaker, Headset, Bluetooth, Other }
@@ -94,6 +98,9 @@ interface Sound {
     fun back()
 
     fun play(blip: Blip)
+
+    /** Returns once every sound begun has been heard to its end. */
+    suspend fun played()
 }
 
 /** What a person chose for calls on this phone. */

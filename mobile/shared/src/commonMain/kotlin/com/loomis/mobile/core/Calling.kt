@@ -154,6 +154,10 @@ class Calling(
     val taken: StateFlow<Int> = begun.asStateFlow()
 
     private var visit: Job? = null
+
+    /** The visit before, and the rooms that are still being left. */
+    private var gone: Job? = null
+    private var parting: Job? = null
     private var room: Line? = null
     private var lonely: Lonely? = null
     private var away = false
@@ -239,15 +243,29 @@ class Calling(
 
     private fun end() {
         val before = call.value ?: return
+        cancel()
+        if (ringing(before.channel) > 0) tell(Call.StopRing(before.channel))
+    }
+
+    private fun cancel() {
+        gone = visit ?: return
         visit?.cancel()
         visit = null
-        if (ringing(before.channel) > 0) tell(Call.StopRing(before.channel))
+    }
+
+    /**
+     * Returns once nothing of an earlier visit speaks, records or plays. Only then may the phone take its
+     * sound back: Android moves whatever still plays to another speaker and loudness, in the middle of it.
+     */
+    suspend fun quiet() {
+        gone?.join()
+        parting?.join()
+        sound.played()
     }
 
     /** The server knows already, or nobody is signed in who could tell it. */
     private fun drop() {
-        visit?.cancel()
-        visit = null
+        cancel()
         call.value = null
     }
 
@@ -348,11 +366,22 @@ class Calling(
             thin.value = emptySet()
             reels.value = emptyMap()
             sounds.value = emptySet()
-            room.leave()
+            part(room)
             // Nobody is shown to a room again without a new yes.
             val shown = call.value?.shows
             call.update { it?.copy(shows = Shows(), looks = false, watches = emptySet()) }
             if (shown != null && shown != Shows()) say("The others no longer see your ${shown.words}")
+        }
+    }
+
+    /** Silent at once. The room itself waits for the sound of leaving, which its end could cut. */
+    private fun part(room: Line) {
+        room.hush()
+        val before = parting
+        parting = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sound.played()
+            room.leave()
+            before?.join()
         }
     }
 
