@@ -131,17 +131,27 @@ impl<K: Eq> Link<K> {
 pub struct Calendar {
     /// Monday first.
     week: [bool; 7],
-    off: HashSet<Day>,
+    /// The days off that would be worked otherwise, in order.
+    off: Vec<i64>,
 }
+
+/// 1970-01-01 was a Thursday: the first Monday since is day 4.
+const MONDAY: i64 = 4;
 
 impl Calendar {
     /// `week` is Monday first; a week with no working day counts as all working.
     pub fn new(week: [bool; 7], off: impl IntoIterator<Item = Day>) -> Self {
         if week.contains(&true) {
-            Self {
+            let mut calendar = Self {
                 week,
-                off: off.into_iter().collect(),
-            }
+                off: Vec::new(),
+            };
+            let mut off: Vec<i64> = off.into_iter().map(|day| i64::from(day.days())).collect();
+            off.retain(|day| calendar.in_week(*day));
+            off.sort_unstable();
+            off.dedup();
+            calendar.off = off;
+            calendar
         } else {
             Self::every_day()
         }
@@ -151,32 +161,59 @@ impl Calendar {
     pub fn every_day() -> Self {
         Self {
             week: [true; 7],
-            off: HashSet::new(),
+            off: Vec::new(),
         }
     }
 
-    pub fn works(&self, day: Day) -> bool {
-        // 1970-01-01 was a Thursday.
-        let weekday = (i64::from(day.days()) + 3).rem_euclid(7);
-        usize::try_from(weekday)
+    fn in_week(&self, day: i64) -> bool {
+        usize::try_from((day - MONDAY).rem_euclid(7))
             .ok()
             .and_then(|weekday| self.week.get(weekday))
             .is_some_and(|works| *works)
-            && !self.off.contains(&day)
+    }
+
+    /// Working days from a fixed Monday up to and with `day`, below zero before it. Counted by whole
+    /// weeks: dates may lie centuries apart, and one move counts many of them.
+    fn worked(&self, day: i64) -> i64 {
+        let days = day - MONDAY + 1;
+        let first = |days: i64| {
+            let days = usize::try_from(days).unwrap_or(0);
+            let worked = self.week.iter().take(days).filter(|works| **works).count();
+            i64::try_from(worked).unwrap_or(0)
+        };
+        let off = self.off.partition_point(|off| *off <= day);
+        days.div_euclid(7) * first(7) + first(days.rem_euclid(7)) - i64::try_from(off).unwrap_or(0)
+    }
+
+    pub fn works(&self, day: Day) -> bool {
+        let day = i64::from(day.days());
+        self.in_week(day) && self.off.binary_search(&day).is_err()
     }
 
     /// `count` working days after `from`, or before it when negative. A day off counts as the
     /// next working day in that direction.
     #[must_use]
     pub fn step(&self, from: Day, count: i32) -> Day {
-        let one = if count < 0 { -1 } else { 1 };
-        let working = |mut day: Day| {
-            while !self.works(day) {
-                day = day.plus(one);
-            }
-            day
+        let (from, count) = (i64::from(from.days()), i64::from(count));
+        let wanted = if count < 0 {
+            self.worked(from) + count
+        } else {
+            self.worked(from - 1) + 1 + count
         };
-        (0..count.unsigned_abs()).fold(working(from), |day, _| working(day.plus(one)))
+        // The first day by which that many are worked. Every week has a working day, and each day
+        // off takes one away.
+        let reach = (count.abs() + i64::try_from(self.off.len()).unwrap_or(0) + 2) * 7;
+        let (mut low, mut high) = (from - reach, from + reach);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.worked(middle) < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let edge = if low < 0 { i32::MIN } else { i32::MAX };
+        Day::from_days(i32::try_from(low).unwrap_or(edge))
     }
 
     /// Working days in `span`, both ends counted.
@@ -186,15 +223,14 @@ impl Calendar {
 
     /// Working days passed going from `from` to `to`; negative going back.
     pub fn between(&self, from: Day, to: Day) -> i32 {
-        let count = |days: std::ops::Range<i32>| {
-            let worked = days.filter(|day| self.works(Day::from_days(*day))).count();
-            i32::try_from(worked).unwrap_or(i32::MAX)
-        };
-        if from <= to {
-            count(from.days() + 1..to.days() + 1)
+        let (from, to) = (i64::from(from.days()), i64::from(to.days()));
+        let days = if from <= to {
+            self.worked(to) - self.worked(from)
         } else {
-            -count(to.days()..from.days())
-        }
+            self.worked(to - 1) - self.worked(from - 1)
+        };
+        let edge = if days < 0 { i32::MIN } else { i32::MAX };
+        i32::try_from(days).unwrap_or(edge)
     }
 
     /// `task` starting on `start`, or the next working day, with as many working days as now.
@@ -288,6 +324,10 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
         if *moves == LinkedMoves::Leave {
             return changed;
         }
+        let mut waits: HashMap<K, Vec<&Link<K>>> = HashMap::new();
+        for link in links {
+            waits.entry(link.after).or_default().push(link);
+        }
         let mut followed = HashSet::from([id]);
         for key in self.in_order() {
             let Some(task) = now.get(&key).copied() else {
@@ -296,10 +336,8 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
             if key == id || task.locked || task.done {
                 continue;
             }
-            let incoming: Vec<(&Link<K>, Planned<K>)> = links
-                .iter()
-                .filter(|link| link.after == key)
-                .filter_map(|link| Some((link, *now.get(&link.before)?)))
+            let incoming: Vec<(&Link<K>, Planned<K>)> = (waits.get(&key).into_iter().flatten())
+                .filter_map(|link| Some((*link, *now.get(&link.before)?)))
                 .collect();
             if !incoming
                 .iter()
@@ -395,6 +433,10 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
         let Some(end) = tasks.iter().map(|task| task.span.end).max() else {
             return HashMap::new();
         };
+        let mut held_up: HashMap<K, Vec<&Link<K>>> = HashMap::new();
+        for link in links {
+            held_up.entry(link.before).or_default().push(link);
+        }
         let mut spare: HashMap<K, i32> = HashMap::with_capacity(tasks.len());
         for id in self.in_order().into_iter().rev() {
             let Some(task) = by_id.get(&id) else {
@@ -405,9 +447,7 @@ impl<K: Copy + Eq + Hash> Schedule<K> {
             } else {
                 calendar.between(task.span.end, end)
             };
-            let least = links
-                .iter()
-                .filter(|link| link.before == id)
+            let least = (held_up.get(&id).into_iter().flatten())
                 .filter_map(|link| {
                     let after = by_id.get(&link.after).filter(|after| !after.locked)?;
                     let limit = calendar.limit(link, task, after);
