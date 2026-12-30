@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
+    ops::RangeInclusive,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -49,6 +50,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// that, someone taken out who comes back without asking Loomis is taken out on sight, and the
 /// calls of a workspace where somebody lost a right are looked at more often.
 const REMEMBERED: Duration = Duration::from_mins(15);
+/// How long whoever watches keeps a picture back, in milliseconds: from the least, which is time to
+/// get a lost piece again, to the most, on a bad line. Without it one lost piece stops the picture.
+/// Voices do not wait.
+const PICTURE_WAIT_MS: RangeInclusive<u32> = 100..=400;
 /// How much more often.
 const CLOSER: u32 = 30;
 
@@ -312,7 +317,11 @@ impl LiveKit {
                 "canUpdateOwnMetadata": false,
             },
             // LiveKit reads it only when the call begins, so a channel's own limit is kept in `join`.
-            "roomConfig": { "maxParticipants": VOICE_MAX },
+            "roomConfig": {
+                "maxParticipants": VOICE_MAX,
+                "minPlayoutDelay": PICTURE_WAIT_MS.start(),
+                "maxPlayoutDelay": PICTURE_WAIT_MS.end(),
+            },
         }))
     }
 
