@@ -1,11 +1,14 @@
 //! What each screen shows, read from the local copy of the workspace.
-use std::{cell::OnceCell, collections::HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap},
+};
 
 use client::{Hit, Model, Unread};
 use domain::{
     Action, AttachmentId, ChannelId, Day, DueGroup as Due, FileKind, Health, IssueId,
-    MembershipStatus, MilestoneKind, ProjectId, REACTIONS, StatusCategory, Target, UserId,
-    WorkflowStateId, can, can_change_file, can_create_project, can_delete_comment,
+    MembershipStatus, MilestoneKind, ProjectId, REACTIONS, REVIEW_STATE, StatusCategory, Target,
+    UserId, WorkflowStateId, can, can_change_file, can_create_project, can_delete_comment,
     can_edit_comment, can_track_time, due_as, has_copies, health, leaf_progress, opens_outside,
     progress_percent, progress_step, shown_health, urgency,
 };
@@ -15,8 +18,8 @@ use crate::{
     message::{
         Column, Comment, ComposeData, ComposeProject, DueGroup, Event, File, Label, Looking,
         Options, Person, Progress, ProjectCard, ProjectData, ProjectRef, ProjectsData,
-        ReactionCount, Screen, SearchHits, Showing, State, Task, TaskChanged, TaskData, TaskFile,
-        TaskGroup, TasksData,
+        ReactionCount, Screen, SearchHits, Showing, Stage, StageState, State, Task, TaskChanged,
+        TaskData, TaskFile, TaskGroup, TasksData,
     },
     rich::Texts,
 };
@@ -52,6 +55,15 @@ const DONE_SHOWN: usize = 30;
 /// Faces on a project's card.
 const FACES: usize = 5;
 const HITS: usize = 30;
+
+/// The columns of a board of tasks from several projects, and whether each is the one for reviews.
+const STAGES: [(&str, StatusCategory, bool); 5] = [
+    ("Backlog", StatusCategory::Backlog, false),
+    ("To do", StatusCategory::Todo, false),
+    ("In progress", StatusCategory::InProgress, false),
+    (REVIEW_STATE, StatusCategory::InProgress, true),
+    ("Done", StatusCategory::Done, false),
+];
 
 /// The model with what every screen looks up, worked out once per round of drawing.
 pub(crate) struct View<'a> {
@@ -399,16 +411,47 @@ impl<'a> View<'a> {
             .filter(|issue| self.category(issue) == Some(StatusCategory::Done))
             .collect();
         done.sort_by_key(|issue| std::cmp::Reverse(issue.id));
+        done.truncate(DONE_SHOWN);
+        let projects = open
+            .iter()
+            .chain(&done)
+            .map(|issue| issue.project)
+            .collect();
         TasksData {
             today: self.today,
             groups,
             done: done
                 .into_iter()
-                .take(DONE_SHOWN)
                 .filter_map(|issue| self.task(issue))
                 .collect(),
+            stages: self.stages(&projects),
             timer: self.timer(),
         }
+    }
+
+    /// What the statuses of `projects` are in any project. One that none of them has is left out.
+    fn stages(&self, projects: &BTreeSet<ProjectId>) -> Vec<Stage> {
+        let states: Vec<_> = projects.iter().flat_map(|id| self.board(*id)).collect();
+        STAGES
+            .into_iter()
+            .map(|(name, category, reviews)| Stage {
+                name: name.to_owned(),
+                category,
+                states: states
+                    .iter()
+                    .filter(|row| row.category == category)
+                    .filter(|row| {
+                        category != StatusCategory::InProgress
+                            || (row.name == REVIEW_STATE) == reviews
+                    })
+                    .map(|row| StageState {
+                        project: row.project,
+                        state: state_of(row),
+                    })
+                    .collect(),
+            })
+            .filter(|stage| !stage.states.is_empty())
+            .collect()
     }
 
     /// The open projects in the order every list has them.

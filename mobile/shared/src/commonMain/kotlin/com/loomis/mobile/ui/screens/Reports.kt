@@ -457,13 +457,7 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
                     standing.target?.let { FactRow("Target date", shortDay(it, here.today), null) { FactSign(Icons.Calendar) } }
                 }
             }
-            Panel("Open", Modifier.padding(start = 10.dp, end = 10.dp, top = 22.dp)) {
-                SheetRow("Board", mark = { Tile(Icons.Cards) }) { close(); go.project(project.id, TaskView.Board) }
-                SheetRow("Timeline", mark = { Tile(Icons.Timeline) }) { close(); go.timeline(project.id) }
-                SheetRow("Milestones & releases", mark = { Tile(Icons.Milestone) }) { close(); go.plans(project.id) }
-                SheetRow("Insights", mark = { Tile(Icons.Reports) }) { close(); go.insights(project.id) }
-                if (open[project.id]?.card?.budget == true) SheetRow("Budget", mark = { Tile(Icons.Coins) }) { close(); go.budget(project.id) }
-            }
+            PageRows(project.id, open[project.id]?.card?.budget == true, Modifier.padding(start = 10.dp, end = 10.dp, top = 22.dp), close)
         }
     }
 }

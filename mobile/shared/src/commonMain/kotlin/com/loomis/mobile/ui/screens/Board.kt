@@ -78,6 +78,7 @@ import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.State
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -147,6 +148,29 @@ internal fun nextState(columns: List<Column>, at: Int): State? {
     return steps.getOrNull(steps.indexOf(state) + 1)
 }
 
+/** A board to draw: its columns, and what each one means for a task. Only an [ordered] one keeps the place a card was dropped at. */
+internal class Lanes(val columns: List<Column>, val today: Int, val ordered: Boolean, val status: (Task, Int) -> State?, val next: (Task, Int) -> State?)
+
+internal fun ProjectData.lanes() = Lanes(columns, today, ordered = true, status = { _, at -> columns[at].state }, next = { _, at -> nextState(columns, at) })
+
+/** This person's tasks of every project side by side. A column stands for the status that is the same in the project of each task. */
+internal fun TasksData.lanes(): Lanes {
+    val all = groups.flatMap { it.tasks } + done
+    val columns = stages.map { stage ->
+        val states = stage.states.map { it.state.id }.toSet()
+        Column(State(stage.name, stage.name, stage.category), all.filter { it.state.id in states })
+    }
+    fun status(task: Task, at: Int) = stages[at].states.find { it.project == task.project.id }?.state
+    return Lanes(columns, today, ordered = false, ::status) { task, at ->
+        val own = stages.indices.mapNotNull { i -> status(task, i)?.let { i to Column(it, emptyList()) } }
+        nextState(own.map { it.second }, own.indexOfFirst { it.first == at })
+    }
+}
+
+/** The board of this person's own tasks. */
+@Composable
+internal fun MineBoard(tasks: TasksData, page: LazyListState, onDrag: (Boolean) -> Unit) = Board(remember(tasks) { tasks.lanes() }, page, onDrag)
+
 @Composable
 internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, place: Place, head: LazyListScope.() -> Unit) {
     if (project != null) Watch(Screen.Project(project.id))
@@ -158,7 +182,7 @@ internal fun BoardView(project: ProjectRef?, list: LazyListState, fresh: Any, pl
     TabPage("Tasks", LocalSession.current.loaded, list, fresh, scrolls = !dragging, bottom = 0.dp) {
         head()
         if (project != null) item("show") { ShowBar(data?.showing, sheets, place) }
-        item("board") { if (data == null) Skeleton() else key(data.card.project.id) { Board(data, list) { dragging = it } } }
+        item("board") { if (data == null) Skeleton() else key(data.card.project.id) { Board(remember(data) { data.lanes() }, list) { dragging = it } } }
     }
 }
 
@@ -171,7 +195,7 @@ private val STEP = 318.dp
  * its menu; its button moves it one status on.
  */
 @Composable
-private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -> Unit) {
+private fun Board(lanes: Lanes, page: LazyListState, onDrag: (Boolean) -> Unit) {
     val go = LocalGo.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -180,12 +204,13 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     val glide = moving.defaultSpatialSpec<Offset>()
     val lift = moving.fastSpatialSpec<Float>()
     val still = LocalReducedMotion.current
-    val columns by rememberUpdatedState(project.columns)
-    val ids = project.columns.map { it.state.id }
+    val columns by rememberUpdatedState(lanes.columns)
+    val rules by rememberUpdatedState(lanes)
+    val ids = lanes.columns.map { it.state.id }
     val places = remember(ids) { arrayOfNulls<LayoutCoordinates>(ids.size) }
     val cards = remember(ids) { HashMap<String, LayoutCoordinates>() }
     // It opens on the first column with something in it.
-    val shelf = rememberScrollState(with(density) { STEP.roundToPx() } * project.columns.indexOfFirst { it.tasks.isNotEmpty() }.coerceAtLeast(0))
+    val shelf = rememberScrollState(with(density) { STEP.roundToPx() } * lanes.columns.indexOfFirst { it.tasks.isNotEmpty() }.coerceAtLeast(0))
     val scrolls = ids.map { key(it) { rememberScrollState() } }
     val window = LocalWindowInfo.current.containerSize.height
     val room by remember(page) { derivedStateOf { page.layoutInfo.run { viewportSize.height - beforeContentPadding } } }
@@ -196,19 +221,19 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
     var sent by remember(ids) { mutableStateOf<List<Column>?>(null) }
     val rise = remember { Animatable(0f) }
     val settle = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    LaunchedEffect(project.columns) { sent = null }
+    LaunchedEffect(lanes.columns) { sent = null }
     LaunchedEffect(lifted == null) { onDrag(lifted != null) }
 
     val card = lifted
-    val shown = if (card != null) placed(project.columns, card.task, ids[card.column], card.index) else sent ?: project.columns
+    val shown = if (card != null) placed(lanes.columns, card.task, ids[card.column], card.index) else sent ?: lanes.columns
 
-    fun move(task: Task, to: String, index: Int) {
-        val next = placed(columns, task, to, index)
-        val column = next.find { it.state.id == to } ?: return
-        val before = column.tasks.let { tasks -> tasks.getOrNull(tasks.indexOfFirst { it.id == task.id } + 1)?.id }
+    fun move(task: Task, column: Int, index: Int) {
+        val to = rules.status(task, column) ?: return actions.refuse("${task.project.name} has no status “${columns[column].state.name}”")
+        val next = placed(columns, task, columns[column].state.id, index)
+        val before = next[column].tasks.let { tasks -> tasks.getOrNull(tasks.indexOfFirst { it.id == task.id } + 1)?.id }.takeIf { rules.ordered }
         sent = next
-        val said = if (column.state.category == StatusCategory.Done) "Done. Nice work" else "Moved to ${column.state.name}"
-        actions.send(Call.MoveTask(task.id, to, before), said, task.id, failed = { sent = null })
+        val said = if (to.category == StatusCategory.Done) "Done. Nice work" else "Moved to ${to.name}"
+        actions.send(Call.MoveTask(task.id, to.id, before), said, task.id, failed = { sent = null })
     }
 
     /** Where a card or column stands on the board now. */
@@ -260,9 +285,9 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
                             settle.snapTo(now)
                             launch { rise.animateTo(0f, lift) }
                             settle.animateTo(spot(cards[up.task.id])?.topLeft ?: now, glide)
-                            if (up.from != up.column to up.index) {
+                            if (up.from != up.column to up.index && (rules.ordered || up.from.first != up.column)) {
                                 haptics.dragEnd()
-                                move(up.task, ids[up.column], up.index)
+                                move(up.task, up.column, up.index)
                             } else if (!up.moved) {
                                 go.open(Over.Menu(up.task))
                             } else if (!up.task.canEdit) {
@@ -286,15 +311,15 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
                             Box(Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> if (still) snap() else tween(220, easing = Glide) })) {
                                 TaskCard(
                                     task,
-                                    project.today,
-                                    nextState(project.columns, i).takeIf { task.canEdit },
+                                    lanes.today,
+                                    lanes.next(task, i).takeIf { task.canEdit },
                                     Modifier.onGloballyPositioned { cards[task.id] = it }.graphicsLayer { alpha = if (task.id == card?.task?.id) 0f else 1f }
                                         .shakes(actions.refused[task.id]),
                                     onOpen = { if (lifted == null) go.task(task.id) },
                                 ) { next ->
                                     if (lifted != null) return@TaskCard
                                     haptics.confirm()
-                                    move(task, next.id, if (next.category == StatusCategory.Done) 0 else Int.MAX_VALUE)
+                                    move(task, rules.columns.indices.first { rules.status(task, it)?.id == next.id }, if (next.category == StatusCategory.Done) 0 else Int.MAX_VALUE)
                                 }
                             }
                         }
@@ -334,7 +359,7 @@ private fun Board(project: ProjectData, page: LazyListState, onDrag: (Boolean) -
                     scaleY = scaleX
                     rotationZ = tilt * rise.value
                 },
-            ) { TaskCard(card.task, project.today, nextState(project.columns, card.from.first).takeIf { card.task.canEdit }, Modifier.floats(Corners.Control), {}) { } }
+            ) { TaskCard(card.task, lanes.today, lanes.next(card.task, card.from.first).takeIf { card.task.canEdit }, Modifier.floats(Corners.Control), {}) { } }
         }
     }
 }

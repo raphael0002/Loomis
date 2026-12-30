@@ -1504,7 +1504,23 @@ pub struct TasksData {
     pub groups: Vec<TaskGroup>,
     /// Finished ones, the newest task first.
     pub done: Vec<Task>,
+    /// What a status is in any project, in workflow order: the columns of a board of these tasks.
+    pub stages: Vec<Stage>,
     pub timer: Option<Timer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    pub name: String,
+    pub category: StatusCategory,
+    /// The statuses that are this one, of the projects these tasks are in.
+    pub states: Vec<StageState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageState {
+    pub project: ProjectId,
+    pub state: State,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

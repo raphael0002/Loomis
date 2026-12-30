@@ -167,8 +167,8 @@ interface Go {
     /** The milestones and releases of a project. */
     fun plans(project: String)
 
-    /** The sprints of a project, and what waits for one. */
-    fun sprints(project: String)
+    /** The sprints of a project, or its [backlog]: what waits for one. */
+    fun sprints(project: String, backlog: Boolean = false)
 
     /** What a project may cost and costs, for people who may see money. */
     fun budget(project: String)

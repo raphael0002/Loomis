@@ -188,7 +188,7 @@ private data class GitHubRoute(val project: String)
 private data class TimelineRoute(val project: String)
 
 @Serializable
-private data class SprintsRoute(val project: String)
+private data class SprintsRoute(val project: String, val backlog: Boolean = false)
 
 @Serializable
 private data class BudgetRoute(val project: String)
@@ -433,7 +433,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun triage(project: String) = nav.navigate(TriageRoute(project)) { launchSingleTop = true }
             override fun templates(project: String) = nav.navigate(TemplatesRoute(project)) { launchSingleTop = true }
             override fun github(project: String) = nav.navigate(GitHubRoute(project)) { launchSingleTop = true }
-            override fun sprints(project: String) = nav.navigate(SprintsRoute(project)) { launchSingleTop = true }
+            override fun sprints(project: String, backlog: Boolean) = nav.navigate(SprintsRoute(project, backlog)) { launchSingleTop = true }
             override fun budget(project: String) = nav.navigate(BudgetRoute(project)) { launchSingleTop = true }
             override fun rates() = nav.navigate(RatesRoute) { launchSingleTop = true }
             override fun insights(project: String?) = nav.navigate(InsightsRoute(project)) { launchSingleTop = true }
@@ -681,7 +681,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
 
 /** Where a person is among the tabs. */
 @Stable
-internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, project: String? = null, activity: Boolean = false, mine: Boolean = true) {
+internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, project: String? = null, activity: Boolean = false, mine: Boolean = true, own: TaskView = TaskView.List) {
     private var shown by mutableStateOf(tab)
     var tab: Tab
         get() = shown
@@ -689,7 +689,10 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, proj
             if (next != shown) day = null
             shown = next
         }
+
+    /** How the tasks of a project show, and how this person's own ones do. */
     var view by mutableStateOf(view)
+    var own by mutableStateOf(own)
 
     /** Tasks shows your own ones instead of a project. */
     var mine by mutableStateOf(mine)
@@ -706,11 +709,12 @@ internal class Place(tab: Tab = Tab.Today, view: TaskView = TaskView.Board, proj
 
     companion object {
         val Saver = listSaver<Place, String>(
-            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString(), it.mine.toString()) },
+            { listOf(it.tab.name, it.view.name, it.project.orEmpty(), it.activity.toString(), it.mine.toString(), it.own.name) },
             { saved ->
-                // An earlier version may have kept it, with a view that is gone and without the last part.
+                // An earlier version may have kept it, with a view that is gone and without the last parts.
                 val (tab, view, project, activity) = saved
-                Place(Tab.valueOf(tab), TaskView.entries.find { it.name == view } ?: TaskView.Board, project.ifEmpty { null }, activity.toBoolean(), saved.getOrNull(4) != "false")
+                fun view(name: String?) = TaskView.entries.find { it.name == name }
+                Place(Tab.valueOf(tab), view(view) ?: TaskView.Board, project.ifEmpty { null }, activity.toBoolean(), saved.getOrNull(4) != "false", view(saved.getOrNull(5)) ?: TaskView.List)
             },
         )
     }
@@ -773,7 +777,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<DocumentsRoute> { DocumentsPage(it.toRoute<DocumentsRoute>().project) }
         composable<StorageRoute> { StoragePage() }
         composable<StoredRoute> { StoredPage(LoomisJson.decodeFromString(it.toRoute<StoredRoute>().listing)) }
-        composable<SprintsRoute> { SprintsPage(it.toRoute<SprintsRoute>().project) }
+        composable<SprintsRoute> { entry -> entry.toRoute<SprintsRoute>().let { SprintsPage(it.project, it.backlog) } }
         composable<BudgetRoute> { BudgetPage(it.toRoute<BudgetRoute>().project) }
         composable<RatesRoute> { RatesPage() }
         composable<InsightsRoute> { InsightsPage(it.toRoute<InsightsRoute>().project) }
