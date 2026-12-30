@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Column
+import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.State
@@ -81,6 +82,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
+import com.loomis.mobile.ui.parts.PriorityBars
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Shelf
@@ -97,6 +99,7 @@ import com.loomis.mobile.ui.parts.landing
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.shakes
 import com.loomis.mobile.ui.parts.tap
+import com.loomis.mobile.ui.parts.urgent
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -378,14 +381,17 @@ private fun BoardColumn(column: Column, scroll: ScrollState, scrolls: Boolean, t
 @Composable
 private fun TaskCard(task: Task, today: Int, next: State?, modifier: Modifier, onOpen: () -> Unit, onNext: (State) -> Unit) {
     val colors = LoomisTheme.colors
-    val (due, tint) = task.dueWord(today, task.state.category == StatusCategory.Done)
+    val done = task.state.category == StatusCategory.Done
+    val (due, tint) = task.dueWord(today, done)
+    val edge = if (task.pressing && !done) colors.priority(task.priority).copy(alpha = 0.5f) else colors.line
     Column(
-        modifier.fillMaxWidth().background(colors.card, Corners.Control).border(1.dp, colors.line, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+        modifier.fillMaxWidth().clip(Corners.Control).background(colors.card).urgent(task, done).border(1.dp, edge, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.fillMaxWidth().tap(onOpen, label = "Open")) {
             Row {
                 Text(task.key, Modifier.weight(1f), colors.quiet, fontFamily = mono, style = type(12.5f))
+                if (!done && task.priority != Priority.None) PriorityBars(task.priority, Modifier.padding(end = 7.dp).semantics { contentDescription = "${task.priority.label} priority" })
                 Text(due, color = tint, style = type(12.5f, Medium))
             }
             Text(task.title, Modifier.padding(top = 3.dp), style = type(16f, Medium, -0.01f, 1.3f), maxLines = 4, overflow = TextOverflow.Ellipsis)

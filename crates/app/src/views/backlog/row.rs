@@ -7,6 +7,7 @@ use gpui_kit::{AnyElement, Div, Role, SharedString, Stateful, div, prelude::*, t
 
 use super::{Item, Kind, act::Place};
 use crate::{
+    components::priority::edge,
     icons::Icon,
     scale::px,
     ui::{self, tokens},
@@ -14,6 +15,7 @@ use crate::{
         Workspace,
         board::DraggedCard,
         panel::type_label,
+        planning::today,
         sprints::{
             kit,
             lines::{Line, Rows, lines},
@@ -135,6 +137,12 @@ fn row(
         move || format!("backlog-{key}")
     })
     .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
+    .children(edge(
+        "row-edge",
+        domain::urgency(item.priority, item.done, item.due, today()),
+        0.,
+        line.p.mode,
+    ))
     .when(middle, |row| {
         row.child(kit::grip(line.focused && movable, &page))
     })

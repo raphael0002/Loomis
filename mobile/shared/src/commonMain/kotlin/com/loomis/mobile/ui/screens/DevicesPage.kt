@@ -1,8 +1,7 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,10 +17,10 @@ import com.loomis.mobile.ui.model.SignedInOn
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import kotlinx.serialization.builtins.ListSerializer
@@ -50,9 +49,9 @@ internal fun DevicesPage() {
     }) {
         val shown = devices ?: return@SetupPage
         item("about") { Quiet("Sign out where you no longer use Loomis, or on a device you lost.", Modifier.padding(bottom = 8.dp), 14.5f) }
-        items(shown.sortedByDescending { it.here }, { it.id }) { one ->
+        itemsIndexed(shown.sortedByDescending { it.here }, { _, one -> one.id }) { at, one ->
             val used = moment(one.lastUsedMs, here)
-            Column(moves().layoutOut(12.dp)) {
+            PanelRow(at, shown.size, moves()) {
                 SheetRow(one.name, if (one.here) "This phone" else if (used == "Now") "Active now" else "Last used ${if (used == "Yesterday") "yesterday" else used}", end = if (one.here) null else "Sign out", onClick = if (one.here) null else ({ sheets.show(one) }))
             }
         }

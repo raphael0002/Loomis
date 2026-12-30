@@ -20,6 +20,7 @@ use super::{
         OpenWork, Workspace,
         insights::{days_text, tenths_text},
         menu::{self, Menu, Side},
+        pager::Paging,
         planning::today,
         sprints::dates,
     },
@@ -57,6 +58,8 @@ pub(in crate::views) struct Screen {
     one: Asked<PersonReport>,
     tab: Tab,
     tabs: [FocusHandle; 3],
+    /// The page of their tasks that shows.
+    paging: Paging,
     /// The people of the table, as last drawn.
     rows: Vec<FocusHandle>,
     /// The period's menu.
@@ -81,6 +84,7 @@ impl Screen {
             one: Asked::default(),
             tab: Tab::Overview,
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            paging: Paging::first(cx),
             rows: Vec::new(),
             menu: Menu::new(),
             access: None,
@@ -99,6 +103,7 @@ impl Screen {
             self.person = person;
             self.one = Asked::default();
             self.tab = Tab::Overview;
+            self.paging.restart();
             self.scroll.set_offset(gpui_kit::Point::default());
         }
     }
@@ -239,6 +244,7 @@ impl Workspace {
             work.weeks = weeks;
             work.team = Asked::default();
             work.one = Asked::default();
+            work.paging.restart();
         }
     }
 }

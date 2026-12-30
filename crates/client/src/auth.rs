@@ -6,11 +6,11 @@ use std::{collections::HashMap, io, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, PictureId, ProjectId, UserId, WorkspaceId};
 use protocol::{
-    ApiTokenRow, AttachmentLink, AuditKind, AuditPage, AuditQuery, AuthConfig, EmailChoices,
-    ImportDone, ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me,
-    ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
-    PushDevice, RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest,
-    StatementRequest, Tokens, VoicePass,
+    ApiTokenRow, AttachmentLink, AuditPage, AuditQuery, AuthConfig, EmailChoices, ImportDone,
+    ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me, ModerateCall,
+    MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
+    RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest, StatementRequest, Tokens,
+    VoicePass,
 };
 use reqwest::{
     StatusCode, Url,
@@ -68,6 +68,26 @@ pub enum AuthError {
     Random,
 }
 
+fn ask_audit(url: &mut Url, query: &AuditQuery) {
+    let asked = [
+        ("kind", query.kind.map(|kind| kind.name().to_owned())),
+        ("q", query.q.clone()),
+        ("before", query.before.map(|id| id.to_string())),
+        ("upto", query.upto.map(|id| id.to_string())),
+        ("skip", query.skip.map(|skip| skip.to_string())),
+        ("limit", query.limit.map(|limit| limit.to_string())),
+        ("person", query.person.map(|user| user.to_string())),
+        ("from_ms", query.from_ms.map(|ms| ms.to_string())),
+        ("until_ms", query.until_ms.map(|ms| ms.to_string())),
+        ("ip", query.ip.clone()),
+    ];
+    for (name, value) in asked {
+        if let Some(value) = value {
+            url.query_pairs_mut().append_pair(name, &value);
+        }
+    }
+}
+
 /// Sign-in calls against one Loomis server.
 pub struct Auth {
     pub(crate) http: reqwest::Client,
@@ -90,6 +110,7 @@ impl Auth {
             server.set_path(&path);
         }
         let http = crate::http::builder()
+            .user_agent(crate::http::app_name())
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
@@ -512,28 +533,21 @@ impl Auth {
         query: &AuditQuery,
     ) -> Result<AuditPage, AuthError> {
         let mut url = self.url(&format!("workspaces/{workspace}/audit"))?;
-        let before = query.before.map(|id| id.to_string());
-        let asked = [
-            ("kind", query.kind.map(AuditKind::name)),
-            ("q", query.q.as_deref()),
-            ("before", before.as_deref()),
-        ];
-        for (name, value) in asked {
-            if let Some(value) = value {
-                url.query_pairs_mut().append_pair(name, value);
-            }
-        }
+        ask_audit(&mut url, query);
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.json().await?)
     }
 
-    /// The whole audit log as CSV. The server notes that it was taken out.
+    /// The entries of the audit log `query` asks for, as CSV. The server notes that they were
+    /// taken out.
     pub async fn export_audit(
         &self,
         access_token: &str,
         workspace: WorkspaceId,
+        query: &AuditQuery,
     ) -> Result<String, AuthError> {
-        let url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
+        let mut url = self.url(&format!("workspaces/{workspace}/audit/export"))?;
+        ask_audit(&mut url, query);
         let response = self.http.get(url).bearer_auth(access_token).send().await?;
         Ok(check(response)?.text().await?)
     }

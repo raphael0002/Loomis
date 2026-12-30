@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
@@ -54,7 +55,6 @@ import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
-import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
@@ -62,6 +62,8 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
@@ -70,6 +72,7 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
@@ -211,7 +214,7 @@ private fun RowScope.Deed(icon: ImageVector, text: String, onClick: () -> Unit) 
 private fun LazyListScope.kept(data: ChannelData, sheets: Sheets<ChannelOver>, all: List<String>, part: (String, String, Int) -> Unit) {
     if (data.pins > 0) {
         item("pins") {
-            LinkRow("Pinned messages", count(data.pins, "message"), { sheets.show(ChannelOver.Pins) }, Modifier.padding(top = 14.dp).layoutOut(20.dp)) { Sign(Icons.Pin) }
+            Panel(null, Modifier.padding(top = 14.dp)) { SheetRow("Pinned messages", count(data.pins, "message"), mark = { Tile(Icons.Pin) }) { sheets.show(ChannelOver.Pins) } }
         }
     }
     if (data.decisions.isNotEmpty()) {
@@ -220,42 +223,42 @@ private fun LazyListScope.kept(data: ChannelData, sheets: Sheets<ChannelOver>, a
     }
     if (data.tasks.isNotEmpty()) {
         part("tasks", "Tasks", data.tasks.size)
-        items(data.tasks.few("tasks" in all), { "task ${it.id}" }) { task ->
+        val tasks = data.tasks.few("tasks" in all)
+        itemsIndexed(tasks, { _, one -> "task ${one.id}" }) { at, task ->
             val go = LocalGo.current
-            LinkRow(task.title, listOfNotNull(task.key, task.state.name, task.assignee?.first).joinToString(", "), { go.task(task.id) }, moves().layoutOut(20.dp)) {
-                Box(Modifier.size(40.dp), Alignment.Center) { StatusMark(task.state, size = 22.dp) }
+            PanelRow(at, tasks.size, moves()) {
+                LinkRow(task.title, listOfNotNull(task.key, task.state.name, task.assignee?.first).joinToString(", "), { go.task(task.id) }) {
+                    Box(Modifier.size(40.dp), Alignment.Center) { StatusMark(task.state, size = 22.dp) }
+                }
             }
         }
     }
     if (data.files.isNotEmpty()) {
         part("files", "Files", data.files.size)
-        items(data.files.few("files" in all), { "file ${it.id}" }) { file ->
+        val files = data.files.few("files" in all)
+        itemsIndexed(files, { _, one -> "file ${one.id}" }) { at, file ->
             val go = LocalGo.current
             val about = listOfNotNull(fileSize(file.size), file.by?.first, file.createdMs?.let { moment(it, LocalHere.current).inside }).joinToString(", ")
-            LinkRow(file.name, about, { go.files(data.files, file.id) }, moves().layoutOut(20.dp)) { FileMark(file, 40.dp) }
+            PanelRow(at, files.size, moves()) { LinkRow(file.name, about, { go.files(data.files, file.id) }) { FileMark(file, 40.dp) } }
         }
     }
-}
-
-@Composable
-private fun Sign(icon: ImageVector) = Box(Modifier.size(40.dp).background(LoomisTheme.colors.soft, Corners.Small), Alignment.Center) {
-    Icon(icon, null, Modifier.size(20.dp), tint = LoomisTheme.colors.text2)
 }
 
 /** Who is there, and who may not come back. */
 private fun LazyListScope.people(data: ChannelData, sheets: Sheets<ChannelOver>, name: Boolean, part: (String, String, Int) -> Unit) {
     part("people", "People", data.people.size)
-    items(data.people.few(name), { "person ${it.person.id}" }) { one ->
+    val people = data.people.few(name)
+    itemsIndexed(people, { _, one -> "person ${one.person.id}" }) { at, one ->
         val go = LocalGo.current
-        LinkRow(one.person.name, one.about(), { go.open(Over.Someone(one.person.id, data.chat.id)) }, moves().layoutOut(20.dp)) { Avatar(one.person, size = 40.dp) }
+        PanelRow(at, people.size, moves()) { LinkRow(one.person.name, one.about(), { go.open(Over.Someone(one.person.id, data.chat.id)) }) { Avatar(one.person, size = 40.dp) } }
     }
     if (data.banned.isEmpty()) return
-    item("banned") { Heading("Banned", moves().padding(top = 24.dp, bottom = 4.dp), count = data.banned.size) }
-    items(data.banned, { "banned ${it.user}" }) { ban ->
+    item("banned") { Heading("Banned", moves().padding(top = 24.dp, bottom = 10.dp), count = data.banned.size) }
+    itemsIndexed(data.banned, { _, one -> "banned ${one.user}" }) { row, ban ->
         val name = ban.person?.name ?: "Former member"
         val at = moment(ban.atMs, LocalHere.current)
         val about = if (ban.reason.isEmpty()) listOfNotNull(ban.by?.let { "By ${it.first}" }, at.inside).joinToString(", ") else "${ban.reason}, ${at.inside}"
-        LinkRow(name, about, { sheets.show(ChannelOver.LetIn(ban)) }, moves().layoutOut(20.dp)) { Avatar(ban.person, size = 40.dp) }
+        PanelRow(row, data.banned.size, moves()) { LinkRow(name, about, { sheets.show(ChannelOver.LetIn(ban)) }) { Avatar(ban.person, size = 40.dp) } }
     }
 }
 

@@ -8,6 +8,7 @@ use crate::ui::Clickable as _;
 use std::{cmp::Ordering, collections::HashMap};
 
 use crate::scale::px;
+use client::insights::tasks_text;
 use domain::{
     Day, FocusRange, HomeCounts, IssueId, Money, ProjectId, Standing, WEEK_TARGET_MINUTES,
     WeekHours, WorkflowStateId, home_counts, logged_text, nearest_percent, next_milestone,
@@ -344,14 +345,6 @@ pub(super) fn strip(
 }
 
 /// "1 task", "3 tasks".
-pub(super) fn tasks_text(n: u32) -> String {
-    if n == 1 {
-        "1 task".to_owned()
-    } else {
-        format!("{n} tasks")
-    }
-}
-
 /// "2 overdue" in red, or "None overdue".
 pub(super) fn overdue_note(overdue: u32, page: &tokens::PageColors) -> (String, Rgba) {
     if overdue == 0 {

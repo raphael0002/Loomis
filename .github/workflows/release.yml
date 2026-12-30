@@ -5,6 +5,9 @@ name: release
 # Android needs these repository secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and
 # ANDROID_KEY_ALIAS (the one key every version is signed with), and GOOGLE_SERVICES_JSON for
 # notifications.
+# The Mac app takes MACOS_CERTIFICATE_BASE64 and MACOS_CERTIFICATE_PASSWORD: a code signing
+# certificate of our own named Loomis, the same for every version. Without them macOS asks for the
+# keychain's password after each update, once for each saved sign-in.
 # The repository variable LOOMIS_SERVER_URL, if set, replaces the hosted server the app starts with.
 # Apps update themselves only with both of these (ADR 0014): the variable LOOMIS_UPDATE_KEYS, the
 # public keys the app trusts with a comma between them, and the secret LOOMIS_UPDATE_KEY, the private
@@ -196,7 +199,23 @@ jobs:
           done
           bash installer/notices.sh target/webrtc/mac-arm64-release/LICENSE.md target/notices.md
       - name: Disk image
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
+          if [ -n "$CERTIFICATE_BASE64" ]; then
+            certificate=$RUNNER_TEMP/certificate.p12
+            signing=$RUNNER_TEMP/signing.keychain-db
+            trap 'rm -f "$certificate"; security delete-keychain "$signing"' EXIT
+            printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$certificate"
+            security create-keychain -p signing "$signing"
+            security set-keychain-settings "$signing"
+            security unlock-keychain -p signing "$signing"
+            security import "$certificate" -k "$signing" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k signing "$signing" > /dev/null
+            security list-keychains -d user -s "$signing" login.keychain-db
+            export LOOMIS_SIGN_AS=Loomis
+          fi
           bash installer/macos/package.sh "$VERSION" \
             target/aarch64-apple-darwin/release/loomis target/x86_64-apple-darwin/release/loomis \
             target/notices.md
@@ -231,7 +250,8 @@ jobs:
             while pgrep -x Loomis > /dev/null; do sleep 1; done
           done
       # Each start trades the saved refresh token for a new one, here with a server that answers
-      # with the same token and a plus sign. The second start must find what the first one saved.
+      # with the same token and a plus sign. The second start must send what the first one saved. The
+      # entry is Loomis' own once it saved it, so nothing here can read it without being asked.
       - name: The sign-in survives a restart (Keychain)
         run: |
           server=http://127.0.0.1:8099
@@ -250,30 +270,33 @@ jobs:
           mkdir -p "$data"
           user=01900000-0000-7000-8000-000000000001
           printf '%s\n' 01900000-0000-7000-8000-000000000002 "$user" CI CI > "$data/last"
-          USER_ID=$user node -e '
+          sent=$RUNNER_TEMP/sent
+          USER_ID=$user SENT=$sent node -e '
             require("http").createServer((request, response) => {
               let body = "";
               request.on("data", (part) => (body += part)).on("end", () => {
                 if (request.url !== "/auth/refresh") return response.writeHead(503).end();
-                const refresh_token = JSON.parse(body).refresh_token + "+";
+                const sent = JSON.parse(body).refresh_token;
+                require("fs").writeFileSync(process.env.SENT, sent);
+                const refresh_token = sent + "+";
                 response.setHeader("content-type", "application/json");
                 response.end(JSON.stringify({
                   user: process.env.USER_ID, access_token: "ci", access_expires_in: 900, refresh_token,
                 }));
               });
             }).listen(8099, "127.0.0.1");' &
-          saved() { security find-generic-password -s Loomis -a "$account" -w "$keychain"; }
-          for expected in first+ first++; do
+          for expected in first first+; do
             /Applications/Loomis.app/Contents/MacOS/Loomis --profile ci --server "$server" &
             app=$!
             for _ in $(seq 30); do
-              [ "$(saved)" = "$expected" ] && break
+              [ "$(cat "$sent" 2> /dev/null)" = "$expected" ] && break
               sleep 1
             done
+            sleep 2
             kill "$app"
             wait "$app" || true
-            if [ "$(saved)" != "$expected" ]; then
-              echo "::error::The Keychain holds \"$(saved)\", not \"$expected\""
+            if [ "$(cat "$sent" 2> /dev/null)" != "$expected" ]; then
+              echo "::error::Loomis did not send \"$expected\", the sign-in it had saved"
               exit 1
             fi
           done

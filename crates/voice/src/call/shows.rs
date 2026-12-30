@@ -7,12 +7,14 @@ use std::{
 
 use domain::{Show, UserId};
 use livekit::{
-    options::{VideoCodec, VideoEncoding, VideoPreset},
+    options::{AudioEncoding, VideoCodec, VideoEncoding, VideoPreset},
     prelude::{
-        LocalParticipant, LocalTrack, LocalVideoTrack, RemoteTrackPublication, RemoteVideoTrack,
-        Room, TrackDimension, TrackKind, TrackPublishOptions, TrackSid, TrackSource,
+        LocalAudioTrack, LocalParticipant, LocalTrack, LocalVideoTrack, RemoteTrackPublication,
+        RemoteVideoTrack, Room, TrackDimension, TrackKind, TrackPublishOptions, TrackSid,
+        TrackSource,
     },
     webrtc::{
+        audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
         rtp_parameters::DegradationPreference,
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
         video_stream::native::NativeVideoStream,
@@ -25,9 +27,12 @@ use tokio::{
 
 use super::id;
 use crate::{
-    Camera, Film, NotShown, Setup, Share, Showing, Size, State,
-    film::{Feed, Frame, Pictures, camera, screen},
+    Camera, Film, NotShown, Setup, Share, Showing, Size, Source, State,
+    film::{Feed, Frame, Pictures, camera, screen, sound},
 };
+
+/// Bits a second for what a screen plays: music in stereo.
+const SOUND_BITRATE: u64 = 128_000;
 
 /// How something this person shows went on, told by what sends it.
 pub(super) type News = (Arc<Feed>, Showing);
@@ -38,6 +43,8 @@ pub(super) struct Shows {
     readers: HashMap<Film, Reader>,
     screen: Option<Own<Share>>,
     camera: Option<Own<Camera>>,
+    /// What the shared screen plays.
+    sound: Option<OwnSound>,
     news: mpsc::UnboundedSender<News>,
     /// How many were sent, to tell one from the next.
     count: u32,
@@ -69,6 +76,13 @@ impl<W> Drop for Own<W> {
     }
 }
 
+struct OwnSound {
+    source: Source,
+    _listening: sound::Listening,
+    /// Closed to take it out of the call.
+    _on: oneshot::Sender<()>,
+}
+
 impl Shows {
     pub(super) fn new(pictures: Pictures) -> (Self, mpsc::UnboundedReceiver<News>) {
         let (news, told) = mpsc::unbounded_channel();
@@ -77,6 +91,7 @@ impl Shows {
             readers: HashMap::new(),
             screen: None,
             camera: None,
+            sound: None,
             news,
             count: 0,
         };
@@ -106,6 +121,12 @@ impl Shows {
                 self.send(room, Show::Screen, share, (feed, ended))
             });
             tell(state, Show::Screen, now(setup.screen.is_some()));
+        }
+        let loud = setup.screen.filter(|share| share.sound);
+        let loud = loud.map(|share| share.source);
+        if self.sound.as_ref().map(|own| own.source) != loud {
+            self.sound = None;
+            self.sound = loud.map(|source| self.send_sound(room, source));
         }
         if self.camera.as_ref().map(|own| &own.wanted) != setup.camera.as_ref() {
             self.camera = None;
@@ -147,6 +168,44 @@ impl Shows {
         }
     }
 
+    /// Sends what `source` plays into the call, as it is: none of what makes a voice clearer.
+    fn send_sound(&mut self, room: &Room, source: Source) -> OwnSound {
+        self.count += 1;
+        let as_it_is = AudioSourceOptions {
+            echo_cancellation: false,
+            noise_suppression: false,
+            auto_gain_control: false,
+        };
+        let out = NativeAudioSource::new(as_it_is, sound::RATE, sound::CHANNELS, 0);
+        let listening = sound::start(source, out.clone());
+        let (on, over) = oneshot::channel::<()>();
+        let (to, name) = (room.local_participant(), format!("Sound {}", self.count));
+        tokio::spawn(async move {
+            let track = LocalAudioTrack::create_audio_track(&name, RtcAudioSource::Native(out));
+            let options = TrackPublishOptions {
+                source: TrackSource::ScreenshareAudio,
+                audio_encoding: Some(AudioEncoding {
+                    max_bitrate: SOUND_BITRATE,
+                }),
+                dtx: false,
+                red: false,
+                ..TrackPublishOptions::default()
+            };
+            // Without it the pictures go on in silence.
+            let sent = to.publish_track(LocalTrack::Audio(track), options);
+            if Box::pin(sent).await.is_ok() {
+                // Closed, never sent.
+                let _ = over.await;
+                take_out(&to, &name).await;
+            }
+        });
+        OwnSound {
+            source,
+            _listening: listening,
+            _on: on,
+        }
+    }
+
     /// Takes in what was told, unless it is about one that is over.
     pub(super) fn hear(&self, (feed, how): News, state: &watch::Sender<State>) {
         let is = |own: Option<&Arc<Feed>>| own.is_some_and(|own| Arc::ptr_eq(own, &feed));
@@ -159,7 +218,7 @@ impl Shows {
 
     /// Ends what this person shows, before the call is over: that takes a while.
     pub(super) fn stop(&mut self) {
-        (self.screen, self.camera) = (None, None);
+        (self.screen, self.camera, self.sound) = (None, None, None);
     }
 
     /// Asks for the films that are watched and for no others, and tells what there is.
@@ -181,9 +240,10 @@ impl Shows {
         (self.readers)
             .retain(|film, _| films.contains_key(film) && setup.watched.contains_key(film));
         let shown: BTreeSet<Film> = films.into_keys().collect();
+        let loud = loud(room);
         state.send_if_modified(|state| {
-            let changed = state.shown != shown;
-            state.shown = shown;
+            let changed = state.shown != shown || state.loud_screens != loud;
+            (state.shown, state.loud_screens) = (shown, loud);
             changed
         });
     }
@@ -245,6 +305,17 @@ fn films(room: &Room) -> BTreeMap<Film, RemoteTrackPublication> {
     films
 }
 
+/// Whose shared screens have sound.
+fn loud(room: &Room) -> BTreeSet<UserId> {
+    let people = room.remote_participants().into_values();
+    let sends = |publication: RemoteTrackPublication| {
+        publication.source() == TrackSource::ScreenshareAudio && !publication.is_muted()
+    };
+    let loud = people.filter(|person| person.track_publications().into_values().any(sends));
+    loud.filter_map(|person| id(person.identity().as_str()))
+        .collect()
+}
+
 const fn show(source: TrackSource) -> Option<Show> {
     match source {
         TrackSource::Screenshare => Some(Show::Screen),
@@ -257,7 +328,7 @@ const fn show(source: TrackSource) -> Option<Show> {
 const fn dimension(size: Size) -> TrackDimension {
     match size {
         Size::Small => TrackDimension(640, 360),
-        Size::Large => TrackDimension(2560, 1440),
+        Size::Large => TrackDimension(2560, 1600),
     }
 }
 
@@ -293,23 +364,38 @@ impl Sent for Share {
         self.style == screen::Style::Text
     }
 
-    /// Text is packed by AV1, which keeps letters sharp and has the time for it at this rate; whoever
-    /// has a weak connection gets fewer pictures of it, not smaller ones. Video is VP8, the fastest,
-    /// with a small size beside it for them and for small tiles.
+    /// Where the graphics card packs, it is H.264, which every device unpacks: it has the time for
+    /// every pixel of every picture. A small size goes beside it for small tiles and for whoever has
+    /// a weak connection. Otherwise text is packed by AV1, which keeps letters sharp and has the
+    /// time for it at this rate; whoever has a weak connection gets fewer pictures of it, not
+    /// smaller ones. Video is VP8 then, the fastest.
     fn options(&self) -> TrackPublishOptions {
         let rate = self.style.rate();
+        let on_card = TrackPublishOptions {
+            video_codec: VideoCodec::H264,
+            simulcast_layers: Some(vec![VideoPreset::new(1280, 720, 900_000, 30.)]),
+            ..options(self.style.most(), rate)
+        };
         let options = match self.style {
+            screen::Style::Text if screen::on_card() => TrackPublishOptions {
+                degradation_preference: Some(DegradationPreference::MaintainResolution),
+                ..on_card
+            },
+            screen::Style::Video if screen::on_card() => TrackPublishOptions {
+                degradation_preference: Some(DegradationPreference::Balanced),
+                ..on_card
+            },
             screen::Style::Text => TrackPublishOptions {
                 video_codec: VideoCodec::AV1,
                 simulcast: false,
                 scalability_mode: Some("L1T3".to_owned()),
                 degradation_preference: Some(DegradationPreference::MaintainResolution),
-                ..options(6_000_000, rate)
+                ..options(self.style.most(), rate)
             },
             screen::Style::Video => TrackPublishOptions {
                 simulcast_layers: Some(vec![VideoPreset::new(960, 540, 600_000, 15.)]),
                 degradation_preference: Some(DegradationPreference::Balanced),
-                ..options(8_000_000, rate)
+                ..options(self.style.most(), rate)
             },
         };
         TrackPublishOptions {
@@ -397,12 +483,17 @@ impl Sending {
             _ = &mut over => {}
             why = why(&mut ended) => self.tell(Showing::Failed(why)),
         }
-        // By its name: a connection that came back gave it a new number.
-        for (sid, sent) in self.to.track_publications() {
-            if sent.name() == self.name {
-                // Without a connection the call server took it out already.
-                let _ = self.to.unpublish_track(&sid).await;
-            }
+        take_out(&self.to, &self.name).await;
+    }
+}
+
+/// Takes what was sent as `name` out of the call.
+async fn take_out(from: &LocalParticipant, name: &str) {
+    // By its name: a connection that came back gave it a new number.
+    for (sid, sent) in from.track_publications() {
+        if sent.name() == name {
+            // Without a connection the call server took it out already.
+            let _ = from.unpublish_track(&sid).await;
         }
     }
 }

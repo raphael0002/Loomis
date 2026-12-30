@@ -23,6 +23,7 @@
 #include "livekit/adm_proxy.h"
 #include "livekit/audio_device_controller.h"
 #include "media_stream.h"
+#include "own_sounds.h"
 #include "rtp_parameters.h"
 #include "rust/cxx.h"
 #include "webrtc.h"
@@ -83,12 +84,18 @@ class PeerConnectionFactory {
   std::shared_ptr<AudioDeviceController> audio_device() const;
   bool zero_playout_delay_enabled() const;
 
+  // Loomis: plays a sound of the program within the call, so that the echo
+  // canceller knows it. False while the call plays nothing.
+  bool play_own_sound(rust::Slice<const int16_t> samples) const;
+
  private:
   // Declaration order matters: rtc_runtime_ must be declared before
   // adm_proxy_/audio_device_ so it is destroyed last. Releasing the proxy
   // does a BlockingCall onto the runtime's worker thread, which must still
   // be running at that point.
   std::shared_ptr<RtcRuntime> rtc_runtime_;
+  // The mixer inside peer_factory_ asks it until that is gone.
+  std::unique_ptr<OwnSounds> own_sounds_ = std::make_unique<OwnSounds>();
   webrtc::scoped_refptr<AdmProxy> adm_proxy_;
   std::shared_ptr<AudioDeviceController> audio_device_;
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> peer_factory_;

@@ -22,13 +22,22 @@ impl TokenStore {
         })
     }
 
+    /// macOS lets only the build that made an entry open it without asking for a password, and
+    /// writing over an entry leaves it with the build that made it. So there a new one takes its
+    /// place, and an update asks once instead of at every start and renewal.
     pub fn save(&self, refresh_token: &str) -> Result<(), StoreError> {
+        #[cfg(target_os = "macos")]
+        let _ = self.clear();
         Ok(self.entry.set_password(refresh_token)?)
     }
 
     pub fn load(&self) -> Result<Option<String>, StoreError> {
         match self.entry.get_password() {
-            Ok(token) => Ok(Some(token)),
+            Ok(token) => {
+                #[cfg(target_os = "macos")]
+                let _ = self.save(&token);
+                Ok(Some(token))
+            }
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }

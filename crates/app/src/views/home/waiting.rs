@@ -70,7 +70,7 @@ pub(super) fn render(
                 .child(total.to_string()),
         )
     });
-    let inbox = quiet("home-open-inbox", "Open inbox", &page)
+    let inbox = quiet("home-open-inbox", "Open notifications", &page)
         .on_click(cx.listener(|this, _, window, cx| this.open_inbox(window, cx)));
     let none = waiting.is_empty();
     let last = waiting.len().saturating_sub(1);

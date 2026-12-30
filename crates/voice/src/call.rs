@@ -10,8 +10,8 @@ use livekit::{
     options::AudioEncoding,
     prelude::{
         ConnectionQuality, LocalAudioTrack, LocalTrack, Participant, RemoteTrack,
-        RemoteTrackPublication, Room, RoomEvent, RoomOptions, TrackKind, TrackPublishOptions,
-        TrackSid, TrackSource,
+        RemoteTrackPublication, Room, RoomEvent, RoomOptions, RoomResult, TrackKind,
+        TrackPublishOptions, TrackSid, TrackSource,
     },
     webrtc::stats::RtcStats,
 };
@@ -28,7 +28,7 @@ use crate::{
 
 mod shows;
 
-use shows::Shows;
+use shows::{News, Shows};
 
 /// Where a network blocks calls, joining would go on for more than a minute without an error.
 const JOIN_LIMIT: Duration = Duration::from_secs(20);
@@ -40,8 +40,8 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Looks without somebody's voice before it is asked for again, and without the own microphone
 /// before that is told: it starts a moment after its voice is sent.
 const PATIENCE: u8 = 3;
-/// Speech as clear as Opus makes it for one microphone. Lost packets are made good within it; the
-/// double sending that `LiveKit` does by default is off.
+/// Speech as clear as Opus makes it for one microphone. Every packet carries the one before it once
+/// more, so that a bad connection does not crackle; next to a screen that costs nothing.
 const BITRATE: u64 = 48_000;
 
 type Events = UnboundedReceiver<RoomEvent>;
@@ -52,48 +52,62 @@ pub(crate) async fn run(
     pass: &VoicePass,
     mut setup: watch::Receiver<Setup>,
     state: &watch::Sender<State>,
-    sound: Sound,
+    mut sound: Sound,
     pictures: Pictures,
 ) -> Option<End> {
-    let (shows, mut news) = Shows::new(pictures);
-    let joining = Talk::join(pass, setup.clone(), state, sound, shows);
-    let (mut talk, mut events) = tokio::select! {
-        joined = joining => match joined {
-            Ok(joined) => joined,
-            Err(end) => return Some(end),
-        },
-        () = gone(&mut setup) => return None,
-    };
-    let mut look = interval(LOOK);
-    look.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let end = loop {
-        tokio::select! {
-            event = events.recv() => match event {
-                Some(event) => {
-                    if let Some(end) = talk.hear(event) {
-                        break Some(end);
-                    }
-                }
-                None => break Some(End::Lost),
-            },
-            changed = setup.changed() => {
-                if changed.is_err() {
-                    break None;
-                }
-                talk.apply().await;
+    // They left while the call before this one still ended.
+    if setup.has_changed().is_err() {
+        return None;
+    }
+    sound.follow(&setup.borrow());
+    let joining = timeout(JOIN_LIMIT, connect(pass));
+    tokio::pin!(joining);
+    let mut leaving = setup.clone();
+    let joined = tokio::select! {
+        joined = &mut joining => joined,
+        () = gone(&mut leaving) => {
+            // The server may have let them in already. Without a goodbye the others would see
+            // them for seconds.
+            if let Ok(Ok(Ok((room, _)))) = timeout(LEAVE_LIMIT, joining).await {
+                close(&room).await;
             }
-            Some(news) = news.recv() => talk.shows.hear(news, state),
-            _ = look.tick() => talk.look().await,
+            return None;
         }
+    };
+    let (room, events) = match joined {
+        Ok(Ok(joined)) => joined,
+        Ok(Err(_)) => return Some(End::Unreachable),
+        Err(_) => return Some(End::Blocked),
+    };
+    state.send_modify(|state| state.stage = Stage::In);
+    let (shows, news) = Shows::new(pictures);
+    let mut talk = Talk::new(room, sound, setup.clone(), state, shows);
+    let end = tokio::select! {
+        // First, so that a microphone on its way into the call is muted before all else.
+        biased;
+        end = talk.stay(events, news) => end,
+        // Leaving waits for nothing that is still on its way.
+        () = gone(&mut setup) => None,
     };
     talk.shows.stop();
     // Closing takes a while, in which nobody may be heard.
     if let Some(voice) = &talk.voice {
         voice.mute();
     }
-    // Leaving must not wait for a network that is gone.
-    let _ = timeout(LEAVE_LIMIT, talk.room.close()).await;
+    close(&talk.room).await;
     end
+}
+
+async fn connect(pass: &VoicePass) -> RoomResult<(Room, Events)> {
+    // Sizes that nobody takes are not packed.
+    let mut options = RoomOptions::default();
+    options.dynacast = true;
+    Room::connect(&pass.url, pass.pass.expose(), options).await
+}
+
+/// Leaving must not wait for a network that is gone.
+async fn close(room: &Room) {
+    let _ = timeout(LEAVE_LIMIT, room.close()).await;
 }
 
 /// Ends when this person left.
@@ -117,22 +131,14 @@ struct Talk<'a> {
 }
 
 impl<'a> Talk<'a> {
-    async fn join(
-        pass: &VoicePass,
+    fn new(
+        room: Room,
+        sound: Sound,
         setup: watch::Receiver<Setup>,
         state: &'a watch::Sender<State>,
-        mut sound: Sound,
         shows: Shows,
-    ) -> Result<(Self, Events), End> {
-        sound.follow(&setup.borrow());
-        let options = RoomOptions::default();
-        let joining = Room::connect(&pass.url, pass.pass.expose(), options);
-        let (room, events) = match timeout(JOIN_LIMIT, joining).await {
-            Ok(Ok(joined)) => joined,
-            Ok(Err(_)) => return Err(End::Unreachable),
-            Err(_) => return Err(End::Blocked),
-        };
-        let mut talk = Self {
+    ) -> Self {
+        Self {
             room,
             sound,
             setup,
@@ -143,10 +149,34 @@ impl<'a> Talk<'a> {
             stopped: Stopped::default(),
             lost: Lost::default(),
             shows,
-        };
-        talk.apply().await;
-        talk.state.send_modify(|state| state.stage = Stage::In);
-        Ok((talk, events))
+        }
+    }
+
+    /// Stays in the call until something ends it.
+    async fn stay(&mut self, mut events: Events, mut news: UnboundedReceiver<News>) -> Option<End> {
+        self.apply().await;
+        let mut look = interval(LOOK);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => {
+                        if let Some(end) = self.hear(event) {
+                            return Some(end);
+                        }
+                    }
+                    None => return Some(End::Lost),
+                },
+                changed = self.setup.changed() => {
+                    if changed.is_err() {
+                        return None;
+                    }
+                    self.apply().await;
+                }
+                Some(news) = news.recv() => self.shows.hear(news, self.state),
+                _ = look.tick() => self.look().await,
+            }
+        }
     }
 
     /// Makes the call as the setup says now.
@@ -173,10 +203,14 @@ impl<'a> Talk<'a> {
         } else if self.ready.is_none() && self.voice.is_some() {
             let running = LocalAudioTrack::create_audio_track("ready", self.sound.source());
             // Without it the key works as well, only slower.
-            self.ready = timeout(READY_LIMIT, Line::open(&running))
-                .await
-                .ok()
-                .and_then(Result::ok);
+            self.ready = tokio::select! {
+                line = timeout(READY_LIMIT, Line::open(&running)) => line.ok().and_then(Result::ok),
+                // What changed counts now, the key itself first of all.
+                _ = self.setup.changed() => {
+                    self.setup.mark_changed();
+                    None
+                }
+            };
         }
     }
 
@@ -193,18 +227,23 @@ impl<'a> Talk<'a> {
             audio_encoding: Some(AudioEncoding {
                 max_bitrate: BITRATE,
             }),
-            red: false,
+            red: true,
             ..TrackPublishOptions::default()
         };
         let sent = self.room.local_participant();
         let sent = sent.publish_track(LocalTrack::Audio(voice.clone()), options);
         tokio::pin!(sent);
+        let mut more = false;
         loop {
             tokio::select! {
                 sent = &mut sent => {
                     // Without success the next look tries again.
                     if sent.is_ok() {
                         self.voice = Some(voice);
+                    }
+                    if more {
+                        // The rest of what changed.
+                        self.setup.mark_changed();
                     }
                     return;
                 }
@@ -217,6 +256,7 @@ impl<'a> Talk<'a> {
                     } else {
                         voice.unmute();
                     }
+                    more = true;
                 }
             }
         }
@@ -260,7 +300,12 @@ impl<'a> Talk<'a> {
 
     async fn look_at_connection(&mut self) {
         // A connection that is gone has no numbers, and must not hold up the call.
-        let Ok(Ok(stats)) = timeout(STATS_LIMIT, self.room.get_stats()).await else {
+        let stats = tokio::select! {
+            stats = timeout(STATS_LIMIT, self.room.get_stats()) => stats,
+            // Muting waits for no numbers.
+            _ = self.setup.changed() => return self.setup.mark_changed(),
+        };
+        let Ok(Ok(stats)) = stats else {
             return;
         };
         let mut delay = None;
@@ -380,10 +425,12 @@ fn id(identity: &str) -> Option<UserId> {
     Uuid::parse_str(identity).ok().map(UserId::from_uuid)
 }
 
-/// Plays somebody's voice as the setup says.
+/// Plays somebody's voice, or what their screen plays, as the setup says.
 fn play(voice: &RemoteTrackPublication, who: Option<UserId>, setup: &Setup) {
     let volume = setup.volume(who);
-    voice.set_enabled(!setup.deaf && volume > 0);
+    let quiet = voice.source() == TrackSource::ScreenshareAudio
+        && who.is_some_and(|who| setup.quiet_screens.contains(&who));
+    voice.set_enabled(!setup.deaf && !quiet && volume > 0);
     if let Some(RemoteTrack::Audio(track)) = voice.track() {
         track.rtc_track().set_volume(f64::from(volume) / 100.);
     }

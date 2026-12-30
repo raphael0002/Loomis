@@ -21,9 +21,7 @@ use super::{
 };
 use crate::{icons::Icon, keys::hint, theme};
 
-pub(super) const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
+pub(super) use client::{MONTHS, date_text, issue_key, points_text};
 
 pub(super) const LONG_MONTHS: [&str; 12] = [
     "January",
@@ -156,6 +154,17 @@ pub(super) fn clock_at(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(
         |_| String::new(),
         |at| zoned(at).strftime("%-I:%M %P").to_string(),
+    )
+}
+
+/// "Tuesday, December 30, 2026, 2:20:05 pm (UTC+05:45)", for a log.
+pub(super) fn exact_moment(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(
+        |_| String::new(),
+        |at| {
+            let format = "%A, %B %-d, %Y, %-I:%M:%S %P (UTC%:z)";
+            zoned(at).strftime(format).to_string()
+        },
     )
 }
 
@@ -296,44 +305,12 @@ pub(super) fn field_date(day: Day) -> String {
     format!("{}, {} {date}, {year}", &name[..3], MONTHS[index.min(11)])
 }
 
-/// "Jan 15", with the year when it is not this one.
-pub(super) fn date_text(day: Day, today: Day) -> String {
-    let (year, month, date) = day.ymd();
-    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
-    let name = MONTHS[index.min(11)];
-    if year == today.ymd().0 {
-        format!("{name} {date}")
-    } else {
-        format!("{name} {date}, {year}")
-    }
-}
-
-pub(super) fn points_text(points: u16) -> String {
-    if points == 1 {
-        "1 point".to_owned()
-    } else {
-        format!("{points} points")
-    }
-}
-
 /// "12 KB": whole units, rounded up, as a file manager shows them.
 pub(super) fn size_text(bytes: u64) -> String {
     match bytes {
         0..1_024 => format!("{bytes} B"),
         1_024..1_048_576 => format!("{} KB", bytes.div_ceil(1_024)),
         _ => format!("{} MB", bytes.div_ceil(1_048_576)),
-    }
-}
-
-/// "WEB-12"; "WEB-…" until the server numbers it.
-pub(super) fn issue_key(model: &client::Model, issue: &IssueRow) -> String {
-    let key = model
-        .project(issue.project)
-        .map_or_else(String::new, |p| p.key.clone());
-    if issue.number == 0 {
-        format!("{key}-…")
-    } else {
-        format!("{key}-{}", issue.number)
     }
 }
 

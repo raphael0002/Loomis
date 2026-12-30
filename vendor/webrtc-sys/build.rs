@@ -61,6 +61,10 @@ fn main() {
     if is_desktop {
         rust_files.push("src/desktop_capturer.rs");
     }
+    if target_os == "windows" {
+        rust_files.push("src/windows_gpu.rs");
+        rust_files.push("src/windows_sound.rs");
+    }
 
     let mut builder = cxx_build::bridges(rust_files);
 
@@ -90,6 +94,7 @@ fn main() {
         "src/video_decoder_factory.cpp",
         "src/synthetic_audio_device.cpp",
         "src/adm_proxy.cpp",
+        "src/own_sounds.cpp",
         "src/audio_resampler.cpp",
         "src/frame_cryptor.cpp",
         "src/global_task_queue.cpp",
@@ -151,6 +156,10 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dxgi");
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
+            println!("cargo:rustc-link-lib=dylib=mfplat");
+            println!("cargo:rustc-link-lib=dylib=mfuuid");
+            println!("cargo:rustc-link-lib=dylib=mmdevapi");
+            println!("cargo:rustc-link-lib=dylib=runtimeobject");
 
             //let path = env::current_dir().unwrap();
             //println!("cargo:rustc-link-search=native={}/vaapi-windows/x64/lib", path.display());
@@ -158,6 +167,9 @@ fn main() {
             //println!("cargo:rustc-link-lib=dylib=va_win32");
 
             builder
+                .file("src/windows_gpu.cpp")
+                .file("src/windows_gpu_encoder.cpp")
+                .file("src/windows_sound.cpp")
                 //.include("./vaapi-windows/DirectX-Headers-1.0/include")
                 //.include(path::PathBuf::from("./vaapi-windows/x64/include"))
                 //.file("vaapi-windows/DirectX-Headers-1.0/src/dxguids.cpp")

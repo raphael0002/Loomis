@@ -21,10 +21,11 @@ pub use film::{
     Film, Frame, NotShown, Picture, Pictures, Preview, Showing, Size,
     camera::cameras,
     screen::{Kind, Offer, Source, Style, offers},
+    sound::shares_sound,
 };
 pub use sound::{Device, Devices, devices};
 
-use sound::Sound;
+use sound::{Chimes, Sound};
 
 /// `LiveKit` needs more than the 1 MB that Windows gives the main thread.
 const STACK: usize = 16 << 20;
@@ -55,6 +56,8 @@ pub struct Setup {
     pub volume: Option<u16>,
     /// What is watched, and how large. Nothing else is sent here.
     pub watched: BTreeMap<Film, Size>,
+    /// Whose shared screens are not heard. Watched or not, all others are.
+    pub quiet_screens: BTreeSet<UserId>,
     /// What this person shows. The server has to allow it before it is set.
     pub screen: Option<Share>,
     pub camera: Option<Camera>,
@@ -65,6 +68,8 @@ pub struct Setup {
 pub struct Share {
     pub source: Source,
     pub style: Style,
+    /// Whether what it plays is heard as well.
+    pub sound: bool,
 }
 
 /// A camera by its id; `None` takes the first one.
@@ -118,6 +123,8 @@ pub struct State {
     pub connection: Option<Connection>,
     /// What the others show.
     pub shown: BTreeSet<Film>,
+    /// Whose shared screens have sound.
+    pub loud_screens: BTreeSet<UserId>,
     /// How it stands with what this person shows.
     pub screen: Showing,
     pub camera: Showing,
@@ -174,6 +181,7 @@ pub struct Call {
     setup: watch::Sender<Setup>,
     state: watch::Receiver<State>,
     pictures: Pictures,
+    chimes: Chimes,
 }
 
 impl Call {
@@ -183,11 +191,16 @@ impl Call {
         let (told, state) = watch::channel(State::default());
         let pictures = Pictures::default();
         let shown = pictures.clone();
+        let chimes = Chimes::default();
+        let sounds = chimes.clone();
         let call = async move |told: &watch::Sender<State>| {
             let Some(sound) = Sound::open() else {
                 return Some(End::NoSound);
             };
-            Box::pin(call::run(&pass, wanted, told, sound, shown)).await
+            sounds.turn(true);
+            let end = Box::pin(call::run(&pass, wanted, told, sound, shown)).await;
+            sounds.turn(false);
+            end
         };
         let started = on_own_thread("voice", async move || {
             if let Some(end) = call(&told).await {
@@ -203,7 +216,15 @@ impl Call {
             setup,
             state,
             pictures,
+            chimes,
         }
+    }
+
+    /// Plays a sound of Loomis itself, 48 kHz and one channel, so that the others do not hear it
+    /// through this person's microphone. `false` when the call plays nothing: it has to be played
+    /// in another way then.
+    pub fn play(&self, samples: &[i16]) -> bool {
+        self.chimes.play(samples)
     }
 
     pub fn set(&self, setup: Setup) {
@@ -230,6 +251,7 @@ impl Call {
             setup,
             state,
             pictures,
+            chimes: Chimes::default(),
         };
         (call, told, wanted)
     }

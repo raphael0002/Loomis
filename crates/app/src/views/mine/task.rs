@@ -28,7 +28,11 @@ use super::{
     Kind, Target as Line,
 };
 use crate::{
-    components::priority::bar_colours, icons::Icon, scale::px, spots, theme, theme::StatusLook,
+    components::priority::{bar_colours, edge},
+    icons::Icon,
+    scale::px,
+    spots, theme,
+    theme::StatusLook,
     ui::tokens,
 };
 
@@ -426,6 +430,13 @@ fn row(
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.press_task(id, event, window, cx);
         }))
+        .relative()
+        .children(edge(
+            "row-edge",
+            domain::urgency(task.priority, task.done, task.due, now.0),
+            0.,
+            p.mode,
+        ))
         .child(spots::spot(Some(focus)))
         .child(priority(task, &page, p.mode, cx))
         .when(fit.full, |row| {

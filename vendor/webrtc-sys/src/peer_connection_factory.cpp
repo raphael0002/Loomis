@@ -43,6 +43,7 @@
 #include "livekit/video_decoder_factory.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
+#include "modules/audio_mixer/audio_mixer_impl.h"
 #include "rtc_base/thread.h"
 #include "webrtc-sys/src/peer_connection.rs.h"
 #include "webrtc-sys/src/peer_connection_factory.rs.h"
@@ -210,6 +211,10 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
   dependencies.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
 
+  auto mixer = webrtc::AudioMixerImpl::Create();
+  mixer->AddSource(own_sounds_.get());
+  dependencies.audio_mixer = std::move(mixer);
+
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
       webrtc::CreateModularPeerConnectionFactory(std::move(dependencies));
@@ -218,6 +223,11 @@ PeerConnectionFactory::PeerConnectionFactory(
     RTC_LOG_ERR(LS_ERROR) << "Failed to create PeerConnectionFactory";
     return;
   }
+}
+
+bool PeerConnectionFactory::play_own_sound(
+    rust::Slice<const int16_t> samples) const {
+  return own_sounds_->Play(samples);
 }
 
 PeerConnectionFactory::~PeerConnectionFactory() {
@@ -266,6 +276,14 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
   audio_options.echo_cancellation = true;
   audio_options.auto_gain_control = true;
   audio_options.noise_suppression = true;
+#if !defined(WEBRTC_ANDROID) && !defined(WEBRTC_IOS)
+  // Loomis: left to itself, WebRTC hands the echo to Windows whenever the
+  // microphone does not run yet, and keeps it otherwise: it was up to chance who
+  // cancelled it. Phones have good hardware for it.
+  audio_options.echo_cancellation_mode = webrtc::AudioProcessingMode::kSoftware;
+  audio_options.auto_gain_control_mode = webrtc::AudioProcessingMode::kSoftware;
+  audio_options.noise_suppression_mode = webrtc::AudioProcessingMode::kSoftware;
+#endif
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);

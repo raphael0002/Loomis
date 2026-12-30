@@ -152,7 +152,7 @@ A mention, a task given to you, a comment, a task that moved, a pull request, a 
 
 | Where | When |
 |---|---|
-| **Inbox** | always, until you have read it |
+| **Notifications** page | always, until you have read it |
 | **Desktop notice** | while the app is open and you are doing something else |
 | **Phone** | when you are away from your desk |
 | **Email** | when it is still unread after ten minutes: one email for everything that waits |

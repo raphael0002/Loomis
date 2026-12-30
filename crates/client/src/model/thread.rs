@@ -20,6 +20,8 @@ pub struct History {
     since_ms: i64,
     /// Older comments were asked for and are not here yet.
     pub asked: bool,
+    /// How many replies are on their way that only bring the newest activity.
+    newer: u32,
 }
 
 impl History {
@@ -115,6 +117,10 @@ impl Model {
             history.older = page.older;
             history.since_ms = since_ms;
             history.asked = false;
+        } else if let Some(history) = (self.histories.get_mut(&issue)).filter(|h| h.newer > 0) {
+            history.newer -= 1;
+            history.activity = page.activity;
+            history.complete &= complete;
         } else {
             for rows in [&mut self.confirmed, &mut self.shown] {
                 forget(rows, issue);
@@ -125,6 +131,7 @@ impl Model {
                 older: page.older,
                 since_ms,
                 asked: false,
+                newer: 0,
             };
             self.histories.insert(issue, history);
         }
@@ -153,6 +160,21 @@ impl Model {
             ) {
                 apply_comment_op(self.me, &mut self.shown, &pending.mutation.op);
             }
+        }
+    }
+
+    /// Notes that `issue`'s newest activity is being asked for, so that the reply leaves the
+    /// older comments as they are.
+    pub(crate) fn ask_newer(&mut self, issue: IssueId) {
+        if let Some(history) = self.histories.get_mut(&issue) {
+            history.newer += 1;
+        }
+    }
+
+    /// Notes that no reply for `issue` is on its way any more, as the connection is a new one.
+    pub(crate) fn ask_anew(&mut self, issue: IssueId) {
+        if let Some(history) = self.histories.get_mut(&issue) {
+            history.newer = 0;
         }
     }
 

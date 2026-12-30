@@ -27,6 +27,7 @@ mod mine;
 mod new_emoji;
 mod new_issue;
 mod new_project;
+mod pager;
 mod palette;
 mod panel;
 mod people;
@@ -499,6 +500,9 @@ impl Workspace {
         // Messages count as read only in front.
         cx.observe_window_activation(window, |this, window, cx| {
             this.offer_update_between(window, cx);
+            if window.is_window_active() {
+                this.ready_to_hear();
+            }
             cx.notify();
         })
         .detach();
@@ -1651,7 +1655,8 @@ impl Workspace {
         if self.bar.menu_open() {
             return self.close_filter_menu(window, cx);
         }
-        if self.close_insights_menu(window, cx)
+        if self.close_dates_menu(window, cx)
+            || self.close_insights_menu(window, cx)
             || self.close_reports_menu(window, cx)
             || self.close_timesheet_menu(window, cx)
             || self.close_page_menu(window, cx)
@@ -2393,7 +2398,6 @@ impl Workspace {
         }
         // Over the bar of what is picked (`MyTasks.dc.html:288`) and a call's buttons, not on them.
         let over_a_bar = self.choosing_tasks()
-            || self.choosing_docs()
             || (self.open_conversation()).is_some_and(|channel| self.shows_call(channel));
         Some(
             div()

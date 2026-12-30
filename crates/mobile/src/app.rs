@@ -1009,10 +1009,7 @@ impl Desk {
             Call::Providers { server } => self.providers(id, &server).err().map(Err),
             Call::SignIn { server, provider } => self.sign_in(id, &server, provider).err().map(Err),
             Call::CancelSignIn => {
-                if let Some((waiting, task)) = self.signing_in.take() {
-                    task.abort();
-                    self.answer(waiting, Err(CANCELED.into()));
-                }
+                self.cancel_sign_in();
                 Some(Ok(DONE))
             }
             Call::LookForUpdate => {
@@ -1386,10 +1383,19 @@ impl Desk {
         Ok(())
     }
 
-    fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
-        if self.account.is_some() || self.signing_in.is_some() {
-            return Err("A sign-in is already under way.".into());
+    fn cancel_sign_in(&mut self) {
+        if let Some((waiting, task)) = self.signing_in.take() {
+            task.abort();
+            self.answer(waiting, Err(CANCELED.into()));
         }
+    }
+
+    fn sign_in(&mut self, id: i64, server: &str, provider: Provider) -> Result<(), String> {
+        if self.account.is_some() {
+            return Err("You are signed in already.".into());
+        }
+        // Whoever asks again gave up on the one before: its page may be closed.
+        self.cancel_sign_in();
         let site = self.site(server)?;
         self.round += 1;
         let (mail, round) = (self.mail.clone(), self.round);

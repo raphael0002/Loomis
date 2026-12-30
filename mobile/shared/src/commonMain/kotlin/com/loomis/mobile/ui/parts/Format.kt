@@ -48,6 +48,10 @@ internal fun shortDay(day: Int, today: Int): String {
     return if (year == civil(today).first || abs(day - today) < 183) short else "$short, $year"
 }
 
+/** "Dec 1 – Dec 12", or "Dec 1" for that day alone. */
+internal fun daysBetween(from: Int, to: Int, today: Int): String =
+    if (from == to) shortDay(from, today) else "${shortDay(from, today)} – ${shortDay(to, today)}"
+
 /** "Today", "Tomorrow", else the date. */
 internal fun dueDay(day: Int, today: Int): String = when (day - today) {
     0 -> "Today"

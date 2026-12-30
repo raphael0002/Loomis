@@ -1354,6 +1354,8 @@ pub struct Task {
     pub project: ProjectRef,
     pub state: State,
     pub priority: Priority,
+    /// Its priority and its date ask for work on it now.
+    pub pressing: bool,
     pub assignee: Option<Person>,
     pub labels: Vec<Label>,
     pub due: Option<Day>,
@@ -1615,7 +1617,24 @@ pub struct TaskData {
     /// Something about it is new to this person, and is here to be read.
     pub news: bool,
     pub older_comments: bool,
+    /// What happened to it, newest first.
+    pub changes: Vec<TaskChanged>,
+    /// The server has more of them than it sent.
+    pub older_changes: bool,
     pub can_comment: bool,
+}
+
+/// One change of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskChanged {
+    /// `None` for an integration, or someone unknown here.
+    pub who: Option<Person>,
+    /// "Asha Gurung", "An integration" or "Former member".
+    pub name: String,
+    /// "moved it from Todo to In progress".
+    pub did: String,
+    pub at_ms: i64,
 }
 
 /// What a project's tasks can be set to.

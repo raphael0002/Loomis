@@ -1,10 +1,13 @@
 //! The project toolbar's tail: how many issues X has picked, Search tasks and Filter (F). Group,
 //! order, archived issues and saved views are Ctrl+K commands (UX-06 D7). A saved view is a named filter,
 //! grouping, order and layout that syncs to the owner's other devices.
+use std::collections::HashSet;
+
 use crate::scale::px;
 use domain::{
-    DomainError, Facets, Filter, Grouping, MembershipStatus, MilestoneId, MilestoneKind, Order,
-    ProjectId, UserId, VIEW_NAME_MAX, VIEWS_MAX, ViewId, priority_rank, view_name,
+    CountBy, DomainError, Facets, Filter, Grouping, IssueId, MembershipStatus, MilestoneId,
+    MilestoneKind, Order, Period, ProjectId, UserId, VIEW_NAME_MAX, VIEWS_MAX, ViewId,
+    priority_rank, view_name,
 };
 use gpui_kit::{
     ClickEvent, Div, Entity, FocusHandle, FontWeight, MouseDownEvent, Pixels, Point, Role,
@@ -35,6 +38,10 @@ use crate::{
     ui::{self, tokens},
 };
 
+mod dates;
+
+pub(super) use dates::nothing_text;
+
 /// What the list and board show of the selected project.
 #[derive(Default)]
 pub(super) struct ViewState {
@@ -47,10 +54,25 @@ pub(super) struct ViewState {
     pub(super) saved: Option<ViewId>,
     /// The toolbar's "Search tasks" text. Not part of saved views.
     pub(super) query: String,
+    /// Only the tasks of this week or month. Not part of saved views.
+    pub(super) period: Option<Period>,
+    pub(super) count_by: CountBy,
     /// Archived issues show too. Not part of saved views.
     pub(super) archived: bool,
     /// Bumped on every change, so the list and board know to rebuild.
     pub(super) rev: u64,
+}
+
+impl ViewState {
+    /// The tasks of the week or month that is shown; `None` while every date is.
+    pub(super) fn within(
+        &self,
+        model: &client::Model,
+        project: ProjectId,
+    ) -> Option<HashSet<IssueId>> {
+        let period = self.period?;
+        Some(model.tasks_in(project, period, self.count_by))
+    }
 }
 
 /// Whether `issue` (in the project keyed `key`) matches `query`, already trimmed and lower
@@ -77,6 +99,7 @@ pub(super) fn facets(issue: &IssueRow, model: &client::Model) -> Facets {
 }
 
 pub(super) struct Bar {
+    dates: dates::Dates,
     filter: FocusHandle,
     group: FocusHandle,
     /// The assignee menu's last row, which opens the full filter.
@@ -95,6 +118,7 @@ pub(super) struct Bar {
 impl Bar {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
+            dates: dates::Dates::new(cx),
             filter: cx.focus_handle().tab_stop(true),
             group: cx.focus_handle().tab_stop(true),
             more: cx.focus_handle().tab_stop(true),
@@ -123,6 +147,7 @@ impl Bar {
 
     /// Drops the assignee menu without moving focus: another overlay or screen takes over.
     pub(super) fn drop_menu(&mut self) {
+        self.dates.menu.close();
         self.menu = None;
     }
 }
@@ -279,8 +304,11 @@ impl Workspace {
 
     /// Shift+F.
     pub(super) fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        if !self.view.filter.is_empty() {
-            self.change_view(cx, |view| view.filter = Filter::default());
+        if !self.view.filter.is_empty() || self.view.period.is_some() {
+            self.change_view(cx, |view| {
+                view.filter = Filter::default();
+                view.period = None;
+            });
         }
     }
 
@@ -687,6 +715,7 @@ pub(super) fn render(
     frame(saved.map_or_else(|| "View".to_owned(), |name| format!("View {name}")))
         .children(search.map(|search| search_field(&search, &page)))
         .children(group)
+        .child(dates::render(this, &page, cx))
         .child(
             div()
                 .relative()

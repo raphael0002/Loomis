@@ -937,7 +937,7 @@ impl Workspace {
         if self.screen_is_seen() {
             return;
         }
-        let in_app = format!("{text}. G then I opens the Inbox.");
+        let in_app = format!("{text}. G then I opens Notifications.");
         if window.is_window_active() {
             return self.show_toast(in_app, cx);
         }
@@ -1108,7 +1108,7 @@ pub(super) fn render(
             .key_context("Inbox")
             .track_focus(&screen_focus)
             .role(Role::Region)
-            .aria_label("Inbox")
+            .aria_label("Notifications")
             .flex_1()
             .min_w_0()
             .h_full()

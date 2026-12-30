@@ -861,8 +861,8 @@ fn nav(
         .child(badge(
             page(
                 "inbox-entry",
-                "Inbox",
-                waits("Inbox", counts.activity, "G then I"),
+                "Notifications",
+                waits("Notifications", counts.activity, "G then I"),
                 Icon::Inbox,
                 this.on_inbox(),
                 &stops[1],

@@ -9,10 +9,10 @@ use std::{collections::HashSet, time::Duration};
 
 use domain::{AttachmentId, FileKind, ProjectId, UserId};
 use gpui_kit::{
-    Context, Div, Entity, FocusHandle, FontWeight, Role, SharedString, Stateful, Subscription,
-    Task, Window,
+    Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, SharedString, Stateful,
+    Subscription, Task, Window,
     component::input::{InputEvent, InputState},
-    div,
+    div, point,
     prelude::*,
 };
 use protocol::{FileListing, FileSettings, FileShare, FileTotals, ListedFiles};
@@ -21,6 +21,7 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
+        pager::Paging,
         planning::today,
         sidebar::tip,
     },
@@ -32,6 +33,7 @@ use crate::{
     components::segmented::{self, Size},
     icons::Icon,
     scale::px,
+    spots,
     theme::Palette,
     ui::{
         self,
@@ -81,7 +83,9 @@ pub(super) struct Storage {
     pub(super) rules: Asked<FileSettings>,
     by: By,
     ways: [FocusHandle; WAYS.len()],
+    /// What the filters and the search let through, on all pages.
     asked: FileListing,
+    paging: Paging,
     tabs: [FocusHandle; list::SORTS.len()],
     find: Entity<InputState>,
     /// More files on their way.
@@ -109,6 +113,7 @@ impl Storage {
             by: By::Kind,
             ways: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             asked: FileListing::default(),
+            paging: Paging::first(cx),
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             find,
             more: None,
@@ -116,6 +121,21 @@ impl Storage {
             moved: 0,
             _typed: typed,
         }
+    }
+
+    /// The page of them that shows.
+    fn page_asked(&self) -> FileListing {
+        FileListing {
+            skip: self.paging.skip(),
+            limit: Some(self.paging.size()),
+            ..self.asked.clone()
+        }
+    }
+
+    /// Whether the last files went from the page that shows, and there are others before it.
+    pub(super) fn past_the_end(&self) -> bool {
+        let list = self.list.here().filter(|_| self.list.asking.is_none());
+        !self.paging.is_first() && list.is_some_and(|list| list.files.is_empty())
     }
 
     /// Asked again each time the page opens, as others change them.
@@ -156,7 +176,7 @@ impl Workspace {
         };
         // They would follow the files about to go.
         storage.more = None;
-        let asked = storage.asked.clone();
+        let asked = storage.page_asked();
         self.fetch(
             |this| Some(&mut this.storage()?.list),
             after,
@@ -179,7 +199,33 @@ impl Workspace {
         change(&mut storage.asked);
         if storage.asked != old {
             storage.chosen.clear();
+            storage.paging.restart();
             self.ask_file_list(after, cx);
+        }
+    }
+
+    /// Shows another page of the files, from the top of the list.
+    fn turn_files(&mut self, to: Paging, cx: &mut Context<Self>) {
+        let Some(people) = &mut self.people else {
+            return;
+        };
+        people.storage.paging = to;
+        // What is ticked can be seen, always.
+        people.storage.chosen.clear();
+        if let Some(list) = spots::named(list::SPOT) {
+            let (seen, was) = (people.scroll.bounds(), people.scroll.offset());
+            let above = (seen.top() - list.top()).max(Pixels::ZERO);
+            people.scroll.set_offset(point(was.x, was.y + above));
+        }
+        self.ask_file_list(Duration::ZERO, cx);
+    }
+
+    /// Shows the last page there is.
+    pub(super) fn turn_files_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(storage) = self.storage() {
+            let total = storage.list.here().and_then(|list| list.total);
+            storage.paging = storage.paging.within(total.unwrap_or(0));
+            self.ask_file_list(Duration::ZERO, cx);
         }
     }
 
@@ -643,10 +689,6 @@ fn last_months(months: &[(String, u64)], (year, month): (i32, u32)) -> Vec<(Stri
         .collect()
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// What each of the last twelve months added.
 fn growth(totals: &FileTotals, page: &PageColors) -> Div {
     let (year, month, _) = today().ymd();
@@ -654,7 +696,9 @@ fn growth(totals: &FileTotals, page: &PageColors) -> Div {
     let most = months.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0);
     let columns = months.into_iter().enumerate().map(|(at, (month, bytes))| {
         let number = month.get(5..).and_then(|month| month.parse::<usize>().ok());
-        let name = number.and_then(|month| MONTHS.get(month - 1)).copied();
+        let name = number
+            .and_then(|month| client::MONTHS.get(month - 1))
+            .copied();
         let name = name.unwrap_or_default();
         let shown = room(bytes);
         let height = 4. + 116. * portion(bytes, most);

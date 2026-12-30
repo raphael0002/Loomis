@@ -218,6 +218,9 @@ private data object RolesRoute
 private data class RoleRoute(val id: String?, val from: String?)
 
 @Serializable
+private data object AccountRoute
+
+@Serializable
 private data object ProfileRoute
 
 @Serializable
@@ -440,6 +443,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             override fun member(user: String) = nav.navigate(MemberRoute(user)) { launchSingleTop = true }
             override fun roles() = nav.navigate(RolesRoute) { launchSingleTop = true }
             override fun role(id: String?, from: String?) = nav.navigate(RoleRoute(id, from)) { launchSingleTop = true }
+            override fun account() = nav.navigate(AccountRoute) { launchSingleTop = true }
             override fun profile() = nav.navigate(ProfileRoute) { launchSingleTop = true }
             override fun devices() = nav.navigate(DevicesRoute) { launchSingleTop = true }
             override fun workspace() = nav.navigate(WorkspaceRoute) { launchSingleTop = true }
@@ -634,7 +638,6 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
         key(sheets.open) {
             when (val sheet = sheets.open) {
                 null -> Unit
-                Over.Account -> AccountSheet(prefs, closed)
                 Over.Email -> EmailSheet(closed)
                 is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
                 Over.OwnEmoji -> OwnEmojiSheet(closed)
@@ -780,6 +783,7 @@ private fun Pages(nav: NavHostController, place: Place) {
         composable<MemberRoute> { MemberPage(it.toRoute<MemberRoute>().user) }
         composable<RolesRoute> { RolesPage() }
         composable<RoleRoute> { entry -> entry.toRoute<RoleRoute>().let { RolePage(it.id, it.from) } }
+        composable<AccountRoute> { AccountPage() }
         composable<ProfileRoute> { ProfilePage() }
         composable<DevicesRoute> { DevicesPage() }
         composable<WorkspaceRoute> { WorkspacePage() }

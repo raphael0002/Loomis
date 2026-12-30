@@ -11,6 +11,7 @@ mod files;
 pub mod format;
 mod github;
 mod http;
+mod import;
 pub mod insights;
 mod model;
 mod prefs;
@@ -32,9 +33,11 @@ pub use files::{
 };
 pub use github::{Device, GitHub, GitHubError, GitHubPull, GitHubRepo, Poll, local_address};
 pub use http::{HOSTED_SERVER, address};
+pub use import::{import_outcome, import_problem, import_refusal, read_export_file, rows_left_out};
 pub use model::{
-    Delivery, History, Hit, Insights, InsightsOf, Makers, Model, Moved, Replied, Shelf, Unread,
-    hook_host, shelf_of, shelve,
+    Delivery, History, Hit, Insights, InsightsOf, MONTHS, Makers, Model, Moved, Replied, Shelf,
+    Unread, date_text, hook_host, issue_key, points_text, priority_label, shelf_of, shelve,
+    type_label,
 };
 pub use prefs::{CallPrefs, LOUDEST, Pin, PinTarget, Prefs, SoundDevice, TimerCarry};
 pub use session::{Ended, ForgetError, LastSession, cache_path, forget, keep_fresh, prefs_path};

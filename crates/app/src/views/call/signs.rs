@@ -126,11 +126,9 @@ impl Workspace {
             return;
         };
         let whole = share.source.kind == Kind::Screen;
-        let text = if whole {
-            "You\u{2019}re sharing your screen".to_owned()
-        } else {
-            format!("You\u{2019}re sharing {title}")
-        };
+        let what = if whole { "your screen" } else { title };
+        let sound = if share.sound { " with sound" } else { "" };
+        let text = format!("You\u{2019}re sharing {what}{sound}");
         let mut screens = cx.displays().into_iter().filter(|_| whole);
         let shared = screens.find(|screen| unseen::is_screen(screen.id(), share.source.id));
         let Some(display) = shared.or_else(|| cx.primary_display()) else {

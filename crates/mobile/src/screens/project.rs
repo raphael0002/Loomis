@@ -1,6 +1,7 @@
 //! A project's settings.
 use domain::{
-    MembershipStatus, ProjectId, ProjectRole, UserId, Visibility, can_lead, can_set_project_role,
+    Action, MembershipStatus, ProjectId, ProjectRole, UserId, Visibility, can_lead,
+    can_set_project_role,
 };
 use protocol::MemberRow;
 
@@ -50,6 +51,7 @@ impl View<'_> {
                     .map(|one| one.user),
             ),
             can_manage: self.manages(id),
+            can_import: !row.archived && self.may(id, None, Action::CreateIssue),
         })
     }
 

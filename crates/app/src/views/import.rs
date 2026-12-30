@@ -2,9 +2,12 @@
 //! is read here first, so what will be made and what will be left out show before anything is
 //! sent.
 use crate::ui::Clickable as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use client::AuthError;
+use client::{
+    import_outcome, import_problem, import_refusal, insights::tasks_text, read_export_file,
+    rows_left_out,
+};
 use domain::{
     Action, Export, ImportFormat, ProjectId, Target, can, import_format, landing_state, read_export,
 };
@@ -12,9 +15,8 @@ use gpui_kit::{
     AnyView, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle, FontWeight,
     PathPromptOptions, Role, SharedString, Window, actions, div, prelude::*,
 };
-use protocol::ImportDone;
 
-use super::{Dismiss, FocusNext, FocusPrevious, Workspace, home::tasks_text, new_issue::Status};
+use super::{Dismiss, FocusNext, FocusPrevious, Workspace, new_issue::Status};
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
@@ -31,12 +33,8 @@ actions!(loomis, [SubmitImport]);
 /// The dialog's key context; `Input` keeps the single-key shortcuts quiet, as in New project.
 pub(super) const CONTEXT: &str = "ImportTasks Input";
 
-/// The largest file read. An export of thousands of tasks is well under it.
-const FILE_MAX: u64 = 5 * 1024 * 1024;
 /// How many tasks the preview lists.
 const LISTED: usize = 4;
-/// How many rows without a title are named.
-const NAMED: usize = 5;
 
 const FORMATS: [(ImportFormat, &str); 3] = [
     (ImportFormat::Jira, "Jira"),
@@ -71,18 +69,6 @@ struct ImportTasks {
 }
 
 impl EventEmitter<Submitted> for ImportTasks {}
-
-/// The file's text, or why it cannot be read.
-fn read_file(path: &Path) -> Result<String, &'static str> {
-    const UNREADABLE: &str = "This file could not be read. Choose another.";
-    let size = std::fs::metadata(path).map_err(|_| UNREADABLE)?.len();
-    if size > FILE_MAX {
-        return Err("This file is over 5 MB. Split it and import the parts one by one.");
-    }
-    let bytes = std::fs::read(path).map_err(|_| UNREADABLE)?;
-    String::from_utf8(bytes)
-        .map_err(|_| "This is not a CSV text file. In a spreadsheet, save it as “CSV UTF-8”.")
-}
 
 impl ImportTasks {
     fn new(
@@ -135,7 +121,7 @@ impl ImportTasks {
         let name = path.file_name().map_or_else(SharedString::default, |name| {
             name.to_string_lossy().into_owned().into()
         });
-        let read = (cx.background_executor()).spawn(async move { read_file(&path) });
+        let read = (cx.background_executor()).spawn(async move { read_export_file(&path) });
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -159,20 +145,7 @@ impl ImportTasks {
     /// Reads `text` as an export of `format`; says why when it holds no task.
     fn show(&mut self, name: SharedString, text: String, format: ImportFormat) {
         let read = read_export(format, &text);
-        self.error = match &read {
-            Err(_) => Some("This is not a complete CSV file: a quoted text never ends.".into()),
-            Ok(export) if export.issues.is_empty() => {
-                let title = match format {
-                    ImportFormat::Jira => "Summary",
-                    ImportFormat::Linear | ImportFormat::Csv => "Title",
-                };
-                let why = format!(
-                    "No tasks found. The first row names the columns, and one has to be “{title}”."
-                );
-                Some(why.into())
-            }
-            Ok(_) => None,
-        };
+        self.error = import_problem(format, &read).map(Into::into);
         let export = read.unwrap_or_default();
         let mut counts = vec![0; self.statuses.len()];
         for issue in &export.issues {
@@ -241,57 +214,8 @@ impl ImportTasks {
     }
 }
 
-/// "Rows 3, 6 and 2 more have no title and will be left out."
-fn left_out(rows: &[usize]) -> String {
-    let shown = &rows[..rows.len().min(NAMED)];
-    let more = rows.len() - shown.len();
-    let mut names: Vec<String> = shown.iter().map(ToString::to_string).collect();
-    if more > 0 {
-        names.push(format!("{more} more"));
-    }
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => format!("Row {one} has no title and will be left out."),
-        [first @ .., last] => format!(
-            "Rows {} and {last} have no title and will be left out.",
-            first.join(", ")
-        ),
-    }
-}
-
 fn tasks(count: usize) -> String {
     tasks_text(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-/// What the import did, for its toast.
-fn outcome(done: ImportDone, project: &str) -> String {
-    let kept = match done.kept {
-        0 => return format!("Imported {} into {project}", tasks_text(done.made)),
-        1 => "1 was already here".to_owned(),
-        kept => format!("{kept} were already here"),
-    };
-    match (done.made, done.kept) {
-        (0, 1) => "That task was already here, so nothing changed".to_owned(),
-        (0, kept) => format!(
-            "All {} were already here, so nothing changed",
-            tasks_text(kept)
-        ),
-        (made, _) => format!("Imported {} into {project}; {kept}", tasks_text(made)),
-    }
-}
-
-fn refusal(error: &AuthError, project: &str) -> SharedString {
-    match error {
-        AuthError::Http(_) => "Loomis did not hear back from the server. Import the file again: \
-                               no task is made twice."
-            .into(),
-        AuthError::Server(401) => "Your session is being renewed. Try again.".into(),
-        AuthError::Server(400 | 403 | 404) => {
-            format!("The server refused it. Check that you may still add tasks to {project}.")
-                .into()
-        }
-        other => format!("Nothing was imported: {other}.").into(),
-    }
 }
 
 impl Workspace {
@@ -368,14 +292,14 @@ impl Workspace {
                             this.dialog = None;
                             this.focus.focus(window, cx);
                         }
-                        this.show_toast(outcome(done, &name), cx);
+                        this.show_toast(import_outcome(done, &name), cx);
                     }
                     Err(error) if open => dialog.update(cx, |dialog, cx| {
                         dialog.busy = false;
-                        dialog.error = Some(refusal(&error, &name));
+                        dialog.error = Some(import_refusal(&error, &name).into());
                         cx.notify();
                     }),
-                    Err(error) => this.show_toast(refusal(&error, &name), cx),
+                    Err(error) => this.show_toast(import_refusal(&error, &name), cx),
                 }
             });
         })
@@ -576,7 +500,7 @@ impl ImportTasks {
         });
         let untitled = &sheet.export.untitled;
         let left = (!untitled.is_empty()).then(|| {
-            let text = left_out(untitled);
+            let text = rows_left_out(untitled);
             div()
                 .id("import-left-out")
                 .role(Role::Status)

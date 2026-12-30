@@ -1,6 +1,7 @@
 //! The tasks of a project as a list: which show, how they group and in what order.
 use domain::{
-    CycleId, Day, Filter, LabelId, Layout, MilestoneId, Order, Priority, ViewId, WorkflowStateId,
+    CountBy, CycleId, Day, Filter, LabelId, Layout, MilestoneId, Order, Period, Priority, ViewId,
+    WorkflowStateId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,11 @@ pub struct Showing {
     pub due: Vec<DueGroup>,
     /// `None` stands for those without one.
     pub sprints: Vec<Option<CycleId>>,
+    /// Only the tasks of this week or month.
+    pub period: Option<Period>,
+    /// Which day of a task `period` looks at.
+    #[serde(rename = "countBy")]
+    pub count_by: CountBy,
     /// Archived ones too, on the list.
     pub archived: bool,
     pub group: GroupBy,

@@ -33,6 +33,8 @@ use super::{
 };
 use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
+pub(super) use client::{priority_label, type_label};
+
 pub(super) struct Panel {
     pub(super) issue: IssueId,
     pub(super) scroll: ScrollHandle,
@@ -83,6 +85,8 @@ pub(super) enum Aim {
     Log(IssueId, domain::Day),
     /// One of your time entries.
     Entry(TimeEntryId),
+    /// The first and the last day of the audit log's entries.
+    AuditDates,
     /// The workspace currency.
     Currency,
     /// A project's start and target dates.
@@ -175,25 +179,6 @@ pub(super) const TYPES: [IssueType; 4] = [
     IssueType::Feature,
     IssueType::Improvement,
 ];
-
-pub(super) const fn priority_label(priority: Priority) -> &'static str {
-    match priority {
-        Priority::None => "No priority",
-        Priority::Urgent => "Urgent",
-        Priority::High => "High",
-        Priority::Medium => "Medium",
-        Priority::Low => "Low",
-    }
-}
-
-pub(super) const fn type_label(kind: IssueType) -> &'static str {
-    match kind {
-        IssueType::Task => "Task",
-        IssueType::Bug => "Bug",
-        IssueType::Feature => "Feature",
-        IssueType::Improvement => "Improvement",
-    }
-}
 
 impl Workspace {
     /// Whether the panel is drawn: open on an issue that still belongs to the shown project.
@@ -450,6 +435,7 @@ impl Workspace {
                 | Aim::Move(_)
                 | Aim::Team(_) => true,
                 Aim::Chat(_)
+                | Aim::AuditDates
                 | Aim::Currency
                 | Aim::TimeZone
                 | Aim::DayHours
@@ -862,7 +848,8 @@ impl Workspace {
             Aim::Team(project) => return self.team_picked(*project, value, window, cx),
             Aim::Project(id) => return self.project_picked(Some(*id), value, window, cx),
             Aim::Restore => return self.project_picked(None, value, window, cx),
-            Aim::Currency
+            Aim::AuditDates
+            | Aim::Currency
             | Aim::DayOff
             | Aim::Dates(_)
             | Aim::Repo(_)
@@ -969,6 +956,7 @@ impl Workspace {
                     self.set_milestone_target(id, Some(day), cx);
                 }
             }
+            Aim::AuditDates => self.typed_audit_dates(text, cx),
             Aim::Dates(project) => self.typed_dates(project, text, cx),
             Aim::Repo(project) => self.typed_repo(project, text, cx),
             Aim::LinkGit(issue) => self.typed_git(issue, text, cx),

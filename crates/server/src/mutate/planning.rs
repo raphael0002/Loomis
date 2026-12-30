@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{MutationError, Write, folders::tree, reject, visibility_only};
 use crate::{
+    audit::Kind,
     db::{self, AttachmentRecord, DbError, MilestoneRecord},
     files,
 };
@@ -775,6 +776,18 @@ impl Write {
             self.log(project, Row::Issue(after), child.as_uuid(), "update")
                 .await?;
         }
+        let gone = sqlx::query!(
+            "SELECT p.key, i.number, i.title FROM issues i JOIN projects p ON p.id = i.project_id \
+             WHERE i.id = $1",
+            id.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let what = format!(
+            "Deleted the task {}-{} for good: {}",
+            gone.key, gone.number, gone.title
+        );
+        self.audit(Kind::Work, &what).await?;
         self.delete_issue(id).await?;
         let row = Row::Purged(PurgedRow { issue: id, project });
         self.log(project, row, id.as_uuid(), "insert").await?;

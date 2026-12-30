@@ -48,6 +48,12 @@ impl Talk {
 }
 
 impl Workspace {
+    /// Opens the loudspeaker for what may be heard soon, or keeps it open.
+    pub(in crate::views) fn ready_to_hear(&mut self) {
+        let way = self.sound_way();
+        (self.calls.sound.ready)(way);
+    }
+
     /// Plays `sound` as it is set here.
     pub(in crate::views) fn hear(&mut self, sound: Sound) {
         if !self.prefs.calls().silent.contains(sound.id()) {
@@ -58,7 +64,13 @@ impl Workspace {
     /// Plays `sound`, also one that is turned off: to know what it is.
     pub(in crate::views) fn play_sound(&mut self, sound: Sound) {
         let way = self.sound_way();
-        (self.calls.sound.play)(sound, way);
+        let call = self.calls.current.as_ref();
+        // Beside the call the others would hear it too, through this microphone.
+        let within = (call.and_then(|current| current.call.as_ref()))
+            .is_some_and(|call| way.loud > 0. && call.play(&sound.within_a_call(way.loud)));
+        if !within {
+            (self.calls.sound.play)(sound, way);
+        }
     }
 
     /// Records with the microphone that calls use.

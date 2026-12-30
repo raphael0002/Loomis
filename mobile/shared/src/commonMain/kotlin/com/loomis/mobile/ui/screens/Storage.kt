@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,11 +57,11 @@ import com.loomis.mobile.ui.model.StoredList
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MONTHS
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Meter
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
@@ -70,6 +69,7 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.theme.Corners
@@ -249,15 +249,13 @@ private const val FULL = 95
 @Composable
 private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.padding(top = 14.dp)) {
     val go = LocalGo.current
-    val next = @Composable { Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet) }
-    LinkRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", { go.stored(Listing(StoredList.Newest)) }, end = { next() }) { }
-    LinkRow("Largest files", "What to look at when room runs out", { go.stored(Listing(StoredList.Largest)) }, end = { next() }) { }
-    LinkRow(
-        "Trash",
-        if (storage.trash.files == 0) "Empty" else "${count(storage.trash.files, "file")}, ${storage.trash.room}",
-        { go.stored(Listing(StoredList.Trash)) },
-        end = { if (storage.trash.files > 0) TextAction("Empty…", onEmpty) else next() },
-    ) { }
+    Panel(null, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
+        SheetRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", mark = { Tile(Icons.Folder) }) { go.stored(Listing(StoredList.Newest)) }
+        SheetRow("Largest files", "What to look at when room runs out", mark = { Tile(Icons.Reports) }) { go.stored(Listing(StoredList.Largest)) }
+        val room = if (storage.trash.files == 0) "Empty" else "${count(storage.trash.files, "file")}, ${storage.trash.room}"
+        SheetRow("Trash", room, mark = { Tile(Icons.Bin) }) { go.stored(Listing(StoredList.Trash)) }
+        if (storage.trash.files > 0) SheetRow("Empty the trash\u2026", color = LoomisTheme.colors.bad.text, mark = { Tile(Icons.Close, LoomisTheme.colors.bad) }, onClick = onEmpty)
+    }
 }
 
 /** What takes the most room. A tap lists the files behind a part. */
@@ -321,7 +319,7 @@ private fun Months(months: List<Month>) = Column(Modifier.padding(start = 20.dp,
 private val Month.named: String get() = "${MONTHS[month - 1]} $year"
 
 private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRetry: () -> Unit, onOpen: (Rule) -> Unit) {
-    item("settings") { Heading("Settings for files", Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp)) }
+    item("settings") { Heading("Settings for files", Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp)) }
     if (rules == null) {
         item("no settings") {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -331,8 +329,10 @@ private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRet
         }
         return
     }
-    items(Rule.entries.filter { rules.choices(it) != null }) { rule ->
-        LinkRow(rule.title, rules.now(rule), { onOpen(rule) }, end = { Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet) }) { }
+    item("rules") {
+        Panel(null, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+            Rule.entries.filter { rules.choices(it) != null }.forEach { rule -> SheetRow(rule.title, rules.now(rule)) { onOpen(rule) } }
+        }
     }
 }
 

@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SelectableDates
@@ -37,6 +38,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -178,17 +180,18 @@ internal fun SheetRow(
     text: String,
     detail: String? = null,
     end: String? = null,
-    chosen: Boolean = false,
+    chosen: Boolean? = null,
     turned: Boolean? = null,
     color: Color = LoomisTheme.colors.text,
     mark: (@Composable () -> Unit)? = null,
+    leads: Boolean = LocalPanel.current && turned == null && chosen == null && color == LoomisTheme.colors.text,
     onClick: (() -> Unit)?,
 ) {
     val colors = LoomisTheme.colors
     val acts = when {
         onClick == null -> Modifier.semantics(mergeDescendants = true) { }
         turned != null -> Modifier.tap(onClick, Corners.Control, role = Role.Switch).semantics { toggleableState = ToggleableState(turned) }
-        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen }
+        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen == true }
     }
     Row(
         Modifier.fillMaxWidth().then(acts).heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -204,7 +207,8 @@ internal fun SheetRow(
         }
         if (end != null) Text(end, if (said) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
         if (turned != null) Knob(turned)
-        if (chosen) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
+        if (chosen == true) Icon(Icons.Check, null, Modifier.size(20.dp), tint = colors.accent)
+        if (leads && onClick != null) Icon(Icons.Next, null, Modifier.size(15.dp), tint = colors.faint)
     }
 }
 
@@ -431,6 +435,44 @@ internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) ->
                 if (!needed) SheetRow("No date", chosen = chosen == null) { pick(null) }
             }
         }
+    }
+}
+
+/** Two days up to [today] on the calendar, for what was between them. With the first alone it is that day. */
+@Composable
+internal fun DaysSheet(title: String, from: Int?, to: Int?, today: Int, onPick: (from: Int, to: Int) -> Unit, onClosed: () -> Unit) {
+    val haptics = LocalHaptics.current
+    val colors = LoomisTheme.colors
+    val state = rememberDateRangePickerState(from?.let { it * DAY_MS }, to?.let { it * DAY_MS }, (to ?: today) * DAY_MS, selectableDates = Until(today))
+    val first = state.selectedStartDateMillis?.let { (it / DAY_MS).toInt() }
+    val last = state.selectedEndDateMillis?.let { (it / DAY_MS).toInt() } ?: first
+    Sheet(title, onClosed) { close ->
+        DateRangePicker(
+            state,
+            Modifier.weight(1f, fill = false).heightIn(max = 460.dp),
+            title = null,
+            headline = null,
+            showModeToggle = false,
+            colors = DatePickerDefaults.colors(
+                containerColor = Clear,
+                todayContentColor = colors.accent,
+                todayDateBorderColor = colors.accent,
+                dayInSelectionRangeContainerColor = colors.track,
+                dayInSelectionRangeContentColor = colors.text,
+            ),
+        )
+        MainButton(
+            if (first == null || last == null) "Pick the first day" else "Show ${daysBetween(first, last, today)}",
+            {
+                if (first != null && last != null) {
+                    haptics.tick()
+                    onPick(first, last)
+                    close()
+                }
+            },
+            Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 22.dp),
+            enabled = first != null,
+        )
     }
 }
 

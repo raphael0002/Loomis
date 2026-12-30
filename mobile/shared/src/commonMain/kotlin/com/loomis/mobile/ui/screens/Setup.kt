@@ -46,7 +46,7 @@ import com.loomis.mobile.ui.theme.type
 /** A page of the settings: its title, then what is there once it is [ready], or the [problem] that kept it away. */
 @Composable
 internal fun SetupPage(
-    title: String,
+    title: String?,
     ready: Boolean,
     offered: Boolean = true,
     problem: String? = null,
@@ -62,7 +62,7 @@ internal fun SetupPage(
         if (!ready) return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text(title, Modifier.padding(bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                if (title != null) item("title") { Text(title, Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
                 content()
             }
         }

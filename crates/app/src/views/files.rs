@@ -36,7 +36,7 @@ pub(super) use card::{
     takes_files, tile,
 };
 pub(super) use found::{line, place};
-pub(super) use popup::layers;
+pub(super) use popup::{folder_facts, layers};
 pub(super) use viewer::{CONTEXT, From, Viewer, layer};
 
 /// Where the keys of a file work: on it, and in its preview.
@@ -662,7 +662,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let things = match self.widened(on) {
+        let on = self.widened(on);
+        let one = match &on {
+            On::File(item) => Some(Thing::File(item.id)),
+            On::Folder(id) => Some(Thing::Folder(*id)),
+            On::Many(_) => None,
+        };
+        if act == Act::Rename && one.is_some_and(|thing| self.name_doc(thing, window, cx)) {
+            return;
+        }
+        let things = match on {
             On::File(item) if act == Act::Delete && self.in_docs_trash() => {
                 return Self::ask_erase(&item, window, cx);
             }

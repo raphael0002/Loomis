@@ -1,12 +1,11 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +29,12 @@ import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
@@ -41,8 +43,8 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.longDay
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.shortDay
@@ -101,10 +103,10 @@ internal fun WorkspacePage() {
             daysOff(shown, sheets)
         }
         item("more") {
-            Column(Modifier.padding(top = if (shown == null) 0.dp else 24.dp).layoutOut(12.dp)) {
-                if (Offer.Security in offers) SheetRow("Security", "Ways to sign in, and signing out when idle") { go.security() }
-                if (Offer.Audit in offers) SheetRow("Audit log", "Changes to roles, members and sign-in") { go.auditLog() }
-                if (Offer.Connections in offers) SheetRow("Connections", "Task updates in Slack and Microsoft Teams") { go.connections() }
+            Panel("Safety and connections", Modifier.padding(top = if (shown == null) 0.dp else 24.dp)) {
+                if (Offer.Security in offers) SheetRow("Security", "Ways to sign in, and signing out when idle", mark = { Tile(Icons.Shield) }) { go.security() }
+                if (Offer.Audit in offers) SheetRow("Audit log", "Who did what, when and from where", mark = { Tile(Icons.Clock) }) { go.auditLog() }
+                if (Offer.Connections in offers) SheetRow("Connections", "Task updates in Slack and Microsoft Teams", mark = { Tile(Icons.Link) }) { go.connections() }
             }
         }
     }
@@ -112,7 +114,7 @@ internal fun WorkspacePage() {
 }
 
 @Composable
-private fun General(data: WorkspaceData, zones: Boolean, sheets: Sheets<WorkspaceOver>) = Column(Modifier.layoutOut(12.dp)) {
+private fun General(data: WorkspaceData, zones: Boolean, sheets: Sheets<WorkspaceOver>) = Panel("General") {
     @Composable
     fun Fact(name: String, detail: String, value: String, can: Boolean, over: WorkspaceOver) =
         SheetRow(name, detail, end = value, onClick = if (can) ({ sheets.show(over) }) else null)
@@ -130,26 +132,24 @@ private fun General(data: WorkspaceData, zones: Boolean, sheets: Sheets<Workspac
 }
 
 @Composable
-private fun Work(data: WorkspaceData, sheets: Sheets<WorkspaceOver>) = Column {
-    Heading("Working time", Modifier.padding(top = 24.dp, bottom = 4.dp))
-    Column(Modifier.layoutOut(12.dp)) {
+private fun Work(data: WorkspaceData, sheets: Sheets<WorkspaceOver>) =
+    Panel("Working time", Modifier.padding(top = 24.dp)) {
         SheetRow("Working days", "The timeline skips the others", end = workDays(data.week), onClick = if (data.canRun) ({ sheets.show(WorkspaceOver.Week) }) else null)
         SheetRow("Hours in a day", "For capacity and planned work", end = weekWords(data.dayMinutes), onClick = if (data.canRun) ({ sheets.show(WorkspaceOver.Day) }) else null)
     }
-}
 
 /** The days nobody works, those to come first. */
 private fun LazyListScope.daysOff(data: WorkspaceData, sheets: Sheets<WorkspaceOver>) {
     val (past, coming) = data.daysOff.sortedBy { it.day }.partition { it.day < data.today }
     item("days off") {
         Row(moves().padding(top = 24.dp, bottom = 4.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Heading("Days off", Modifier.weight(1f), count = data.daysOff.size.takeIf { it > 0 })
+            Heading("Days off", Modifier.weight(1f).padding(start = 6.dp), count = data.daysOff.size.takeIf { it > 0 })
             if (data.canRun) TextAction("Add", { sheets.show(WorkspaceOver.NewOff) })
         }
     }
-    if (data.daysOff.isEmpty()) item("no days off") { Quiet("Public holidays and other days when nobody works.", size = 15f) }
-    items(coming + past.asReversed(), { "off ${it.day}" }) { off ->
-        Column(moves().layoutOut(12.dp)) {
+    if (data.daysOff.isEmpty()) item("no days off") { Quiet("Public holidays and other days when nobody works.", Modifier.padding(start = 6.dp), 15f) }
+    itemsIndexed(coming + past.asReversed(), { _, off -> "off ${off.day}" }) { at, off ->
+        PanelRow(at, data.daysOff.size, moves()) {
             SheetRow(off.name, "${weekdayName(off.day)}, ${shortDay(off.day, data.today)}", onClick = if (data.canRun) ({ sheets.show(WorkspaceOver.Back(off)) }) else null)
         }
     }

@@ -18,6 +18,10 @@
 
 #include "modules/desktop_capture/desktop_capture_options.h"
 
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+#include <CoreGraphics/CoreGraphics.h>
+#endif
+
 using SourceList = webrtc::DesktopCapturer::SourceList;
 
 namespace livekit_ffi {
@@ -71,7 +75,8 @@ std::unique_ptr<DesktopCapturer> new_desktop_capturer(
   if (!capturer) {
     return nullptr;
   }
-  return std::make_unique<DesktopCapturer>(std::move(capturer));
+  return std::make_unique<DesktopCapturer>(
+      std::move(capturer), options.source_type == SourceType::Screen);
 }
 
 void DesktopCapturer::start(
@@ -106,6 +111,22 @@ void DesktopCapturer::OnCaptureResult(
 rust::Vec<Source> DesktopCapturer::get_source_list() const {
   SourceList list{};
   bool res = capturer->GetSourceList(&list);
+#if defined(WEBRTC_MAC) && !defined(WEBRTC_IOS)
+  // Loomis: since macOS 14 WebRTC lists no screen at all unless the system's
+  // own picker is used, but takes the number of any display.
+  if (of_screens && list.empty()) {
+    CGDirectDisplayID displays[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, displays, &count) == kCGErrorSuccess) {
+      for (uint32_t at = 0; at < count; ++at) {
+        list.push_back({static_cast<webrtc::DesktopCapturer::SourceId>(
+                            displays[at]),
+                        std::string()});
+      }
+      res = true;
+    }
+  }
+#endif
   rust::Vec<Source> source_list{};
   if (res) {
     for (auto& source : list) {

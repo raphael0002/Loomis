@@ -1,6 +1,8 @@
 package com.loomis.mobile.ui.parts
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -33,8 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -52,11 +59,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.model.DueGroup
+import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
-import com.loomis.mobile.ui.theme.Glide
+import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.DoneGreen
+import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalHaptics
+import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
@@ -164,7 +174,7 @@ fun TaskRow(
         modifier.shakes(actions.refused[task.id]),
     ) {
         Row(
-            Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).height(IntrinsicSize.Min).semantics {
+            Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).urgent(task, done).clipToBounds().height(IntrinsicSize.Min).semantics {
                 customActions = if (!task.canEdit || chosen != null) emptyList() else listOfNotNull(
                     CustomAccessibilityAction(if (done) "Reopen" else "Finish") { toggle(); true },
                     if (task.canPlan) CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true } else null,
@@ -196,10 +206,25 @@ fun TaskRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Square(colors.chosen(task.project.color), Modifier.padding(end = 7.dp))
                     Text(about, Modifier.weight(1f), colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!done && task.priority != Priority.None) PriorityBars(task.priority, Modifier.padding(start = 7.dp).semantics { contentDescription = "${task.priority.label} priority" })
                     Text(due, Modifier.padding(start = 7.dp), tint, style = type(13f, Medium), maxLines = 1)
                 }
             }
         }
+    }
+}
+
+/** A bar down the left edge in the colour of the task's priority, and a wash from there while it presses. */
+@Composable
+internal fun Modifier.urgent(task: Task, done: Boolean): Modifier {
+    if (done || task.priority == Priority.None) return this
+    val color = LoomisTheme.colors.priority(task.priority)
+    val wash by animateFloatAsState(if (task.pressing) 0.13f else 0f, if (LocalReducedMotion.current) snap() else tween(300))
+    return drawBehind {
+        if (wash > 0f) drawRect(Brush.horizontalGradient(listOf(color.copy(alpha = wash), color.copy(alpha = 0f)), endX = size.width * 0.6f))
+        val (wide, gap) = 4.dp.toPx() to 11.dp.toPx()
+        // Half of it lies outside: its right side alone is round.
+        drawRoundRect(color, Offset(-wide, gap), Size(wide * 2, size.height - gap * 2), CornerRadius(wide))
     }
 }
 
@@ -221,19 +246,21 @@ internal fun LinkRow(
     gap: Dp = 14.dp,
     holdLabel: String = "More actions",
     onHold: (() -> Unit)? = null,
-    end: @Composable RowScope.() -> Unit = {},
+    end: (@Composable RowScope.() -> Unit)? = null,
     mark: @Composable () -> Unit,
 ) {
+    val card = LocalPanel.current
     Row(
-        modifier.fillMaxWidth().tap(onClick, holdLabel = holdLabel, onHold = onHold).heightIn(min = height).padding(horizontal = 20.dp, vertical = 9.dp),
+        modifier.fillMaxWidth().tap(onClick, if (card) Corners.Control else RectangleShape, holdLabel = holdLabel, onHold = onHold).heightIn(min = height)
+            .padding(horizontal = if (card) 12.dp else 20.dp, vertical = 9.dp),
         Arrangement.spacedBy(gap),
         Alignment.CenterVertically,
     ) {
         mark()
         Column(Modifier.weight(1f)) {
             Text(title, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrEmpty()) Text(detail, color = LoomisTheme.colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!detail.isNullOrEmpty()) Text(detail, color = LoomisTheme.colors.quiet, style = type(13f), maxLines = if (card) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
-        end()
+        if (end != null) end() else if (card) Icon(Icons.Next, null, Modifier.size(15.dp), tint = LoomisTheme.colors.faint)
     }
 }

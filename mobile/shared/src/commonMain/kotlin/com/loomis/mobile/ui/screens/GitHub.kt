@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
@@ -67,6 +68,7 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
@@ -206,16 +208,17 @@ private fun LazyListScope.lines(data: GitHubData, tab: GitTab, onTab: (GitTab) -
     item("tabs") { Segments(GitTab.entries.map { it to it.title }, tab, onTab, Modifier.padding(top = 20.dp, bottom = 8.dp)) }
     val some = data.of(tab)
     if (some.isEmpty()) item("no lines") { Quiet(tab.none, Modifier.padding(vertical = 10.dp), 15f) }
-    items(some, key = { "${tab.name} ${it.id}" }) { line ->
+    itemsIndexed(some, key = { _, one -> "${tab.name} ${one.id}" }) { at, line ->
         val go = LocalGo.current
         val browser = LocalUriHandler.current
-        LinkRow(
-            line.name(),
-            "${line.key}, ${line.words().replaceFirstChar { it.lowercase() }}, ${moment(line.updatedMs, LocalHere.current)}",
-            { go.task(line.task) },
-            moves().layoutOut(20.dp),
-            end = { IconAction(Icons.Forward, "Open on GitHub", { browser.openUri(line.url) }, Modifier.offset(x = 14.dp), size = 20.dp, tint = LoomisTheme.colors.text2) },
-        ) { GitMark(line) }
+        PanelRow(at, some.size, moves()) {
+            LinkRow(
+                line.name(),
+                "${line.key}, ${line.words().replaceFirstChar { it.lowercase() }}, ${moment(line.updatedMs, LocalHere.current)}",
+                { go.task(line.task) },
+                end = { IconAction(Icons.Forward, "Open on GitHub", { browser.openUri(line.url) }, Modifier.offset(x = 10.dp), size = 20.dp, tint = LoomisTheme.colors.text2) },
+            ) { GitMark(line) }
+        }
     }
 }
 
@@ -333,17 +336,17 @@ private fun ConnectSheet(project: String, onClosed: () -> Unit) = Sheet("Connect
 internal fun LazyListScope.git(data: TaskGitData?, task: Task, go: Go) {
     if (data == null || (data.links.isEmpty() && data.repos.isEmpty())) return
     item("git") {
-        Row(Modifier.padding(top = 24.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 24.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Heading("GitHub", Modifier.weight(1f))
             if (data.repos.isNotEmpty()) IconAction(Icons.Plus, "Link or make a branch", { go.open(Over.TaskGit(task)) }, Modifier.offset(x = 14.dp))
         }
     }
     if (data.links.isEmpty()) item("no git") { Quiet("Nothing yet. A branch or pull request with ${task.key} in its name links itself.", size = 14.5f) }
-    items(data.links, key = { "git ${it.id}" }) { GitRow(it, moves(), data.canLink) }
+    itemsIndexed(data.links, key = { _, one -> "git ${one.id}" }) { at, one -> PanelRow(at, data.links.size, moves()) { GitRow(one, data.canLink) } }
 }
 
 @Composable
-private fun GitRow(line: GitLine, modifier: Modifier, canCut: Boolean) {
+private fun GitRow(line: GitLine, canCut: Boolean) {
     val browser = LocalUriHandler.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -352,9 +355,8 @@ private fun GitRow(line: GitLine, modifier: Modifier, canCut: Boolean) {
         line.name(),
         line.words(),
         { browser.openUri(line.url) },
-        modifier.layoutOut(20.dp),
-        58.dp,
-        end = { if (canCut) IconAction(Icons.Close, "Unlink ${line.name()}", { asking = true }, Modifier.offset(x = 14.dp), size = 18.dp) },
+        height = 58.dp,
+        end = { if (canCut) IconAction(Icons.Close, "Unlink ${line.name()}", { asking = true }, Modifier.offset(x = 10.dp), size = 18.dp) },
     ) { GitMark(line) }
     if (asking) {
         Confirm("Unlink “${line.name()}”?", "It stays on GitHub. Loomis does not link it to this task by itself again.", "Unlink", {

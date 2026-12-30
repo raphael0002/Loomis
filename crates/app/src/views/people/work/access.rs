@@ -63,7 +63,7 @@ impl Workspace {
                 let query = AuditQuery {
                     kind: Some(AuditKind::Private),
                     q: Some(about),
-                    before: None,
+                    ..AuditQuery::default()
                 };
                 auth.audit(&token, workspace, &query).await
             },

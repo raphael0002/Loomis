@@ -400,6 +400,7 @@ impl Engine {
             asked: HashSet::new(),
             paged: HashSet::new(),
             look: false,
+            told: false,
             insights: Watch::default(),
             greeted: HashSet::new(),
         };
@@ -1035,6 +1036,8 @@ struct SyncTask {
     paged: HashSet<ChannelId>,
     /// The rows may name messages that are not here.
     look: bool,
+    /// The watched issue changed: its activity has more to tell.
+    told: bool,
     /// Writes the greeting of this connection already sent.
     greeted: HashSet<Uuid>,
 }
@@ -1303,6 +1306,7 @@ impl SyncTask {
         }
         greeting.extend(unacked.into_iter().map(ClientMessage::Mutate));
         if let Some(issue) = self.watching {
+            self.shared.model().ask_anew(issue);
             greeting.push(ClientMessage::LoadHistory {
                 issue,
                 before: None,
@@ -1453,6 +1457,9 @@ impl SyncTask {
                         Ok(Received::Other) => {}
                     }
                     if self.look && self.ask_missing(socket).await.is_err() {
+                        return why_closed(socket).await;
+                    }
+                    if std::mem::take(&mut self.told) && self.reload_history(socket).await.is_err() {
                         return why_closed(socket).await;
                     }
                 }
@@ -1712,6 +1719,14 @@ impl SyncTask {
                     let mut model = self.shared.model();
                     model.apply(&fresh, up_to);
                     model.caught_up();
+                    let its = |issue| {
+                        (fresh.iter())
+                            .any(|to| matches!(&to.row, Row::Issue(row) if row.id == issue))
+                    };
+                    if let Some(issue) = self.watching.filter(|issue| its(*issue)) {
+                        model.ask_newer(issue);
+                        self.told = true;
+                    }
                 }
                 self.shared.current();
                 self.look = true;

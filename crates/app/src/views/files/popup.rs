@@ -156,7 +156,7 @@ impl Act {
             Self::CopyPicture => ("Copy picture", Icon::Copy, ""),
             Self::CopyText => ("Copy text", Icon::Copy, ""),
             Self::CopyLink => ("Copy link", Icon::Link, ""),
-            Self::Rename => ("Rename", Icon::Edit, ""),
+            Self::Rename => ("Rename", Icon::Edit, "F2"),
             Self::Details => ("Details", Icon::About, ""),
             Self::Delete => ("Delete", Icon::Trash, "Delete"),
             Self::Move => ("Move to\u{2026}", Icon::Folder, ""),
@@ -264,6 +264,25 @@ impl Workspace {
         self.act_on(&on, act, window, cx);
     }
 
+    /// What `on` is to be named as, or why this person cannot name it; `None` when it is gone.
+    fn named(&self, on: &On) -> Option<Result<Named, SharedString>> {
+        let (of, may) = match on {
+            On::File(item) => (Named::File(item.clone()), self.may_change_file(item)),
+            On::Folder(id) => {
+                let (name, project) = {
+                    let model = self.engine.model();
+                    let row = model.folder(*id)?;
+                    (row.name.clone(), row.project)
+                };
+                let of = Named::Folder(*id, name.into());
+                (of, self.may_edit_docs(project))
+            }
+            On::Many(_) => return None,
+        };
+        let refusal = "You can look at this but not rename it.";
+        Some(may.then_some(of).ok_or_else(|| refusal.into()))
+    }
+
     /// Asks for a new name for a file or a folder.
     pub(in crate::views) fn ask_name(
         &mut self,
@@ -271,25 +290,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (of, may) = match on {
-            On::File(item) => (Named::File(item.clone()), self.may_change_file(item)),
-            On::Folder(id) => {
-                let folder = {
-                    let model = self.engine.model();
-                    model.folder(*id).map(|row| (row.name.clone(), row.project))
-                };
-                let Some((name, project)) = folder else {
-                    return;
-                };
-                let of = Named::Folder(*id, name.into());
-                (of, self.may_edit_docs(project))
-            }
-            On::Many(_) => return,
-        };
-        if !may {
-            return self.show_toast("You can look at this but not rename it.", cx);
+        match self.named(on) {
+            Some(Ok(of)) => self.open_naming(of, window, cx),
+            Some(Err(why)) => self.show_toast(why, cx),
+            None => {}
         }
-        self.open_naming(of, window, cx);
+    }
+
+    /// Gives a file or a folder the name `typed`, or says why it cannot have it.
+    pub(in crate::views) fn rename_to(
+        &mut self,
+        on: &On,
+        typed: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SharedString> {
+        let Some(of) = self.named(on) else {
+            return Ok(());
+        };
+        let write = of?.write(&self.engine.model(), typed)?;
+        self.save_named(write, cx);
+        Ok(())
+    }
+
+    fn save_named(&mut self, write: Option<(Op, String)>, cx: &mut Context<Self>) {
+        let Some((op, text)) = write else { return };
+        if let Some(step) = self.edit(vec![op], cx) {
+            self.show_undo(text, step, cx);
+        }
     }
 
     pub(in crate::views) fn ask_new_folder(
@@ -355,10 +382,7 @@ impl Workspace {
             }
         };
         self.close_file_popup(window, cx);
-        let Some((op, text)) = write else { return };
-        if let Some(step) = self.edit(vec![op], cx) {
-            self.show_undo(text, step, cx);
-        }
+        self.save_named(write, cx);
     }
 
     pub(in crate::views) fn about_folder(
@@ -647,6 +671,38 @@ fn name_dialog(
 }
 
 /// What is known of a folder: where it lies, what is in it, and when it was made.
+/// The name of a folder, where it lies, what is in it and when it was made.
+pub(in crate::views) fn folder_facts(
+    this: &Workspace,
+    id: FolderId,
+) -> Option<(SharedString, [(&'static str, String); 4])> {
+    let model = this.engine.model();
+    let row = model.folder(id)?;
+    let folders = model.folders(row.project);
+    let inside =
+        |folder: Option<FolderId>| folder.is_some_and(|folder| folders.path(folder).contains(&id));
+    let documents = model.documents(row.project).into_iter();
+    let files: Vec<_> = documents.filter(|file| inside(file.folder)).collect();
+    let within = folders
+        .iter()
+        .filter(|folder| !folder.archived && inside(folder.parent));
+    let bytes: u64 = files.iter().map(|file| file.size).sum();
+    let project = model.project(row.project).map(|row| row.name.clone());
+    let mut path = vec![project.unwrap_or_default()];
+    path.extend(row.parent.into_iter().flat_map(|parent| {
+        let path = folders.path(parent).into_iter();
+        path.filter_map(|id| folders.get(id).map(|folder| folder.name.to_owned()))
+    }));
+    let made = Day::from_ms(id.made_ms().unwrap_or_default());
+    let lines = [
+        ("In", path.join(" / ")),
+        ("Files", format!("{}, {}", files.len(), size_text(bytes))),
+        ("Folders", within.count().to_string()),
+        ("Made", date_text(made, today())),
+    ];
+    Some((SharedString::from(row.name.clone()), lines))
+}
+
 fn about_dialog(
     this: &Workspace,
     id: FolderId,
@@ -655,34 +711,7 @@ fn about_dialog(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let dialog = this.files.dialog.as_ref()?;
-    let (name, lines) = {
-        let model = this.engine.model();
-        let row = model.folder(id)?;
-        let folders = model.folders(row.project);
-        let inside = |folder: Option<FolderId>| {
-            folder.is_some_and(|folder| folders.path(folder).contains(&id))
-        };
-        let documents = model.documents(row.project).into_iter();
-        let files: Vec<_> = documents.filter(|file| inside(file.folder)).collect();
-        let within = folders
-            .iter()
-            .filter(|folder| !folder.archived && inside(folder.parent));
-        let bytes: u64 = files.iter().map(|file| file.size).sum();
-        let project = model.project(row.project).map(|row| row.name.clone());
-        let mut path = vec![project.unwrap_or_default()];
-        path.extend(row.parent.into_iter().flat_map(|parent| {
-            let path = folders.path(parent).into_iter();
-            path.filter_map(|id| folders.get(id).map(|folder| folder.name.to_owned()))
-        }));
-        let made = Day::from_ms(id.made_ms().unwrap_or_default());
-        let lines = [
-            ("In", path.join(" / ")),
-            ("Files", format!("{}, {}", files.len(), size_text(bytes))),
-            ("Folders", within.count().to_string()),
-            ("Made", date_text(made, today())),
-        ];
-        (SharedString::from(row.name.clone()), lines)
-    };
+    let (name, lines) = folder_facts(this, id)?;
     let lines = lines.map(|(label, value)| {
         div()
             .id(label)

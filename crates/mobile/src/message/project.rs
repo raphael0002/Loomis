@@ -55,6 +55,8 @@ pub struct SettingsData {
     /// Everyone else who can be put in it, by name.
     pub others: Vec<Person>,
     pub can_manage: bool,
+    /// Whether this person can bring tasks from another tracker into it.
+    pub can_import: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

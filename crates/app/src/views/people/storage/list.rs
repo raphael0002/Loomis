@@ -23,6 +23,7 @@ use super::{
             files::{self, From, Item, place},
             list::tick_box,
             menu::{self, Side, Text},
+            pager::{self, Listed},
             planning::{date_text, day_at, today},
             project_header::avatar_slots,
         },
@@ -34,6 +35,7 @@ use crate::{
     components::segmented::{self, Size},
     icons::Icon,
     scale::px,
+    spots,
     theme::Palette,
     ui::{
         self,
@@ -55,6 +57,15 @@ const DAYS: [(Option<u16>, &str); 4] = [
     (Some(30), "Last 30 days"),
     (Some(365), "Last year"),
 ];
+
+const PAGES: Listed = Listed {
+    id: "files",
+    rows: "files",
+    turn: Workspace::turn_files,
+};
+
+/// The card with the list, for the page to scroll to.
+pub(super) const SPOT: &str = "files-all";
 
 /// The table's columns beside the name.
 const PLACE: f32 = 190.;
@@ -227,8 +238,13 @@ pub(super) fn render(
         let list = storage.list.here();
         let files = list.map_or(&[][..], |list| &list.files).iter();
         let files: Vec<_> = files.filter(|file| !moved(&model, file)).cloned().collect();
-        (files, list.is_some_and(|list| list.more))
+        // An older server does not say how many there are.
+        let more = list.is_some_and(|list| list.more && list.total.is_none());
+        (files, more)
     };
+    let total = storage.list.here().and_then(|list| list.total);
+    let pages =
+        total.and_then(|total| pager::foot(PAGES, (storage.paging, total), narrow, page, cx));
     let trash = storage.asked.list == FileSort::Trash;
     let chosen: Vec<&FileEntry> = (files.iter())
         .filter(|file| storage.chosen.contains(&file.id))
@@ -267,16 +283,24 @@ pub(super) fn render(
     });
     Some(
         kit::card(page)
+            .relative()
+            .child(spots::name(SPOT))
             .child(card_head("All files", page))
             .child(tools)
             .children(bar)
             .child(body)
-            .children(more),
+            .children(more)
+            .children(pages),
     )
 }
 
 fn empty(storage: &Storage) -> (&'static str, &'static str) {
     let asked = &storage.asked;
+    let left = |list: &ListedFiles| list.total > u32::try_from(list.files.len()).ok();
+    if storage.list.here().is_some_and(left) {
+        // Those of this page have just gone.
+        return ("One moment", "The other files are on their way.");
+    }
     let plain = FileListing {
         list: asked.list,
         ..FileListing::default()

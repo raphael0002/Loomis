@@ -2,7 +2,6 @@
 //! by Ctrl+arrows; either way one `MoveIssue` with one new sort key is written. My tasks shows
 //! the same board of every project's tasks: its columns are what a status is in any project, and
 //! its cards keep the page's own order.
-use crate::components::priority::bars as priority_bars;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -12,8 +11,8 @@ use std::{
 use crate::scale::px;
 use client::Engine;
 use domain::{
-    Day, IssueId, MilestoneId, MilestoneKind, Priority, ProjectId, SortKey, StatusCategory, UserId,
-    WorkflowStateId, is_late, place,
+    Day, IssueId, MilestoneId, MilestoneKind, Priority, ProjectId, SortKey, StatusCategory,
+    Urgency, UserId, WorkflowStateId, is_late, place,
 };
 use gpui_kit::{
     Along, AnimationExt, AnyElement, Axis, Div, DragMoveEvent, FocusHandle, FontWeight,
@@ -38,7 +37,7 @@ use super::{
     sidebar::control,
     view_bar::{self, ViewState, facets},
 };
-use crate::{icons::Icon, motion, theme, ui, ui::tokens};
+use crate::{components::priority, icons::Icon, motion, theme, ui, ui::tokens};
 
 /// A card is 197.25 px: 12 + 14.3 (the ID row, Geist Mono at its normal 1.3) + 6 + two title lines
 /// (13.5 × 1.35) + 6 + two description lines (12.5 × 1.5) + 6 + 4 + 22 (the due row) + 10, then a
@@ -69,6 +68,7 @@ struct Card {
     /// The first line of its description, when it has one.
     summary: Option<SharedString>,
     priority: Priority,
+    urgency: Option<Urgency>,
     /// The assignee's name and avatar slot (UX-06 D10).
     assignee: Option<(SharedString, ui::Face)>,
     /// "Jan 15", and whether it is overdue.
@@ -152,6 +152,12 @@ fn card_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Card {
         title: issue.title.clone().into(),
         summary: summary(&issue.description_md),
         priority: issue.priority,
+        urgency: domain::urgency(
+            issue.priority,
+            closed || issue.archived,
+            issue.due,
+            lookup.now.0,
+        ),
         assignee,
         due,
         percent: domain::task_percent(subs, category),
@@ -510,6 +516,7 @@ impl Board {
         let query = view.query.trim().to_lowercase();
         let mut states: Vec<_> = model.states().filter(|s| s.project == project).collect();
         states.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        let within = view.within(&model, project);
         let mut issues: Vec<_> = model
             .issues()
             .filter(|i| {
@@ -519,6 +526,7 @@ impl Board {
                     && (view.archived || !i.archived)
                     && !i.triage
                     && view.filter.matches(&facets(i, &model))
+                    && within.as_ref().is_none_or(|within| within.contains(&i.id))
                     && view_bar::matches_query(&query, key, i)
             })
             .collect();
@@ -935,6 +943,7 @@ impl Board {
         let dragged = DraggedCard::new(id, &card.number, &card.title);
         let number = card.number.clone();
         let page = tokens::page(p.mode);
+        let (rest, under) = priority::frame(card.urgency, p.mode).unwrap_or((page.b3, page.b4));
         control(
             id.as_uuid(),
             Role::ListItem,
@@ -949,15 +958,16 @@ impl Board {
         .h(px(CARD))
         .flex()
         .flex_col()
+        .relative()
         .overflow_hidden()
         .bg(page.card)
-        .border_color(page.b3)
+        .border_color(rest)
         .rounded(px(12.))
         .shadow(ui::resting(p))
         .cursor_grab()
         .hover({
-            let (edge, lifted) = (page.b4, ui::hovered(p));
-            move |card| card.border_color(edge).shadow(lifted.clone())
+            let lifted = ui::hovered(p);
+            move |card| card.border_color(under).shadow(lifted.clone())
         })
         // Enter on a focused card arrives here too, as a keyboard click.
         .on_click(cx.listener({
@@ -970,6 +980,7 @@ impl Board {
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
         .map(|card| super::list::with_issue_menu(card, id, &focus, |this, id| this.board.active = Some(id), cx))
+        .children(priority::edge("card-edge", card.urgency, 11., p.mode))
         .child(card_body(card, row, p))
         .child(card_footer(card, row, p))
         .into_any_element()
@@ -1264,7 +1275,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
         .child(
             div()
                 .flex_none()
-                .h(px(14.3))
+                .h(px(18.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1285,7 +1296,12 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                 }))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .child(div().flex_1())
-                .children(priority_bars(("priority", row), card.priority, p.mode)),
+                .children(priority::tag(
+                    ("priority", row),
+                    card.priority,
+                    card.urgency,
+                    p.mode,
+                )),
         )
         .child(
             div()

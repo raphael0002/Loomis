@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,9 +37,12 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DAY_MS
 import com.loomis.mobile.ui.parts.Entering
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalPhone
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
@@ -47,10 +50,10 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -122,12 +125,12 @@ private fun PeopleHead(data: PeopleData, listed: Listed, onList: (Listed) -> Uni
     val sizes = mapOf(Listed.Active to data.members.size, Listed.Invited to data.invitations.size, Listed.Suspended to data.suspended.size)
     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
         Text("People", Modifier.padding(bottom = 6.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-        Column(Modifier.layoutOut(12.dp)) {
-            SheetRow("Roles", "What each role can see and do", onClick = go::roles)
-            if (data.inviting != null) SheetRow("Invite link", "For everyone with an address at your company") { go.open(Over.InviteLink) }
+        Panel(null) {
+            SheetRow("Roles", "What each role can see and do", mark = { Tile(Icons.Shield) }, onClick = go::roles)
+            if (data.inviting != null) SheetRow("Invite link", "For everyone with an address at your company", mark = { Tile(Icons.Link) }) { go.open(Over.InviteLink) }
         }
         if (data.sorted) {
-            Segments(Listed.entries.map { it to "${it.title} ${sizes[it]}" }, listed, onList, Modifier.padding(top = 10.dp))
+            Segments(Listed.entries.map { it to "${it.title} ${sizes[it]}" }, listed, onList, Modifier.padding(top = 14.dp))
         }
     }
 }
@@ -138,14 +141,18 @@ private val PeopleData.sorted: Boolean get() = inviting != null || suspended.isN
 private fun LazyListScope.people(data: PeopleData, listed: Listed, sheets: Sheets<PeopleOver>, go: Go) {
     val members = if (listed == Listed.Suspended) data.suspended else data.members
     if (listed == Listed.Invited) {
-        items(data.invitations, { it.id }) { one ->
+        itemsIndexed(data.invitations, { _, one -> one.id }) { at, one ->
             val by = one.by?.let { "by ${it.first}" } ?: "through the link"
-            LinkRow(one.email, "${one.role}, $by. ${runsOut(one.expiresMs, nowMs())}", { sheets.show(PeopleOver.Asked(one)) }, moves()) { Avatar(null, size = 40.dp) }
+            PanelRow(at, data.invitations.size, moves().padding(horizontal = 20.dp)) {
+                LinkRow(one.email, "${one.role}, $by. ${runsOut(one.expiresMs, nowMs())}", { sheets.show(PeopleOver.Asked(one)) }) { Avatar(null, size = 40.dp) }
+            }
         }
     } else {
-        items(members, { it.person.id }) { one ->
+        itemsIndexed(members, { _, one -> one.person.id }) { at, one ->
             val about = listOfNotNull(one.role, one.projectWords(), "Finance".takeIf { one.finance == true }, "Banned".takeIf { one.banned }).joinToString(", ")
-            LinkRow(if (one.me) "${one.person.name} (you)" else one.person.name, about, { go.member(one.person.id) }, moves()) { Avatar(one.person, size = 40.dp) }
+            PanelRow(at, members.size, moves().padding(horizontal = 20.dp)) {
+                LinkRow(if (one.me) "${one.person.name} (you)" else one.person.name, about, { go.member(one.person.id) }) { Avatar(one.person, size = 40.dp) }
+            }
         }
     }
     val none = if (listed == Listed.Invited) data.invitations.isEmpty() else members.isEmpty()

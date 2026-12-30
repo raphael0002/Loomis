@@ -9,7 +9,7 @@ use crate::scale::px;
 use client::{Engine, PinTarget};
 use domain::{
     BulkMove, DueGroup, Grouping, IssueId, MembershipStatus, MilestoneId, MilestoneKind, Order,
-    Priority, ProjectId, Ranked, StatusCategory, UserId, WorkflowStateId, bulk_target,
+    Priority, ProjectId, Ranked, StatusCategory, Urgency, UserId, WorkflowStateId, bulk_target,
     can_create_project, is_late, priority_rank,
 };
 use gpui_kit::{
@@ -87,6 +87,7 @@ struct Line {
     status: SharedString,
     summary: Option<SharedString>,
     priority: Priority,
+    urgency: Option<Urgency>,
     /// The assignee's name and avatar slot (UX-06 D10).
     assignee: Option<(SharedString, ui::Face)>,
     /// "December 20, 2026", and whether it is overdue.
@@ -403,6 +404,12 @@ fn line_of(issue: &IssueRow, lookup: &Lookup, pulls: Option<Pulls>) -> Line {
         status: state.map_or_else(|| "Removed status".into(), |(_, name)| name.clone()),
         summary: super::board::summary(&issue.description_md),
         priority: issue.priority,
+        urgency: domain::urgency(
+            issue.priority,
+            closed || issue.archived,
+            issue.due,
+            lookup.now.0,
+        ),
         assignee: issue.assignee.map(|user| lookup.person(user)),
         due,
         pulls,
@@ -610,12 +617,15 @@ impl IssueList {
                     && !i.triage
             })
             .collect();
+        let within = view.within(&model, project);
         // Filter first: only the shown issues are sorted.
         let mut issues: Vec<_> = all
             .iter()
             .copied()
             .filter(|i| {
-                view.filter.matches(&facets(i, &model)) && view_bar::matches_query(&query, key, i)
+                view.filter.matches(&facets(i, &model))
+                    && within.as_ref().is_none_or(|within| within.contains(&i.id))
+                    && view_bar::matches_query(&query, key, i)
             })
             .collect();
         issues.sort_by(|a, b| view.order.compare(&ranked(a), &ranked(b)));
@@ -1100,6 +1110,7 @@ impl IssueList {
             status,
             summary,
             priority,
+            urgency,
             assignee,
             due,
             pulls,
@@ -1172,6 +1183,7 @@ impl IssueList {
             }))
             .when(!archived, |row| draggable(row, dragged, group.takes(), (drag, over), cx))
             .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
+            .children(crate::components::priority::edge("row-edge", urgency, 0., p.mode))
             .children(table_row(
                 &page,
                 columns,
@@ -1766,7 +1778,7 @@ pub(super) fn render(
     this.ensure_search(window, cx);
     let bar = view_bar::render(this, cx);
     let header = project_header::render(this, project, bar, window, &p, cx);
-    let filtered = !this.view.filter.is_empty();
+    let filtered = !this.view.filter.is_empty() || this.view.period.is_some();
     let searched = !this.view.query.trim().is_empty();
     let list = &this.list;
     let count = list.entries.len();
@@ -1781,16 +1793,18 @@ pub(super) fn render(
     let bare = count == 0 && has_target && !searched && !filtered;
     let bare = bare.then(|| nothing_yet(&p, cx));
     card.when(count == 0 && has_target && (searched || filtered), |card| {
-        let text = match (searched, filtered) {
-            (true, true) => hint("No tasks match this search and these filters. Clear the search, or press Shift+F to clear the filters."),
-            (true, false) => "No tasks match this search.",
-            (false, _) => hint("No tasks match these filters. Press Shift+F to clear them."),
+        let only_dates = this.view.filter.is_empty() && !searched;
+        let text = match (searched, filtered, this.view.period) {
+            (_, _, Some(period)) if only_dates => view_bar::nothing_text(period).into(),
+            (true, true, _) => SharedString::from(hint("No tasks match this search and these filters. Clear the search, or press Shift+F to clear the filters.")),
+            (true, false, _) => "No tasks match this search.".into(),
+            (false, ..) => hint("No tasks match these filters. Press Shift+F to clear them.").into(),
         };
         card.child(
             div()
                 .id("no-issues")
                 .role(Role::Label)
-                .aria_label(text)
+                .aria_label(text.clone())
                 .p_6()
                 .text_color(p.text_muted)
                 .child(text),

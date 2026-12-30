@@ -27,6 +27,7 @@ use super::{
     sprint_name,
 };
 use crate::{
+    components::priority::edge,
     icons::Icon,
     scale::px,
     theme::{self, Palette, StatusLook},
@@ -535,6 +536,12 @@ fn row(this: &mut Workspace, task: &Task, line: &Line, cx: &mut Context<Workspac
         move || format!("sprints-{key}")
     })
     .on_click(cx.listener(move |this, _, window, cx| this.open_panel(id, window, cx)))
+    .children(edge(
+        "row-edge",
+        domain::urgency(task.priority, done, task.due, today()),
+        0.,
+        line.p.mode,
+    ))
     .when(middle, |row| row.child(kit::grip(line.focused, &page)))
     .child(check(at, picked, line.focused, &page, cx))
     .child(kit::priority(at, task.priority, line.p, cx))

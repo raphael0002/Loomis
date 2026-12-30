@@ -67,6 +67,8 @@ data class OwnCall(
     val front: Boolean = true,
     /** Whose shared screens this phone shows. */
     val watches: Set<String> = emptySet(),
+    /** Those whose shared sound is off on this phone. It stays off when they share again in this call. */
+    val hushed: Set<String> = emptySet(),
 )
 
 private val Show.word: String get() = if (this == Show.Screen) "screen" else "camera"
@@ -138,6 +140,11 @@ class Calling(
 
     private val reels = MutableStateFlow<Map<Reel, Film>>(emptyMap())
     val films: StateFlow<Map<Reel, Film>> = reels.asStateFlow()
+
+    private val sounds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Whose shared screen comes with sound. */
+    val sounding: StateFlow<Set<String>> = sounds.asStateFlow()
 
     private val unheard = Channel<CallNews>(16, BufferOverflow.DROP_OLDEST)
     val news: Flow<CallNews> = unheard.receiveAsFlow()
@@ -329,6 +336,7 @@ class Calling(
                 launch { room.talking.collect { loud.value = it } }
                 launch { room.weak.collect { thin.value = it } }
                 launch { room.films.collect { reels.value = it } }
+                launch { room.sounding.collect { sounds.value = it } }
                 launch { room.dropped.collect { ended(it) } }
                 launch { rights(channel, end) }
                 launch { company(channel, end) }
@@ -339,6 +347,7 @@ class Calling(
             loud.value = emptyMap()
             thin.value = emptySet()
             reels.value = emptyMap()
+            sounds.value = emptySet()
             room.leave()
             // Nobody is shown to a room again without a new yes.
             val shown = call.value?.shows
@@ -370,7 +379,7 @@ class Calling(
             }
             Show.entries.forEach { show -> if (was != null && taken(show, was, now)) hide(show).also { say("You can\u2019t ${show.verb} in this call any more", shows = true) } }
             call.update { own -> own?.copy(watches = own.watches.intersect(now.seats.filter { it.shows.screen }.map { it.person.id }.toSet())) }
-            room?.watch(call.value?.watches.orEmpty())
+            take()
             now.me?.mutedBy?.takeIf { was?.me?.mutedBy == null }?.let { by ->
                 say("$by muted you for everyone")
                 sound.play(Blip.Moved)
@@ -547,8 +556,17 @@ class Calling(
     fun watch(user: String, on: Boolean) {
         val now = call.value ?: return
         call.value = now.copy(watches = if (on) now.watches + user else now.watches - user)
-        room?.watch(call.value?.watches.orEmpty())
+        take()
     }
+
+    /** Turns the sound of someone's shared screen off or on, here only. */
+    fun hush(user: String, on: Boolean) {
+        val now = call.value ?: return
+        call.value = now.copy(hushed = if (on) now.hushed + user else now.hushed - user)
+        take()
+    }
+
+    private fun take() = call.value?.let { room?.watch(it.watches, it.hushed) }
 
     /** Loomis is not in front: nobody looks into the camera, so it rests. */
     fun away(on: Boolean) {

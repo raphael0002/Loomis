@@ -1,5 +1,5 @@
 //! This computer's microphones and loudspeakers, and which of them a call uses.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use livekit::{
     PlatformAudio,
@@ -7,6 +7,7 @@ use livekit::{
     webrtc::{
         audio_source::RtcAudioSource,
         peer_connection_factory::native::PeerConnectionFactoryExt as _,
+        sound_changes::SoundChanges,
     },
 };
 use tokio::sync::oneshot;
@@ -92,6 +93,13 @@ impl Line {
         }
     }
 
+    /// The computer has another default now, which counts where nobody chose a device.
+    fn turned(&mut self) {
+        if self.used.is_none() {
+            self.seen.clear();
+        }
+    }
+
     /// Starts it again after a move, now or at a later look: `LiveKit` leaves a line stopped for
     /// good when its new device does not open at once.
     fn moved(&mut self, ran: bool, runs: bool, start: impl FnOnce() -> bool) {
@@ -110,6 +118,9 @@ pub(crate) enum Sound {
 pub(crate) struct Open {
     audio: PlatformAudio,
     runtime: Arc<LkRuntime>,
+    /// What was plugged in at the last change. To list it holds up the sound of the call.
+    now: Devices,
+    changes: Option<SoundChanges>,
     microphone: Line,
     speaker: Line,
 }
@@ -121,6 +132,8 @@ impl Sound {
         Some(Self::Devices(Box::new(Open {
             audio,
             runtime: LkRuntime::instance(),
+            now: Devices::default(),
+            changes: None,
             microphone: Line::default(),
             speaker: Line::default(),
         })))
@@ -163,12 +176,25 @@ impl Sound {
 
 impl Open {
     fn follow(&mut self, setup: &Setup) {
-        let now = list(&self.audio);
+        // Before the list: what comes while it is made counts at the next look.
+        let changes = SoundChanges::now();
+        if changes.is_none() || changes != self.changes {
+            self.now = list(&self.audio);
+        }
+        if let (Some(old), Some(new)) = (self.changes, changes) {
+            if old.microphone != new.microphone {
+                self.microphone.turned();
+            }
+            if old.speaker != new.speaker {
+                self.speaker.turned();
+            }
+        }
+        self.changes = changes;
         let factory = self.runtime.pc_factory();
         let ran = factory.recording_is_initialized();
         match self
             .microphone
-            .next(setup.microphone.as_deref(), &now.microphones)
+            .next(setup.microphone.as_deref(), &self.now.microphones)
         {
             Move::Stay => {}
             Move::Again => {
@@ -190,7 +216,10 @@ impl Open {
             factory.init_recording() && factory.start_recording()
         });
         let ran = factory.playout_is_initialized();
-        match self.speaker.next(setup.speaker.as_deref(), &now.speakers) {
+        match self
+            .speaker
+            .next(setup.speaker.as_deref(), &self.now.speakers)
+        {
             Move::Stay => {}
             Move::Again => {
                 if ran {
@@ -210,6 +239,34 @@ impl Open {
         self.speaker.moved(ran, runs, || {
             factory.init_playout() && factory.start_playout()
         });
+        if !self.now.speakers.is_empty() {
+            // It is tried again at the next look.
+            factory.keep_playout(true);
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.runtime.pc_factory().keep_playout(false);
+    }
+}
+
+/// Plays sounds of Loomis itself within a call, whose echo canceller knows them then. From
+/// anywhere else they would go through the microphone to everybody.
+#[derive(Clone, Default)]
+pub(crate) struct Chimes(Arc<Mutex<Option<Arc<LkRuntime>>>>);
+
+impl Chimes {
+    pub(crate) fn turn(&self, on: bool) {
+        let runtime = on.then(LkRuntime::instance);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = runtime;
+    }
+
+    /// `false` while the call plays nothing.
+    pub(crate) fn play(&self, samples: &[i16]) -> bool {
+        let runtime = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (runtime.as_ref()).is_some_and(|runtime| runtime.pc_factory().play_own_sound(samples))
     }
 }
 

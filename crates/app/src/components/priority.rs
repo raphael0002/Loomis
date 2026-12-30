@@ -1,34 +1,38 @@
-//! Priority, drawn two ways as in the design: signal bars on board cards (`Main.dc.html:122`)
-//! and a coloured flag in lists and the sheet (`Main.dc.html:188`). The design knows high,
-//! medium and low; Urgent draws as high in `bad`, and No priority draws nothing.
+//! Priority, drawn as signal bars on cards and rows (`Main.dc.html:122`), as a flag in lists and
+//! the sheet (`Main.dc.html:188`), and down the edge of a task that asks to be looked at. Each
+//! level has one colour everywhere; No priority draws nothing.
 use crate::scale::px;
-use domain::Priority;
-use gpui_kit::{Div, ElementId, Rgba, Role, Stateful, div, prelude::*, svg};
+use domain::{Priority, Urgency};
+use gpui_kit::{
+    AnimationExt as _, Div, ElementId, FontWeight, Rgba, Role, SpringAnimation, Stateful, div,
+    linear_color_stop, linear_gradient, prelude::*, svg,
+};
 
-use crate::{icons::Icon, theme::Mode, ui::tokens};
+use crate::{icons::Icon, motion, theme::Mode, ui::tokens};
 
-fn label(priority: Priority) -> Option<&'static str> {
-    Some(match priority {
+/// Its name, and the colours of its marks and of its words.
+fn look(priority: Priority, mode: Mode) -> Option<(&'static str, Rgba, Rgba)> {
+    let [urgent, high, medium, low] = tokens::priorities(mode);
+    let (name, (mark, words)) = match priority {
         Priority::None => return None,
-        Priority::Urgent => "Urgent priority",
-        Priority::High => "High priority",
-        Priority::Medium => "Medium priority",
-        Priority::Low => "Low priority",
-    })
+        Priority::Urgent => ("Urgent", urgent),
+        Priority::High => ("High", high),
+        Priority::Medium => ("Medium", medium),
+        Priority::Low => ("Low", low),
+    };
+    Some((name, mark, words))
 }
 
-/// The three bars' colours, shortest first: the first is always `tx2`, the others `tx2` up to
-/// the level and `b4` above it (`Main.dc.html:387`).
+/// The three bars' colours, shortest first: the priority's up to its level, `b4` above it.
 pub(crate) fn bar_colours(priority: Priority, mode: Mode) -> Option<[Rgba; 3]> {
-    let t = tokens::page(mode);
+    let (_, mark, _) = look(priority, mode)?;
     let level = match priority {
-        Priority::None => return None,
-        Priority::Urgent => return Some([t.bad; 3]),
-        Priority::High => 3,
-        Priority::Medium => 2,
         Priority::Low => 1,
+        Priority::Medium => 2,
+        _ => 3,
     };
-    Some([1, 2, 3].map(|bar| if bar <= level { t.tx2 } else { t.b4 }))
+    let off = tokens::page(mode).b4;
+    Some([1, 2, 3].map(|bar| if bar <= level { mark } else { off }))
 }
 
 /// Signal bars: 3 px wide, 4, 7 and 10 px tall, 1.5 px apart, bottoms aligned.
@@ -37,12 +41,12 @@ pub(crate) fn bars(
     priority: Priority,
     mode: Mode,
 ) -> Option<Stateful<Div>> {
-    let (label, colours) = (label(priority)?, bar_colours(priority, mode)?);
+    let ((name, ..), colours) = (look(priority, mode)?, bar_colours(priority, mode)?);
     Some(
         div()
             .id(id)
             .role(Role::Image)
-            .aria_label(label)
+            .aria_label(format!("{name} priority"))
             .flex_none()
             .flex()
             .items_end()
@@ -59,15 +63,83 @@ pub(crate) fn bars(
     )
 }
 
-/// The flag's colour (`PRC`); Urgent takes `bad`.
-pub(crate) fn flag_colour(priority: Priority, mode: Mode) -> Option<Rgba> {
-    Some(match priority {
-        Priority::None => return None,
-        Priority::Urgent => tokens::page(mode).bad,
-        Priority::High => tokens::PRIORITY_HIGH,
-        Priority::Medium => tokens::PRIORITY_MED,
-        Priority::Low => tokens::PRIORITY_LOW,
-    })
+/// The bars of a card, with the priority's name beside them while the task presses.
+pub(crate) fn tag(
+    id: impl Into<ElementId>,
+    priority: Priority,
+    urgency: Option<Urgency>,
+    mode: Mode,
+) -> Option<Div> {
+    let ((name, mark, words), bars) = (look(priority, mode)?, bars(id, priority, mode)?);
+    let pressing = urgency.is_some_and(|urgency| urgency.pressing);
+    let tag = div().flex_none().flex().items_center().child(bars);
+    Some(tag.when(pressing, |tag| {
+        tag.h(px(18.))
+            .px(px(7.))
+            .gap(px(5.))
+            .rounded_full()
+            .bg(mark.opacity(0.12))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(words)
+            .child(name)
+    }))
+}
+
+/// The frame of a card whose task presses, at rest and under the pointer.
+pub(crate) fn frame(urgency: Option<Urgency>, mode: Mode) -> Option<(Rgba, Rgba)> {
+    let urgency = urgency.filter(|urgency| urgency.pressing)?;
+    let (_, mark, _) = look(urgency.level, mode)?;
+    Some((mark.opacity(0.45), mark.opacity(0.8)))
+}
+
+/// The bar down a task's left edge in its priority's colour. While the task presses a wash of the
+/// colour runs in from there, and comes and goes softly as that changes. It lies under what the
+/// row or card shows, whose corners are `round`.
+pub(crate) fn edge(
+    id: impl Into<ElementId>,
+    urgency: Option<Urgency>,
+    round: f32,
+    mode: Mode,
+) -> Option<Div> {
+    let Urgency { level, pressing } = urgency?;
+    let (name, mark, _) = look(level, mode)?;
+    let target = if pressing { 1. } else { 0. };
+    let spring = SpringAnimation::new(motion::EXPAND_SPRING)
+        .to(target)
+        .from(target)
+        .with_epsilon(0.01);
+    let wash =
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(round))
+            .with_spring(id, spring, move |wash, t| {
+                let from = linear_color_stop(mark.opacity(0.11 * t.clamp(0., 1.)), 0.);
+                wash.bg(linear_gradient(
+                    90.,
+                    from,
+                    linear_color_stop(mark.opacity(0.), 0.6),
+                ))
+            });
+    let state = if pressing { "pressing" } else { "calm" };
+    Some(
+        div()
+            .debug_selector(move || format!("edge-{name}-{state}"))
+            .absolute()
+            .inset_0()
+            .child(wash)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(9.))
+                    .bottom(px(9.))
+                    .w(px(3.))
+                    .rounded_r(px(3.))
+                    .bg(mark),
+            ),
+    )
 }
 
 /// The flag, `size` px (14 in the list and sheet, 13 in the Backlog).
@@ -77,12 +149,12 @@ pub(crate) fn flag(
     size: f32,
     mode: Mode,
 ) -> Option<Stateful<Div>> {
-    let (label, colour) = (label(priority)?, flag_colour(priority, mode)?);
+    let (name, colour, _) = look(priority, mode)?;
     Some(
         div()
             .id(id)
             .role(Role::Image)
-            .aria_label(label)
+            .aria_label(format!("{name} priority"))
             .flex_none()
             .child(
                 svg()

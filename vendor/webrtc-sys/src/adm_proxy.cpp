@@ -541,7 +541,27 @@ int32_t AdmProxy::StartPlayout() {
   });
 }
 
+bool AdmProxy::KeepPlayout(bool keep) {
+  return RunOnWorker([this, keep] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    playout_kept_ = keep;
+    if (!keep) {
+      return HaltPlayout() == 0;
+    }
+    return Playing() || (InitPlayout() == 0 && StartPlayout() == 0);
+  });
+}
+
 int32_t AdmProxy::StopPlayout() {
+  // WebRTC asks for this when the last voice of the others is gone.
+  const bool kept = RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return playout_kept_;
+  });
+  return kept ? 0 : HaltPlayout();
+}
+
+int32_t AdmProxy::HaltPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     playing_ = false;

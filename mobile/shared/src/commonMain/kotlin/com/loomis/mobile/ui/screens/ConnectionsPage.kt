@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +31,7 @@ import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
@@ -42,7 +43,6 @@ import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.soft
@@ -75,8 +75,8 @@ internal fun ConnectionsPage() {
     SetupPage("Connections", ready = data != null, offered = Offer.Connections in LocalSession.current.offers) {
         val shown = data ?: return@SetupPage
         item("about") { Quiet("Post a project’s task updates to a Slack or Microsoft Teams channel.", Modifier.padding(bottom = 8.dp), 14.5f) }
-        items(shown.hooks, { it.id }) { hook ->
-            Column(moves().layoutOut(12.dp)) {
+        itemsIndexed(shown.hooks, { _, hook -> hook.id }) { at, hook ->
+            PanelRow(at, shown.hooks.size, moves()) {
                 SheetRow(hook.project.name, "${hook.kind.label}, ${hook.host}", mark = { ProjectMark(hook.project) }) { sheets.show(ConnectionOver.Out(hook)) }
             }
         }

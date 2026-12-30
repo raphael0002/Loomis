@@ -26,6 +26,15 @@ pub fn address(typed: &str) -> String {
     format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
+/// What the app tells its own server about itself, for the audit log. No other address gets it.
+pub(crate) fn app_name() -> String {
+    format!(
+        "Loomis/{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    )
+}
+
 /// A client that trusts what this device trusts. Android's own certificate checker needs a Java
 /// helper that Loomis does not ship, so there the system's certificates are read as files.
 pub(crate) fn builder() -> reqwest::ClientBuilder {

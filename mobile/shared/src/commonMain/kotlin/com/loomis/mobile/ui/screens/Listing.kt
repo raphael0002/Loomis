@@ -1,6 +1,7 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,12 +47,15 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.ui.model.CountBy
 import com.loomis.mobile.ui.model.DueGroup
+import com.loomis.mobile.ui.model.Every
 import com.loomis.mobile.ui.model.GroupBy
 import com.loomis.mobile.ui.model.Layout
 import com.loomis.mobile.ui.model.ListData
 import com.loomis.mobile.ui.model.ListGroup
 import com.loomis.mobile.ui.model.Order
+import com.loomis.mobile.ui.model.Period
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.SavedView
@@ -73,6 +78,7 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
@@ -86,13 +92,18 @@ import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.before
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.days
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.jsonSaver
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.near
+import com.loomis.mobile.ui.parts.next
 import com.loomis.mobile.ui.parts.peopleOptions
+import com.loomis.mobile.ui.parts.periodOf
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
@@ -122,6 +133,7 @@ private fun <T> List<T>.toggled(value: T): List<T> = if (value in this) this - v
 /** What is open over a list or a board of tasks. */
 internal sealed interface ListOver {
     data object Filter : ListOver
+    data object Dates : ListOver
     data object Group : ListOver
     data object Sort : ListOver
     data object Views : ListOver
@@ -228,7 +240,7 @@ private fun GroupHead(group: ListGroup, by: GroupBy, modifier: Modifier) {
 private fun Nothing(data: ListData) {
     val go = LocalGo.current
     val actions = LocalActions.current
-    if (data.showing.on > 0) {
+    if (data.showing.on > 0 || data.showing.period != null) {
         Message(Icons.Search, "No tasks match", "Take something out of the filter to see more.", action = "Clear the filter") { actions.show(data.project.id, data.showing.cleared()) }
     } else if (data.canCreateTask) {
         Message(Icons.Tasks, "No tasks yet", "What has to be done in ${data.project.name} shows up here.", action = "New task") { go.open(Over.Make(time = false)) }
@@ -247,7 +259,12 @@ internal fun ShowBar(showing: Showing?, sheets: Sheets<ListOver>, place: Place) 
     val wide = 132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
     Segments(TaskView.entries.map { it to it.title }, place.view, { place.view = it }, Modifier.width(wide))
     if (showing != null) LazyRow(contentPadding = PaddingValues(start = 10.dp, end = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { ChipButton(if (showing.on == 0) "Filter" else "Filter, ${showing.on}", showing.on > 0, { sheets.show(ListOver.Filter) }) }
+        item {
+            val today = LocalHere.current.today
+            val period = showing.period
+            ChipButton(period?.let { it.near(today) ?: it.days(today) } ?: "All dates", period != null, { sheets.show(ListOver.Dates) }, icon = Icons.Calendar)
+        }
+        item { ChipButton(if (showing.on == 0) "Filter" else "Filter, ${showing.on}", showing.on > 0, { sheets.show(ListOver.Filter) }, icon = Icons.Filter) }
         if (place.view == TaskView.List) {
             item { ChipButton(if (showing.group == GroupBy.None) "No groups" else "By ${showing.group.title.lowercase()}", showing.group != GroupBy.Status, { sheets.show(ListOver.Group) }) }
             item { ChipButton(if (showing.order == Order.Manual) "Sort" else showing.order.title, showing.order != Order.Manual, { sheets.show(ListOver.Sort) }) }
@@ -274,6 +291,7 @@ internal fun ListSheets(project: String, sheets: Sheets<ListOver>, place: Place)
     val showing = data.showing
     when (sheet) {
         ListOver.Filter -> FilterSheet(data, sheets::closed)
+        ListOver.Dates -> DatesSheet(data, sheets::closed)
         ListOver.Group -> Picker("Group by", GroupBy.entries.map { Option(it, it.title) {} }, setOf(showing.group), { actions.show(project, showing.copy(group = it)) }, sheets::closed)
         ListOver.Sort -> Picker("Sort", Order.entries.map { Option(it, it.title) {} }, setOf(showing.order), { actions.show(project, showing.copy(order = it)) }, sheets::closed)
         ListOver.Views -> ViewsSheet(data, sheets) { view ->
@@ -289,6 +307,68 @@ internal fun ListSheets(project: String, sheets: Sheets<ListOver>, place: Place)
             sheets::closed,
         )
         else -> {}
+    }
+}
+
+private val CountBy.title: String
+    get() = when (this) {
+        CountBy.Due -> "Due date"
+        CountBy.Plan -> "Start to due date"
+        CountBy.Made -> "Date created"
+    }
+
+/** One week or month at a time, so a long project stays easy to look through. */
+@Composable
+private fun DatesSheet(data: ListData, onClosed: () -> Unit) {
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
+    var showing by rememberSaveable(stateSaver = jsonSaver(Showing.serializer())) { mutableStateOf(data.showing) }
+    var every by rememberSaveable { mutableStateOf(data.showing.period?.every ?: Every.Week) }
+    fun set(period: Period?, by: CountBy = showing.countBy) {
+        showing = showing.copy(period = period, countBy = by)
+        actions.show(data.project.id, showing)
+    }
+    val now = periodOf(every, data.today)
+    val period = showing.period
+    Sheet("Which dates?", onClosed) { close ->
+        val found = data.groups.sumOf { it.tasks.size }
+        Form({
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (period != null) TextAction("Show all dates", { set(null) })
+                MainButton(if (found == 0) "No tasks then" else "Show ${count(found, "task")}", close)
+            }
+        }) {
+            Segments(listOf(Every.Week to "Week", Every.Month to "Month"), every, {
+                every = it
+                if (period != null) set(periodOf(it, if (period == periodOf(period.every, data.today)) data.today else period.first))
+            })
+            val shown = period ?: now
+            fun turn(to: Period) {
+                haptics.tick()
+                set(to)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconAction(Icons.Before, "The ${every.name.lowercase()} before", { turn(shown.before()) })
+                Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (period == null) "All dates" else shown.near(data.today) ?: shown.days(data.today), style = type(20f, Strong, -0.02f))
+                    Quiet(if (period == null) "Choose a ${every.name.lowercase()} below" else if (shown.near(data.today) == null) "" else shown.days(data.today))
+                }
+                IconAction(Icons.Next, "The ${every.name.lowercase()} after", { turn(shown.next()) })
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                listOf(now.before(), now, now.next()).forEach { ChipButton(it.near(data.today).orEmpty(), it == period, { set(it) }) }
+            }
+            if (period != null) {
+                Panel("A task counts by its") {
+                    CountBy.entries.forEach { by ->
+                        SheetRow(by.title, chosen = by == showing.countBy) {
+                            haptics.tick()
+                            set(period, by)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

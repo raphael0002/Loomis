@@ -57,7 +57,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
             // Pictures nobody looks at are not sent, in either direction.
             adaptiveStream = true,
             dynacast = true,
-            audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = BITRATE, dtx = true, red = false),
+            audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = BITRATE, dtx = true, red = true),
         ),
         LiveKitOverrides(audioOptions = AudioOptions(audioHandler = NoAudioHandler())),
     )
@@ -70,6 +70,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
     private var front = true
     private var rests = false
     private var watched = emptySet<String>()
+    private var hushed = emptySet<String>()
 
     /** One for each track that runs, so that a picture on screen goes on. */
     private val made = mutableMapOf<VideoTrack, LiveFilm>()
@@ -78,6 +79,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
     override val weak = MutableStateFlow<Set<String>>(emptySet())
     override val connected = MutableStateFlow(true)
     override val films = MutableStateFlow<Map<Reel, Film>>(emptyMap())
+    override val sounding = MutableStateFlow<Set<String>>(emptySet())
     override val dropped = MutableSharedFlow<Show>(extraBufferCapacity = 2)
 
     override suspend fun join(door: Door.Open): Why? {
@@ -141,6 +143,8 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
                     screen.setSubscribed(user in watched)
                     if (user in watched) screen.running()?.let { put(Reel(user, Show.Screen), it) }
                 }
+                // Of a screen that is not watched nothing is heard either.
+                one.shared()?.setSubscribed(user in watched && user !in hushed)
                 one.getTrackPublication(Track.Source.CAMERA)?.running()?.let { put(Reel(user, Show.Camera), it) }
             }
             val me = room.localParticipant.identity?.value
@@ -148,14 +152,19 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
             if (me != null && own != null && !rests) put(Reel(me, Show.Camera), film(own).also { it.mirrored = front })
         }
         films.value = now
+        sounding.value = room.remoteParticipants.values.filter { it.shared()?.muted == false }.mapNotNull { it.identity?.value }.toSet()
         made.values.retainAll(now.values.toSet())
     }
 
     private fun TrackPublication.running(): LiveFilm? = (track as? VideoTrack)?.takeIf { !muted }?.let(::film)
 
-    override fun watch(users: Set<String>) {
-        if (watched == users) return
+    /** The sound of their shared screen. */
+    private fun RemoteParticipant.shared() = getTrackPublication(Track.Source.SCREEN_SHARE_AUDIO) as? RemoteTrackPublication
+
+    override fun watch(users: Set<String>, hushed: Set<String>) {
+        if (watched == users && this.hushed == hushed) return
         watched = users
+        this.hushed = hushed
         follow()
     }
 
@@ -188,7 +197,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
         val track = room.localParticipant.createScreencastTrack(mediaProjectionPermissionResultData = yes) { dropped.tryEmit(Show.Screen) }
         screen = track
         track.startCapture()
-        return send(track, ScreenSharePresets.H1080_FPS15.encoding, Track.Source.SCREEN_SHARE)
+        return send(track, ScreenSharePresets.H1080_FPS30.encoding, Track.Source.SCREEN_SHARE)
     }
 
     private suspend fun send(track: LocalVideoTrack, encoding: VideoEncoding, source: Track.Source): Boolean = try {
@@ -261,7 +270,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
         room.setMicrophoneMute(true)
         loudness { 0 }
         Show.entries.forEach(::hide)
-        watch(emptySet())
+        watch(emptySet(), emptySet())
         scope.launch {
             withTimeoutOrNull(JOIN_MS) { connecting?.join() }
             delay(SETTLE_MS)

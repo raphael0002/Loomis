@@ -116,6 +116,8 @@ pub mod ffi {
             source: SharedPtr<AudioTrackSource>,
         ) -> SharedPtr<AudioTrack>;
 
+        fn play_own_sound(self: &PeerConnectionFactory, samples: &[i16]) -> bool;
+
         // Create an audio track that uses the ADM for capture (Platform ADM mode)
         fn create_device_audio_track(
             self: &PeerConnectionFactory,

@@ -83,6 +83,7 @@ impl Workspace {
             }
             Section::Files => {
                 let storage = &people.storage;
+                let past_the_end = storage.past_the_end();
                 let wanted = (
                     storage.totals.wanted(online),
                     storage.list.wanted(online),
@@ -91,7 +92,9 @@ impl Workspace {
                 if wanted.0 {
                     self.ask_file_totals(Duration::ZERO, cx);
                 }
-                if wanted.1 {
+                if past_the_end {
+                    self.turn_files_back(cx);
+                } else if wanted.1 {
                     self.ask_file_list(Duration::ZERO, cx);
                 }
                 if wanted.2 {

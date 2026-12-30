@@ -41,6 +41,10 @@ pub mod video_frame;
 pub mod video_frame_buffer;
 pub mod video_track;
 pub mod webrtc;
+#[cfg(target_os = "windows")]
+pub mod windows_gpu;
+#[cfg(target_os = "windows")]
+pub mod windows_sound;
 pub mod yuv_helper;
 
 pub const MEDIA_TYPE_VIDEO: &str = "video";

@@ -1012,7 +1012,7 @@ fn beside(window: &Window) -> bool {
     crate::scale::design(window.viewport_size().width) >= 936.
 }
 
-fn provider_name(provider: Provider) -> &'static str {
+pub(crate) fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Google => "Google",
         Provider::Microsoft => "Microsoft",

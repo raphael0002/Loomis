@@ -42,6 +42,9 @@ interface Line {
     /** The cameras that are on, this person's own too, and the shared screens that are watched. */
     val films: StateFlow<Map<Reel, Film>>
 
+    /** Whose shared screen comes with sound. */
+    val sounding: StateFlow<Set<String>>
+
     /** What this person shows and the phone ended by itself. */
     val dropped: Flow<Show>
 
@@ -56,8 +59,8 @@ interface Line {
     /** The camera takes no picture meanwhile, but stays on. */
     fun rest(on: Boolean)
 
-    /** Whose shared screens are taken in. */
-    fun watch(users: Set<String>)
+    /** Whose shared screens are taken in, and which of them without their sound. */
+    fun watch(users: Set<String>, hushed: Set<String>)
 
     /** How loud each person is, those who come later too, in percent up to 200. */
     fun loudness(of: (user: String) -> Int)

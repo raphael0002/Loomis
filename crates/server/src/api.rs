@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    audit::{self, Kind},
     auth::{self, AuthError, Bearer},
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
@@ -532,6 +533,7 @@ pub(crate) async fn create_token(
     member(&state, body.workspace, &who).await?;
     let token = format!("lm_{}", auth::new_token()?);
     let id = Uuid::now_v7();
+    let mut tx = db::begin_write(&state.pool, body.workspace).await?;
     sqlx::query!(
         "INSERT INTO api_tokens (id, workspace_id, user_id, name, token_hash) \
          VALUES ($1, $2, $3, $4, $5)",
@@ -541,8 +543,11 @@ pub(crate) async fn create_token(
         name,
         auth::hash_token(&token)
     )
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+    let what = format!("Made the API token {name}");
+    audit::record(&mut tx, body.workspace, session.by(), Kind::Security, &what).await?;
+    tx.commit().await?;
     Ok(Json(MadeApiToken {
         id,
         name: name.to_owned(),
@@ -586,14 +591,17 @@ pub(crate) async fn revoke_token(
 ) -> Result<StatusCode, ApiError> {
     let done = sqlx::query!(
         "UPDATE api_tokens SET revoked_at = now() \
-         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+         WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING workspace_id, name",
         id,
         session.user.as_uuid()
     )
-    .execute(&state.pool)
-    .await?;
-    if done.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let workspace = WorkspaceId::from_uuid(done.workspace_id);
+    let mut tx = db::begin_write(&state.pool, workspace).await?;
+    let what = format!("Revoked the API token {}", done.name);
+    audit::record(&mut tx, workspace, session.by(), Kind::Security, &what).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

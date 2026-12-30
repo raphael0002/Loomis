@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    audit::{self, By, Kind},
+    audit::{self, By, Kind, Origin},
     db::{self, DbError},
     files::Signer,
     sync::Hub,
@@ -372,7 +372,7 @@ pub(crate) enum Bearer {
 /// The bearer credential of a REST request and its user: a session access token, or an API token
 /// (looked up by its hash, which is all the server keeps).
 pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<(Bearer, UserId), AuthError> {
-    if let Ok((session, user)) = authenticate(pool, token).await {
+    if let Ok((session, user)) = authenticate(pool, token, None).await {
         return Ok((Bearer::Session(session), user));
     }
     let hash = hash_token(token);
@@ -415,6 +415,7 @@ pub(crate) async fn sign_in(
     http: &reqwest::Client,
     provider: &OidcProvider,
     request: SignInRequest,
+    from: &Origin,
 ) -> Result<Tokens, AuthError> {
     let redirect_uri = check_redirect(&request.redirect_uri)?;
     // RFC 7636 4.1: 43..=128 unreserved characters.
@@ -470,7 +471,15 @@ pub(crate) async fn sign_in(
         let body: TokenResponse = response.json().await.map_err(|_| AuthError::Provider)?;
         verify_id_token(&body.id_token, provider, &request.nonce, unix_now())?
     };
-    admit(pool, hub, provider.kind, &identity, &request.device_name).await
+    admit(
+        pool,
+        hub,
+        provider.kind,
+        &identity,
+        &request.device_name,
+        from,
+    )
+    .await
 }
 
 /// Signs in with the statement Google's account sheet gave the phone.
@@ -481,11 +490,20 @@ pub(crate) async fn sign_in_with_statement(
     signer: &Signer,
     sheet: &AccountSheet,
     request: &StatementRequest,
+    from: &Origin,
 ) -> Result<Tokens, AuthError> {
     check_device(&request.device_name)?;
     let statement = &request.id_token;
     let identity = sheet.identity(http, signer, statement).await?;
-    admit(pool, hub, Provider::Google, &identity, &request.device_name).await
+    admit(
+        pool,
+        hub,
+        Provider::Google,
+        &identity,
+        &request.device_name,
+        from,
+    )
+    .await
 }
 
 fn check_device(name: &str) -> Result<(), AuthError> {
@@ -502,9 +520,10 @@ async fn admit(
     provider: Provider,
     identity: &Identity,
     device: &str,
+    from: &Origin,
 ) -> Result<Tokens, AuthError> {
     let user = link_user(pool, hub, provider, identity).await?;
-    let (session, tokens) = create_session(pool, user, provider, device).await?;
+    let (session, tokens) = create_session(pool, user, provider, device, from).await?;
     let by = By {
         user,
         session: Some(session),
@@ -755,14 +774,16 @@ async fn create_session(
     user: UserId,
     provider: Provider,
     device: &str,
+    from: &Origin,
 ) -> Result<(Uuid, Tokens), AuthError> {
     let id = Uuid::now_v7();
     let (access, refresh) = (new_token()?, new_token()?);
     sqlx::query!(
         "INSERT INTO sessions (id, user_id, access_hash, refresh_hash, access_expires_at, \
-         refresh_expires_at, device_name, provider) \
+         refresh_expires_at, device_name, provider, ip, app) \
          VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::int), \
-         now() + make_interval(secs => $6::int), $7, $8)",
+         now() + make_interval(secs => $6::int), $7, $8, \
+         $9::text::inet, $10)",
         id,
         user.as_uuid(),
         hash_token(&access),
@@ -770,7 +791,9 @@ async fn create_session(
         ACCESS_SECONDS,
         REFRESH_SECONDS,
         device,
-        db::provider_sql(provider)
+        db::provider_sql(provider),
+        from.address(),
+        from.app
     )
     .execute(pool)
     .await?;
@@ -819,19 +842,26 @@ pub(crate) async fn refresh(
     if let Some(user) = rotated {
         return Ok(tokens(UserId::from_uuid(user), access, refresh));
     }
-    let reused = sqlx::query_scalar!(
+    let reused = sqlx::query!(
         "UPDATE sessions SET revoked_at = now() \
          WHERE revoked_at IS NULL AND (previous_refresh_hash = $1 OR id = ( \
          SELECT session_id FROM retired_refresh_tokens WHERE refresh_hash = $1 \
-         AND retired_at <= now() - make_interval(secs => $2::int))) RETURNING id",
+         AND retired_at <= now() - make_interval(secs => $2::int))) \
+         RETURNING id, user_id",
         presented,
         LOST_REPLY_SECONDS
     )
     .fetch_optional(pool)
     .await?;
-    if let Some(session) = reused {
+    if let Some(reused) = reused {
         tracing::warn!("retired refresh token presented; session revoked");
-        hub.revoke(session);
+        hub.revoke(reused.id);
+        let by = By {
+            user: UserId::from_uuid(reused.user_id),
+            session: Some(reused.id),
+        };
+        let what = "Signed out: a sign-in key that was already replaced was used again";
+        note_everywhere(pool, by, Kind::Security, what).await?;
     }
     Err(AuthError::Unauthorized)
 }
@@ -870,19 +900,45 @@ async fn end_idle(pool: &PgPool, hub: &Hub, refresh_hash: &[u8]) -> Result<(), A
 pub(crate) async fn authenticate(
     pool: &PgPool,
     access_token: &str,
+    from: Option<&Origin>,
 ) -> Result<(Uuid, UserId), AuthError> {
+    let address = from.and_then(Origin::address);
+    let app = from.map(|from| from.app.as_str());
     let session = sqlx::query!(
-        "SELECT id, user_id FROM sessions \
-         WHERE access_hash = $1 AND revoked_at IS NULL AND access_expires_at > now()",
-        hash_token(access_token)
+        r#"SELECT id, user_id,
+                  host(ip) IS DISTINCT FROM $2 OR app IS DISTINCT FROM $3 AS "moved!"
+           FROM sessions
+           WHERE access_hash = $1 AND revoked_at IS NULL AND access_expires_at > now()"#,
+        hash_token(access_token),
+        address,
+        app
     )
     .fetch_optional(pool)
     .await?
     .ok_or(AuthError::Unauthorized)?;
+    // Where it is used from is bookkeeping for the audit log; it never refuses the request.
+    if session.moved
+        && from.is_some()
+        && let Err(error) = sqlx::query!(
+            "UPDATE sessions SET ip = $2::text::inet, app = $3 WHERE id = $1",
+            session.id,
+            address,
+            app
+        )
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(%error, "where a session is used from was not recorded");
+    }
     Ok((session.id, UserId::from_uuid(session.user_id)))
 }
 
-pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<(), AuthError> {
+pub(crate) async fn sign_out(
+    pool: &PgPool,
+    hub: &Hub,
+    by: By,
+    session: Uuid,
+) -> Result<(), AuthError> {
     sqlx::query!(
         "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
         session
@@ -890,7 +946,7 @@ pub(crate) async fn sign_out(pool: &PgPool, hub: &Hub, session: Uuid) -> Result<
     .execute(pool)
     .await?;
     hub.revoke(session);
-    Ok(())
+    note_everywhere(pool, by, Kind::SignIn, "Signed out").await
 }
 
 /// `user`'s live sign-ins, the last used first; `current` is the one asking.

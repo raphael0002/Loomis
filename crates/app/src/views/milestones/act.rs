@@ -53,11 +53,10 @@ fn released(id: MilestoneId, day: Option<Day>) -> Op {
 }
 
 impl Workspace {
-    pub(super) fn fold_planned(&mut self, id: MilestoneId, cx: &mut Context<Self>) {
+    /// Shows `id` beside the list; `None` goes back to the list on a narrow page.
+    pub(super) fn choose_planned(&mut self, id: Option<MilestoneId>, cx: &mut Context<Self>) {
         if let Some(screen) = &mut self.milestones {
-            if !screen.open.remove(&id) {
-                screen.open.insert(id);
-            }
+            screen.chosen = id;
             cx.notify();
         }
     }
@@ -126,7 +125,7 @@ impl Workspace {
             return self.show_toast("This project has no tasks yet. Press C to make one.", cx);
         }
         if let Some(screen) = &mut self.milestones {
-            screen.open.insert(id);
+            screen.chosen = Some(id);
         }
         let title = format!("Tasks in {}", row.name);
         self.show_picker(Aim::Planned(id), window, cx, |window, cx| {

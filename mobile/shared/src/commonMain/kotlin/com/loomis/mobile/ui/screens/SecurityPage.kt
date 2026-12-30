@@ -1,6 +1,5 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -15,16 +14,14 @@ import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.parts.Confirm
-import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.count
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.theme.LocalHaptics
 
 private sealed interface SecurityOver {
@@ -52,9 +49,7 @@ internal fun SecurityPage() {
     SetupPage("Security", ready = data != null, offered = Offer.Security in LocalSession.current.offers) {
         val shown = data ?: return@SetupPage
         item("ways") {
-            Column {
-                Heading("Ways to sign in", Modifier.padding(bottom = 4.dp))
-                Column(Modifier.layoutOut(12.dp)) {
+            Panel("Ways to sign in", note = "The way you signed in yourself stays on: turned off, it would lock you out.") {
                     shown.ways.forEach { way ->
                         val name = way.provider.name
                         SheetRow(name, if (way.last) "Keep at least one way to sign in" else way.provider.about, turned = way.on, mark = { Icon(way.provider.icon, null) }, onClick = if (way.last) null else ({
@@ -64,14 +59,11 @@ internal fun SecurityPage() {
                             }
                         }))
                     }
-                }
-                Quiet("The way you signed in yourself stays on: turned off, it would lock you out.", Modifier.padding(top = 6.dp), 13.5f)
             }
         }
         item("idle") {
-            Column {
-                Heading("Sessions", Modifier.padding(top = 24.dp, bottom = 4.dp))
-                Column(Modifier.layoutOut(12.dp)) { SheetRow("Sign out when idle", "Applies to everyone, on every device", end = idleWords(shown.idleDays)) { sheets.show(SecurityOver.Idle) } }
+            Panel("Sessions", Modifier.padding(top = 24.dp)) {
+                SheetRow("Sign out when idle", "Applies to everyone, on every device", end = idleWords(shown.idleDays)) { sheets.show(SecurityOver.Idle) }
             }
         }
     }

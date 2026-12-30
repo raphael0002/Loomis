@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -81,12 +82,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -102,6 +106,7 @@ import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.Reaction
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
+import com.loomis.mobile.ui.model.TaskChanged
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.Tie
 import com.loomis.mobile.ui.model.Unsent
@@ -112,6 +117,8 @@ import com.loomis.mobile.ui.parts.Edit
 import com.loomis.mobile.ui.parts.EmojiPill
 import com.loomis.mobile.ui.parts.EmojiRow
 import com.loomis.mobile.ui.parts.EmojiSheet
+import com.loomis.mobile.ui.parts.FactRow
+import com.loomis.mobile.ui.parts.FactSign
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FocusOnce
 import com.loomis.mobile.ui.parts.Heading
@@ -122,8 +129,12 @@ import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.OneLine
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.PriorityBars
+import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
@@ -190,6 +201,7 @@ internal fun TaskPage(id: String) {
     val focus = remember { FocusRequester() }
     val sending = rememberOnce()
     var about by remember { mutableStateOf<Comment?>(null) }
+    var past by rememberSaveable(id) { mutableStateOf(false) }
     // What goes on once a change to a comment may be dropped.
     var stopping by remember { mutableStateOf<(() -> Unit)?>(null) }
     val changed by remember(writing) { derivedStateOf { writing.changed } }
@@ -234,7 +246,7 @@ internal fun TaskPage(id: String) {
             Skeleton()
             return@Column
         }
-        Details(data, list, Modifier.weight(1f), files) { if (data.canComment) about = it }
+        Details(data, list, Modifier.weight(1f), files, past, { past = it }) { if (data.canComment) about = it }
         if (!data.canComment) return@Column Spacer(Modifier.navigationBarsPadding())
         val changing = data.comments.find { it.id == writing.edits }
         if (changing != null) AboutBar("Edit your comment", changing.body, "Stop editing") { stop { } }
@@ -246,6 +258,7 @@ internal fun TaskPage(id: String) {
             {
                 if (!sending.busy) {
                     sent = writing.isNew
+                    past = false
                     val (call, back) = writing.take(id)
                     sending.send(call, failed = { sent = false; back() }) { haptics.confirm() }
                 }
@@ -362,7 +375,7 @@ private fun Modifier.topline(): Modifier {
 }
 
 @Composable
-private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, sheets: Sheets<FileOver>, onComment: (Comment) -> Unit) {
+private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, sheets: Sheets<FileOver>, past: Boolean, onPast: (Boolean) -> Unit, onComment: (Comment) -> Unit) {
     val task = data.task
     val go = LocalGo.current
     val actions = LocalActions.current
@@ -415,7 +428,17 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
         }
         git(git, task, go)
         files(data, sheets)
-        item("comments") { Heading("Comments", Modifier.padding(top = 24.dp, bottom = 8.dp)) }
+        item("comments") {
+            val said = data.comments.count { !it.deleted }
+            val comments = if (said == 0) "Comments" else "Comments $said" + if (data.olderComments) "+" else ""
+            Segments(listOf(false to comments, true to "History"), past, onPast, Modifier.padding(top = 24.dp, bottom = 10.dp))
+        }
+        if (past) {
+            if (data.commentsLoaded && data.changes.isEmpty()) item("unchanged") { Quiet("Nothing has changed yet.", size = 14.5f) }
+            itemsIndexed(data.changes, key = { at, _ -> "change ${data.changes.size - at}" }) { _, one -> ChangeRow(one, moves()) }
+            if (data.olderChanges) item("cut") { Quiet("Older changes are not shown.", Modifier.padding(top = 8.dp)) }
+            return@LazyColumn
+        }
         if (data.olderComments) {
             item("older") { TextAction("Show older", { actions.send(Call.LoadOlderComments(task.id)) }, Modifier.offset(x = (-12).dp)) }
         }
@@ -431,6 +454,26 @@ private fun OnTriage(data: TaskData) {
         Text("Waits on triage", style = type(16f, Strong, -0.01f))
         Quiet("It is not on the board or in the lists until someone accepts it.", size = 14f)
         if (data.task.canEdit) Decide(data.task, Modifier.padding(top = 9.dp))
+    }
+}
+
+/** Who changed what, and when. */
+@Composable
+private fun ChangeRow(one: TaskChanged, modifier: Modifier) {
+    val colors = LoomisTheme.colors
+    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) { }.padding(vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+        Avatar(one.who, size = 34.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(colors.text, fontWeight = Strong)) { append(one.name) }
+                    append(" ${one.did}")
+                },
+                color = colors.text2,
+                style = type(15f),
+            )
+            Quiet(moment(one.atMs, LocalHere.current), size = 13f)
+        }
     }
 }
 
@@ -505,48 +548,34 @@ private fun ActButton(fill: Color, ink: Color, label: String, enabled: Boolean, 
     content = content,
 )
 
-private class Fact(val name: String, val value: String, val color: Color, val onClick: (() -> Unit)?)
-
-/** What is known about the task, two to a row. */
+/** What is known about the task. What few tasks have waits behind a press until it is set. */
 @Composable
 private fun Facts(data: TaskData) {
     val go = LocalGo.current
     val colors = LoomisTheme.colors
+    val here = LocalHere.current
     val task = data.task
     val edit = { field: Field -> if (task.canEdit) ({ go.open(Over.Edit(task, field)) }) else null }
     val dates = { field: Field -> if (task.canPlan) edit(field) else null }
     val plan = { kind: PlanKind -> if (task.canEdit) ({ go.open(Over.PlanOf(task, kind)) }) else null }
     val (due, tint) = task.dueWord(data.today, false)
-    val facts = listOf(
-        Fact("Assignee", task.assignee?.name ?: "Nobody", colors.text, edit(Field.Assignee)),
-        Fact("Due", if (task.dueGroup == DueGroup.Overdue) "Overdue, ${dueAt(task.due ?: data.today, task.dueMinute, LocalHere.current).inside}" else task.due?.let { dueAt(it, task.dueMinute, LocalHere.current) } ?: due, if (tint == colors.quiet) colors.text else tint, dates(Field.Due)),
-        Fact("Time logged", hm(data.loggedMinutes), colors.text, if (task.canTrack) ({ go.logTime(task.id) }) else null),
-        Fact("Project", task.project.name, colors.text) { go.open(Over.Facts(task.project)) },
-        Fact("Priority", task.priority.label, if (task.priority == Priority.Urgent) colors.bad.text else colors.text, edit(Field.Priority)),
-        Fact("Estimate", points(task.estimate), colors.text, edit(Field.Points)),
-        Fact("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", colors.text, dates(Field.Start)),
-        Fact("Milestone", data.milestone?.name ?: "None", colors.text, plan(PlanKind.Milestone)),
-        Fact("Release", data.release?.name ?: "None", colors.text, plan(PlanKind.Release)),
-        Fact("Sprint", data.sprint?.name ?: "None", colors.text, if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null),
-        Fact("Type", data.kind.name, colors.text, edit(Field.Kind)),
-        Fact("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, colors.text, edit(Field.Labels)),
-    )
-    Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
-        facts.chunked(2).forEach { pair ->
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { fact ->
-                    val act = fact.onClick
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().then(if (act != null) Modifier.press(act, Corners.Control, label = "Change") else Modifier.semantics(mergeDescendants = true) { })
-                            .background(colors.soft, Corners.Control).heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 9.dp),
-                        Arrangement.Center,
-                    ) {
-                        Quiet(fact.name, size = 12.5f)
-                        Text(fact.value, color = fact.color, style = type(15.5f, Medium, figures = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
+    val late = task.dueGroup == DueGroup.Overdue
+    val day = task.due?.let { dueAt(it, task.dueMinute, here) }
+    var all by rememberSaveable { mutableStateOf(false) }
+    Panel(null, Modifier.padding(top = 14.dp)) {
+        FactRow("Assignee", task.assignee?.name ?: "Nobody", edit(Field.Assignee)) { Avatar(task.assignee, size = 24.dp) }
+        FactRow("Due", if (late && day != null) "Overdue, ${day.inside}" else day ?: due, dates(Field.Due), if (tint == colors.quiet) colors.text else tint) { FactSign(Icons.Calendar, tint) }
+        FactRow("Priority", task.priority.label, edit(Field.Priority)) { PriorityBars(task.priority) }
+        FactRow("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, edit(Field.Labels)) { FactSign(Icons.Tag) }
+        FactRow("Time logged", hm(data.loggedMinutes), if (task.canTrack) ({ go.logTime(task.id) }) else null) { FactSign(Icons.Clock) }
+        FactRow("Project", task.project.name, { go.open(Over.Facts(task.project)) }) { ProjectMark(task.project) }
+        if (all || data.start != null) FactRow("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", dates(Field.Start)) { FactSign(Icons.Timeline) }
+        if (all || task.estimate != null) FactRow("Estimate", points(task.estimate), edit(Field.Points)) { FactSign(Icons.Reports) }
+        if (all || data.sprint != null) FactRow("Sprint", data.sprint?.name ?: "None", if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null) { FactSign(Icons.Sprint) }
+        if (all || data.milestone != null) FactRow("Milestone", data.milestone?.name ?: "None", plan(PlanKind.Milestone)) { FactSign(Icons.Milestone) }
+        if (all || data.release != null) FactRow("Release", data.release?.name ?: "None", plan(PlanKind.Release)) { FactSign(Icons.Release) }
+        if (all) FactRow("Type", data.kind.name, edit(Field.Kind)) { FactSign(Icons.Tasks) }
+        SheetRow(if (all) "Show less" else "Start, estimate, sprint and more", color = colors.accent) { all = !all }
     }
 }
 

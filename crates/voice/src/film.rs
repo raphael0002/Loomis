@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use domain::{Show, UserId};
@@ -19,6 +20,11 @@ use tokio::sync::{Notify, watch};
 
 pub(crate) mod camera;
 pub(crate) mod screen;
+pub(crate) mod sound;
+
+/// Who shares a screen looks at it anyway: what they see of it in the call changes less often than
+/// what the others get.
+const OWN_SCREEN: Duration = Duration::from_millis(66);
 
 /// Something that one person shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,9 +75,31 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+/// A picture as it was made, which can be on the graphics card. It is sent and shown at once.
+#[derive(Clone)]
+pub(crate) struct Shared(Arc<dyn VideoBuffer>);
+
+impl AsRef<dyn VideoBuffer> for Shared {
+    fn as_ref(&self) -> &(dyn VideoBuffer + 'static) {
+        &*self.0
+    }
+}
+
+impl From<BoxVideoBuffer> for Shared {
+    fn from(buffer: BoxVideoBuffer) -> Self {
+        Self(buffer.into())
+    }
+}
+
+impl From<I420Buffer> for Shared {
+    fn from(buffer: I420Buffer) -> Self {
+        Self(Arc::new(buffer))
+    }
+}
+
 /// A picture as it came, not unpacked yet: that is only done for those that are shown.
 pub struct Frame {
-    buffer: BoxVideoBuffer,
+    buffer: Shared,
     /// Phones send the picture as their camera is built in, and how to turn it.
     turned: VideoRotation,
     /// People know themselves from the mirror.
@@ -79,17 +107,17 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub(crate) const fn new(buffer: BoxVideoBuffer, turned: VideoRotation) -> Self {
+    pub(crate) fn new(buffer: BoxVideoBuffer, turned: VideoRotation) -> Self {
         Self {
-            buffer,
+            buffer: buffer.into(),
             turned,
             mirrored: false,
         }
     }
 
-    pub(crate) fn own(buffer: I420Buffer, mirrored: bool) -> Self {
+    pub(crate) fn own(buffer: impl Into<Shared>, mirrored: bool) -> Self {
         Self {
-            buffer: Box::new(buffer),
+            buffer: buffer.into(),
             turned: VideoRotation::VideoRotation0,
             mirrored,
         }
@@ -105,7 +133,7 @@ impl Frame {
 
     /// Its pixels, made smaller to fit into `room` if that is given. Takes a few milliseconds.
     pub fn picture(&self, room: Option<(u32, u32)>) -> Picture {
-        let mut buffer = self.buffer.to_i420();
+        let mut buffer = self.buffer.as_ref().to_i420();
         let size = (buffer.width(), buffer.height());
         let lies = matches!(
             self.turned,
@@ -216,6 +244,7 @@ pub(crate) struct Feed {
     to: OnceLock<NativeVideoSource>,
     /// Shows this person what they send: themselves as in a mirror, a screen as it is.
     mirror: Option<(Film, Pictures)>,
+    mirrored: Mutex<Option<Instant>>,
     /// How large the first picture was.
     pub(crate) size: watch::Sender<Option<(u32, u32)>>,
     ended: watch::Sender<Option<NotShown>>,
@@ -231,6 +260,7 @@ impl Feed {
             turn: AtomicU32::new(0),
             to: OnceLock::new(),
             mirror,
+            mirrored: Mutex::default(),
             size: watch::Sender::new(None),
             ended,
         };
@@ -253,25 +283,44 @@ impl Feed {
     }
 
     /// Whether to go on.
-    pub(crate) fn give(&self, buffer: I420Buffer) -> bool {
+    pub(crate) fn give(&self, buffer: impl Into<Shared>) -> bool {
+        self.give_at(buffer.into(), 0)
+    }
+
+    /// Gives a picture that was seen at `at` microseconds of a clock of its own, which makes it
+    /// move as evenly for the others; 0 for now.
+    pub(crate) fn give_at(&self, buffer: Shared, at: i64) -> bool {
         if self.is_stopped() {
             return false;
         }
-        let size = (buffer.width(), buffer.height());
+        let size = (buffer.as_ref().width(), buffer.as_ref().height());
         self.size.send_if_modified(|known| {
             let first = known.is_none();
             known.get_or_insert(size);
             first
         });
-        let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+        let mut frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+        frame.timestamp_us = at;
         if let Some(to) = self.to.get() {
             to.capture_frame(&frame);
         }
-        if let Some((film, pictures)) = &self.mirror {
+        if let Some((film, pictures)) = &self.mirror
+            && self.shows_own(film.show)
+        {
             let mirrored = film.show == Show::Camera;
             pictures.put(*film, Frame::own(frame.buffer, mirrored));
         }
         true
+    }
+
+    /// Whether the next picture is one that this person sees of their own.
+    fn shows_own(&self, show: Show) -> bool {
+        let mut last = self.mirrored.lock().unwrap_or_else(PoisonError::into_inner);
+        let shows = show == Show::Camera || last.is_none_or(|last| last.elapsed() >= OWN_SCREEN);
+        if shows {
+            *last = Some(Instant::now());
+        }
+        shows
     }
 
     pub(crate) fn is_stopped(&self) -> bool {

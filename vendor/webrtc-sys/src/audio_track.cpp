@@ -254,6 +254,12 @@ bool AudioTrackSource::InternalSource::remote() const {
 }
 
 const webrtc::AudioOptions AudioTrackSource::InternalSource::options() const {
+  // WebRTC applies the options of one source to the whole engine. This sound
+  // never passes its processing, so it must not turn it off for the microphone.
+  return {};
+}
+
+webrtc::AudioOptions AudioTrackSource::InternalSource::own_options() const {
   webrtc::MutexLock lock(&mutex_);
   return options_;
 }
@@ -289,7 +295,7 @@ AudioTrackSource::AudioTrackSource(AudioSourceOptions options,
           task_queue_factory)) {}
 
 AudioSourceOptions AudioTrackSource::audio_options() const {
-  return to_rust_audio_options(source_->options());
+  return to_rust_audio_options(source_->own_options());
 }
 
 void AudioTrackSource::set_audio_options(

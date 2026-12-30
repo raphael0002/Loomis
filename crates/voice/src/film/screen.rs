@@ -1,13 +1,16 @@
 //! The screens and windows of this computer.
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use livekit::webrtc::gpu_capturer::GpuCapturer;
 use livekit::webrtc::{
     desktop_capturer::{
         CaptureError, CaptureSource, DesktopCaptureSourceType, DesktopCapturer,
@@ -18,6 +21,8 @@ use livekit::webrtc::{
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+#[cfg(windows)]
+use super::Shared;
 use super::{Feed, Frame, NotShown, Picture, fit};
 
 /// How large the small pictures are from which one is chosen.
@@ -28,8 +33,16 @@ const LEAST: (u32, u32) = (120, 60);
 const SMALL_LIMIT: Duration = Duration::from_millis(400);
 /// Longer without any picture means that the computer does not let Loomis have it.
 const FIRST_LIMIT: Duration = Duration::from_secs(5);
+/// How many are looked at at a time for the small pictures.
+const EYES: usize = 4;
+/// Who has given no small picture after this long is listed without one.
+const SLOW: Duration = Duration::from_millis(1500);
 /// How long nothing is asked for while there is nothing.
 const PAUSE: Duration = Duration::from_millis(20);
+/// On a screen where nothing moves the last picture is sent again so often: it gets sharper each
+/// time, and whoever comes in has one at once.
+#[cfg(windows)]
+const AGAIN: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -57,28 +70,39 @@ pub struct Offer {
 /// What a shared screen is to be good at.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
-    /// Every letter can be read: 1440p, up to 30 pictures a second.
+    /// Every letter can be read: up to 2560 x 1600, up to 30 pictures a second.
     #[default]
     Text,
-    /// Movement is even: 1080p, up to 60 pictures a second.
+    /// Movement is even: up to 1920 x 1200, up to 60 pictures a second.
     Video,
 }
 
 impl Style {
     pub(crate) const fn size(self) -> (u32, u32) {
         match self {
-            Self::Text => (2560, 1440),
-            Self::Video => (1920, 1080),
+            // As they are on most computers: made smaller, letters lose their edges.
+            Self::Text => (2560, 1600),
+            Self::Video => (1920, 1200),
         }
     }
 
-    /// How many capturers take turns. On Windows each waits some 50 ms for the graphics card to hand
-    /// over a large picture, however fast the computer is; what a Mac has comes by itself.
-    const fn eyes(self) -> u32 {
+    /// How many capturers take turns where the graphics card does not keep the pictures. On Windows
+    /// each waits some 50 ms for it to hand over a large one, however fast the computer is; what a
+    /// Mac has comes by itself.
+    fn eyes(self) -> u32 {
         match self {
-            _ if !cfg!(windows) => 1,
+            _ if !cfg!(windows) || on_card() => 1,
             Self::Text => 2,
             Self::Video => 3,
+        }
+    }
+
+    /// Bits a second at most; what the connection does not carry is not sent.
+    pub(crate) fn most(self) -> u64 {
+        match (self, on_card()) {
+            (Self::Text, false) => 6_000_000,
+            (Self::Text, true) | (Self::Video, false) => 8_000_000,
+            (Self::Video, true) => 12_000_000,
         }
     }
 
@@ -90,8 +114,21 @@ impl Style {
     }
 }
 
-/// What can be shared: the screens at once by name and again with a picture, then the windows. Those
-/// of Loomis are not among them.
+/// Whether pictures stay on the graphics card from the screen to the packed video, which costs the
+/// processor next to nothing.
+#[cfg(windows)]
+pub(crate) fn on_card() -> bool {
+    GpuCapturer::is_supported()
+}
+
+/// Capturing and packing a Mac's screen is left to the system either way.
+#[cfg(not(windows))]
+pub(crate) const fn on_card() -> bool {
+    false
+}
+
+/// What can be shared: the screens at once by name, then all of it as soon as its picture is there.
+/// Those of Loomis are not among them.
 pub fn offers() -> UnboundedReceiver<Offer> {
     let (to, offers) = mpsc::unbounded_channel();
     let thread = thread::Builder::new().name("screens".to_owned());
@@ -101,29 +138,88 @@ pub fn offers() -> UnboundedReceiver<Offer> {
             .into_iter()
             .flat_map(|kind| list(kind).into_iter().map(move |found| (kind, found)))
             .collect();
-        let offer = |kind, found: &CaptureSource, picture| Offer {
-            source: Source {
-                kind,
-                id: found.id(),
-            },
-            title: found.title(),
-            picture,
+        let offer = |at: usize, picture| {
+            let (kind, found) = &found[at];
+            Offer {
+                source: Source {
+                    kind: *kind,
+                    id: found.id(),
+                },
+                title: found.title(),
+                picture,
+            }
         };
-        for (kind, found) in found.iter().filter(|(kind, _)| *kind == Kind::Screen) {
-            if to.send(offer(*kind, found, None)).is_err() {
+        let screens = found.iter().filter(|(kind, _)| *kind == Kind::Screen);
+        for at in 0..screens.count() {
+            if to.send(offer(at, None)).is_err() {
                 return;
             }
         }
-        for (kind, found) in found {
-            let Some(picture) = small(kind, &found) else {
-                continue;
-            };
-            if to.send(offer(kind, &found, Some(picture))).is_err() {
-                return;
-            }
-        }
+        let look = |(kind, found): &(Kind, CaptureSource)| small(*kind, found);
+        look_at(found.clone(), look, SLOW, |at, seen| match seen {
+            Seen::Nothing => true,
+            Seen::Picture(picture) => to.send(offer(at, Some(picture))).is_ok(),
+            Seen::Slow => to.send(offer(at, None)).is_ok(),
+        });
     });
     offers
+}
+
+/// What became of looking at one of them.
+enum Seen<T> {
+    Picture(T),
+    /// There is nothing to see in it.
+    Nothing,
+    /// It has not answered yet; its picture may still come.
+    Slow,
+}
+
+/// Looks at all of `found`, several at a time, and tells `then` of each by its place, until that is
+/// `false`. A program that does not answer keeps its own picture back and nobody else's: after
+/// `slow` it is told of without one, and after twice that nobody waits any more.
+fn look_at<S: Send + Sync + 'static, T: Send + 'static>(
+    found: Vec<S>,
+    look: impl Fn(&S) -> Option<T> + Copy + Send + 'static,
+    slow: Duration,
+    mut then: impl FnMut(usize, Seen<T>) -> bool,
+) {
+    let mut waits: BTreeSet<usize> = (0..found.len()).collect();
+    let (found, next) = (Arc::new(found), Arc::new(AtomicUsize::new(0)));
+    let (to, seen) = std::sync::mpsc::channel();
+    for _ in 0..EYES.min(found.len()) {
+        let (found, next, to) = (found.clone(), next.clone(), to.clone());
+        // One that could not begin leaves its work to the others.
+        let _ = thread::Builder::new()
+            .name("screen".to_owned())
+            .spawn(move || {
+                loop {
+                    let at = next.fetch_add(1, Ordering::AcqRel);
+                    let Some(one) = found.get(at) else {
+                        return;
+                    };
+                    if to.send((at, look(one))).is_err() {
+                        return;
+                    }
+                }
+            });
+    }
+    drop(to);
+    let begun = Instant::now();
+    for limit in [slow, slow * 2] {
+        while !waits.is_empty() {
+            let left = limit.saturating_sub(begun.elapsed());
+            let Ok((at, picture)) = seen.recv_timeout(left) else {
+                break;
+            };
+            waits.remove(&at);
+            if !then(at, picture.map_or(Seen::Nothing, Seen::Picture)) {
+                return;
+            }
+        }
+        if limit == slow && !waits.iter().all(|&at| then(at, Seen::Slow)) {
+            return;
+        }
+    }
 }
 
 fn capturer(kind: Kind) -> Option<DesktopCapturer> {
@@ -193,6 +289,26 @@ pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
         asked: AtomicU32::new(0),
         given: Mutex::new(0),
     });
+    // Asking for the first time takes a moment, and nobody who asks for a screen waits here.
+    let first = take.clone();
+    let thread = thread::Builder::new().name("screens".to_owned());
+    let started = thread.spawn(move || look(source, style, &first));
+    if started.is_err() {
+        feed.fail(NotShown::Refused);
+    }
+}
+
+fn look(source: Source, style: Style, take: &Arc<Take>) {
+    #[cfg(windows)]
+    if on_card()
+        && let Some(why) = follow(source, style, take)
+    {
+        if take.goes_on() {
+            take.feed.fail(why);
+        }
+        return;
+    }
+    let feed = &take.feed;
     for eye in 0..style.eyes() {
         let take = take.clone();
         let thread = thread::Builder::new().name("screen".to_owned());
@@ -206,6 +322,64 @@ pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
         if started.is_err() && eye == 0 {
             feed.fail(NotShown::Refused);
         }
+    }
+}
+
+/// Follows a screen or window on the graphics card, until it is over; `None` when that does not
+/// begin, which leaves the other way.
+#[cfg(windows)]
+fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
+    let there = list(source.kind);
+    if !there.iter().any(|found| found.id() == source.id) {
+        return Some(NotShown::Gone);
+    }
+    let is_window = source.kind == Kind::Window;
+    let mut capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate())?;
+    let step = Duration::from_secs(1) / style.rate();
+    let wait = u32::try_from(AGAIN.as_millis()).unwrap_or(u32::MAX);
+    let begun = Instant::now();
+    let mut last: Option<(Shared, i64, Instant)> = None;
+    let mut pace = Pace::new(step, begun);
+    while take.goes_on() {
+        if let Some(picture) = capturer.next(wait) {
+            let buffer = Shared::from(picture.buffer);
+            take.feed.give_at(buffer.clone(), picture.timestamp_us);
+            last = Some((buffer, picture.timestamp_us, Instant::now()));
+        } else if capturer.is_over() {
+            return Some(NotShown::Gone);
+        } else if let Some((buffer, at, since)) = &last {
+            let later = i64::try_from(since.elapsed().as_micros()).unwrap_or(0);
+            take.feed.give_at(buffer.clone(), at + later);
+        } else if begun.elapsed() > FIRST_LIMIT {
+            return Some(NotShown::Refused);
+        }
+        thread::sleep(pace.rest(Instant::now()));
+    }
+    Some(NotShown::Gone)
+}
+
+/// Spreads pictures evenly: a screen can have many more than are sent.
+#[cfg(windows)]
+struct Pace {
+    step: Duration,
+    due: Instant,
+}
+
+#[cfg(windows)]
+impl Pace {
+    const fn new(step: Duration, now: Instant) -> Self {
+        Self { step, due: now }
+    }
+
+    /// How long to look away after a picture that was given at `now`. A little less than until the
+    /// next is due, so that one which comes on time is not missed.
+    fn rest(&mut self, now: Instant) -> Duration {
+        self.due += self.step;
+        // After a break it begins again, instead of making up for what nobody saw.
+        if self.due < now {
+            self.due = now + self.step;
+        }
+        self.due.saturating_duration_since(now + self.step / 8)
     }
 }
 
@@ -273,7 +447,13 @@ fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32) -> NotShown {
         );
         capturer.capture_frame();
         if over.load(Ordering::Acquire) {
-            return NotShown::Gone;
+            // A screen that was listed a moment ago is not gone: the computer keeps it back.
+            let refused = source.kind == Kind::Screen && !take.has_begun();
+            return if refused {
+                NotShown::Refused
+            } else {
+                NotShown::Gone
+            };
         }
         if !take.has_begun() && begun.elapsed() > FIRST_LIMIT {
             return NotShown::Refused;

@@ -40,6 +40,7 @@ object Icons {
     val Send = stroke("M12 19V5M6 11l6-6l6 6", 2.3f)
     val Move = stroke("M5 12h14M13 6l6 6l-6 6", 2.2f)
     val Next = stroke("M9 6l6 6l-6 6", 2.2f)
+    val Before = stroke("M15 5l-7 7l7 7", 2f)
     val Down = stroke("M6 9l6 6l6-6", 2.2f)
     val Reports = stroke("M5 20v-6M12 20V5M19 20v-9")
     val Coins = stroke("M12 21a9 9 0 1 0 0-18a9 9 0 1 0 0 18zM15 9.2A3 2.2 0 0 0 12 7.5c-1.7 0-3 .9-3 2.2c0 3 6 1.6 6 4.6c0 1.3-1.3 2.2-3 2.2a3 2.2 0 0 1-3-1.7M12 6v1.5M12 16.5V18")
@@ -84,6 +85,15 @@ object Icons {
     val SoundOff = stroke("M11 5L6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6")
     val Headphones = stroke("M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3")
     val Invite = stroke("M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM2 21v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M19 8v6M22 11h-6")
+
+    val Mail = stroke("M4 5.5h16a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 17V7A1.5 1.5 0 0 1 4 5.5zM3 7.5l9 6l9-6")
+    val Shield = stroke("M12 3l7.5 3v5.5c0 4.5-3 7.8-7.5 9.5c-4.5-1.7-7.5-5-7.5-9.5V6z")
+    val Leave = stroke("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 16l4-4l-4-4M19 12H9")
+    val Touch = stroke("M8.5 4h7a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3.5 9v6M20.5 9v6")
+    val Refresh = stroke("M20 12a8 8 0 1 1-2.4-5.7L20 8.5M20 4v4.5h-4.5")
+    val Server = stroke("M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01")
+    val Filter = stroke("M4 6h16M7 12h10M10 18h4")
+    val Tag = stroke("M3 5v6l9.5 9.5l8-8L11 3H5a2 2 0 0 0-2 2zM7.5 7.5h.01")
 
     val Symbol = fill(SYMBOL, grid = 256f)
 }

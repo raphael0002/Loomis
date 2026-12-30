@@ -233,9 +233,12 @@ impl Workspace {
         };
         let found = picking.offers.iter().find(|offer| offer.source == source);
         let title = found.map_or_else(String::new, |offer| offer.title.to_string());
-        let style = self.calls.style;
+        let share = Share {
+            source,
+            style: self.calls.how.style,
+            sound: self.calls.sound.shares && self.calls.how.loud,
+        };
         self.close_choice(window, cx);
-        let share = Share { source, style };
         if self.calls.share.is_some() {
             self.share_other(share, &title, cx);
         } else {
@@ -418,7 +421,9 @@ pub(in crate::views) fn layer(
     let (label, width, body) = match &open.what {
         What::Screen(picking) => {
             let shared = this.calls.share.is_some();
-            let body = screens(picking, (this.calls.style, shared), &open.ends, &page, cx);
+            let loud = this.calls.sound.shares.then_some(this.calls.how.loud);
+            let how = (this.calls.how.style, loud, shared);
+            let body = screens(picking, how, &open.ends, &page, cx);
             ("Share your screen", SCREENS, body)
         }
         What::Camera(trying) => {
@@ -473,7 +478,7 @@ fn foot(page: &PageColors) -> Div {
 /// What can be shared, each with a small picture, and how it is sent.
 fn screens(
     picking: &Picking,
-    (style, shared): (Style, bool),
+    (style, loud, shared): (Style, Option<bool>, bool),
     ends: &kit::Ends,
     page: &PageColors,
     cx: &mut Context<Workspace>,
@@ -511,6 +516,7 @@ fn screens(
         .child(title(name, line, page))
         .child(tabs)
         .child(list)
+        .children(loud.map(|on| sound(picking.tab, on, page, cx)))
         .child(
             foot(page)
                 .child(quality(style, page, cx))
@@ -518,6 +524,49 @@ fn screens(
                 .child(cancel)
                 .child(share),
         )
+}
+
+/// Whether what it plays is shared as well.
+fn sound(tab: Kind, on: bool, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let what = match tab {
+        Kind::Window => "What this application plays. Nothing else is heard.",
+        Kind::Screen => "Everything your computer plays, but not the voices of this call.",
+    };
+    let turn = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
+        this.calls.how.loud = !this.calls.how.loud;
+        cx.notify();
+    };
+    let mark = if on { Icon::Voice } else { Icon::SpeakerOff };
+    div()
+        .flex_none()
+        .px(px(20.))
+        .py(px(12.))
+        .border_t_1()
+        .border_color(page.b1)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(ui::icon(mark, 18., page.mu))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Share sound"),
+                )
+                .child(div().text_size(px(12.5)).text_color(page.mu).child(what)),
+        )
+        .child(kit::switch(
+            "choose-sound",
+            "Share sound",
+            on,
+            page,
+            turn,
+            cx,
+        ))
 }
 
 /// What a kind of offer is called, and its test selector.
@@ -692,7 +741,7 @@ fn quality(style: Style, page: &PageColors, cx: &mut Context<Workspace>) -> Div 
             .active(|choice| choice.opacity(tokens::PRESSED))
             .focus_visible(|choice| choice.border_color(FOCUS_RING))
             .on_click(cx.listener(move |this: &mut Workspace, _, _, cx| {
-                this.calls.style = each;
+                this.calls.how.style = each;
                 cx.notify();
             }))
             .child(label)

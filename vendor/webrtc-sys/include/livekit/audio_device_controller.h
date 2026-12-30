@@ -56,6 +56,7 @@ class AudioDeviceController {
   bool init_playout() const;
   bool start_playout() const;
   bool playout_is_initialized() const;
+  bool keep_playout(bool keep) const;
 
   // Built-in audio processing
   bool builtin_aec_is_available() const;

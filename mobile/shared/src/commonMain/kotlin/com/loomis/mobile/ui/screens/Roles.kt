@@ -1,7 +1,6 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -45,20 +44,22 @@ import com.loomis.mobile.ui.model.Right
 import com.loomis.mobile.ui.model.Role
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
-import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.held
 import com.loomis.mobile.ui.parts.jsonSaver
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
@@ -143,12 +144,13 @@ internal fun RolesPage() {
         OfflineBanner()
         val shown = data ?: return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text("Roles", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
-                items(shown.roles, { it.id }) { role ->
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+                item("title") { Text("Roles", Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                itemsIndexed(shown.roles, { _, role -> role.id }) { at, role ->
                     val held = if (role.holders.isEmpty()) "Nobody has it" else count(role.holders.size, "person", "people")
-                    val row = moves().padding(horizontal = 8.dp)
-                    Box(row) { SheetRow(role.name, role.about, end = if (role.custom) "$held, custom" else held) { go.role(role.id) } }
+                    PanelRow(at, shown.roles.size, moves()) {
+                        SheetRow(role.name, role.about, end = if (role.custom) "$held, custom" else held, mark = { Tile(Icons.Shield) }) { go.role(role.id) }
+                    }
                 }
             }
         }
@@ -204,11 +206,12 @@ private fun RoleForm(role: Role, new: Boolean) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             RoleHead(role, new, draft) { draft = it }
             PARTS.forEach { (title, permissions) ->
-                Heading(title, Modifier.padding(top = 24.dp, bottom = 4.dp))
-                role.rights.filter { it.permission in permissions }.sortedBy { permissions.indexOf(it.permission) }.forEach { right ->
-                    RightRow(right, changed[right.permission] ?: right.level, role.guest && right.notForGuests, new || role.canEdit, { picking = right }) {
-                        haptics.toggle(it != Level.No)
-                        draft = draft.copy(changed = draft.changed + (right.permission to it))
+                Panel(title, Modifier.padding(top = 24.dp)) {
+                    role.rights.filter { it.permission in permissions }.sortedBy { permissions.indexOf(it.permission) }.forEach { right ->
+                        RightRow(right, changed[right.permission] ?: right.level, role.guest && right.notForGuests, new || role.canEdit, { picking = right }) {
+                            haptics.toggle(it != Level.No)
+                            draft = draft.copy(changed = draft.changed + (right.permission to it))
+                        }
                     }
                 }
             }
@@ -252,12 +255,13 @@ private fun RoleHead(role: Role, new: Boolean, draft: RoleDraft, onChange: (Role
 
 /** One right: a switch where there is only yes and no, otherwise a choice of how far it reaches. */
 @Composable
-private fun RightRow(right: Right, level: Level, never: Boolean, can: Boolean, onPick: () -> Unit, onSet: (Level) -> Unit) = Box(Modifier.layoutOut(12.dp)) {
+private fun RightRow(right: Right, level: Level, never: Boolean, can: Boolean, onPick: () -> Unit, onSet: (Level) -> Unit) {
     val open = can && !never && right.levels.size > 1
     val other = right.levels.singleOrNull { it != level }
     when {
         open && other != null && Level.No in right.levels -> SheetRow(right.permission.text, turned = level != Level.No) { onSet(other) }
-        open -> SheetRow(right.permission.text, level.words(right.permission), onClick = onPick)
-        else -> SheetRow(right.permission.text, if (never) "Not available for guests" else level.words(right.permission), onClick = null)
+        open -> SheetRow(right.permission.text, end = level.words(right.permission), onClick = onPick)
+        never -> SheetRow(right.permission.text, "Not available for guests", onClick = null)
+        else -> SheetRow(right.permission.text, end = level.words(right.permission), onClick = null)
     }
 }

@@ -71,9 +71,9 @@ Assert ((Running)[0].CommandLine -match '--profile check') 'with the same profil
 $whole = (Get-FileHash $Program).Hash
 Assert ((Get-FileHash $exe).Hash -eq $whole) 'and is the program that was built'
 
-Set-Content "$app\app.ico" 'broken'
+Set-Content "$app\loomis.ico" 'broken'
 Assert ((Install $Setup) -eq 0) 'the same version installs again'
-Assert ((Get-Item "$app\app.ico").Length -gt 1000) 'and puts a broken file back'
+Assert ((Get-Item "$app\loomis.ico").Length -gt 1000) 'and puts a broken file back'
 Assert ((Running).Count -eq 0) 'without opening Loomis'
 
 Assert ((Install $Newer) -eq 0) 'a newer version installs'

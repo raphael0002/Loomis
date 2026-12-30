@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +46,7 @@ import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
@@ -95,18 +96,20 @@ internal fun RatesPage() {
                         Quiet("What an hour of everyone costs and is billed at, in ${rates.currency}. A project can have its own.")
                     }
                 }
-                items(rates.people, key = { it.person.id }) { earner ->
+                itemsIndexed(rates.people, key = { _, one -> one.person.id }) { at, earner ->
                     val now = earner.now
                     val own = earner.rates.mapNotNull { it.project?.id }.distinct().size
-                    LinkRow(
-                        earner.person.name,
-                        now?.words() ?: "No rate yet",
-                        { sheets.show(if (earner.rates.isEmpty()) RateOver.One(earner.person.id, null) else RateOver.Of(earner.person.id)) },
-                        end = {
-                            if (own > 0) Quiet("+${count(own, "project")}", size = 13f)
-                            if (now == null) Dot(LoomisTheme.colors.warn.mark, size = 8.dp) else Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
-                        },
-                    ) { Avatar(earner.person, size = 36.dp) }
+                    PanelRow(at, rates.people.size, Modifier.padding(horizontal = 20.dp)) {
+                        LinkRow(
+                            earner.person.name,
+                            now?.words() ?: "No rate yet",
+                            { sheets.show(if (earner.rates.isEmpty()) RateOver.One(earner.person.id, null) else RateOver.Of(earner.person.id)) },
+                            end = {
+                                if (own > 0) Quiet("+${count(own, "project")}", size = 13f)
+                                if (now == null) Dot(LoomisTheme.colors.warn.mark, size = 8.dp) else Icon(Icons.Next, null, Modifier.size(15.dp), tint = LoomisTheme.colors.faint)
+                            },
+                        ) { Avatar(earner.person, size = 40.dp) }
+                    }
                 }
             }
         }

@@ -242,7 +242,8 @@ pub(super) fn screen_tile(
         if seat.me {
             over_own_screen(cx)
         } else {
-            over_screen(film, &title, cx)
+            let quiet = seat.loud.then(|| films.quiet.contains(&user));
+            over_screen(film, &title, quiet, cx)
         }
     });
     let label = if large == Some(spot) {
@@ -370,7 +371,21 @@ fn over_own_screen(cx: &mut Context<Workspace>) -> Div {
 }
 
 /// The corner of a screen: a window of its own for it, and putting it away.
-fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
+/// `quiet` is whether its sound is off here; `None` when it has none.
+fn over_screen(film: Film, title: &str, quiet: Option<bool>, cx: &mut Context<Workspace>) -> Div {
+    let hush = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.quiet_screen(film.who, cx);
+    };
+    let hush = quiet.map(|quiet| {
+        let (label, mark) = if quiet {
+            (format!("Turn on the sound of {title}"), Icon::SpeakerOff)
+        } else {
+            (format!("Turn off the sound of {title}"), Icon::Voice)
+        };
+        on_stage("call-tile-sound", label, hush, cx)
+            .px(px(8.))
+            .child(ui::icon(mark, 16., white().into()))
+    });
     let open = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
         this.open_theater(film, cx);
     };
@@ -389,6 +404,7 @@ fn over_screen(film: Film, title: &str, cx: &mut Context<Workspace>) -> Div {
         .right(px(8.))
         .flex()
         .gap(px(6.))
+        .children(hush)
         .child(open)
         .child(hide)
 }

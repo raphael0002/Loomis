@@ -1,11 +1,12 @@
 //! Labels, milestones, cycles, sub-issues and attachments as the UI reads them, and the optimistic
 //! effect of writing them.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use domain::{
-    AttachmentId, CycleId, CyclePhase, Day, IssueId, LabelId, LinkRule, MilestoneId, MilestoneKind,
-    ProjectId, RecurringId, SortKey, StatusCategory, held_days, issue_labels, milestone_about,
-    milestone_name, overlaps, phase, progress_step, running_since, unfinished,
+    AttachmentId, CountBy, CycleId, CyclePhase, Dated, Day, IssueId, LabelId, LinkRule,
+    MilestoneId, MilestoneKind, Period, ProjectId, RecurringId, SortKey, StatusCategory, held_days,
+    issue_labels, milestone_about, milestone_name, overlaps, phase, progress_step, running_since,
+    unfinished,
 };
 use protocol::{
     Assignee, AttachmentRow, CyclePatch, CycleRow, DependencyRow, IssuePatch, IssueRow, LabelRow,
@@ -291,6 +292,31 @@ impl Model {
                 state.is_none_or(|state| unfinished(state.category))
             })
             .map(|issue| issue.id)
+            .collect()
+    }
+
+    /// The project's tasks that belong in `period`, and those with a sub-task that does: a
+    /// sub-task shows inside its parent.
+    pub fn tasks_in(&self, project: ProjectId, period: Period, by: CountBy) -> HashSet<IssueId> {
+        let today = self.today();
+        let made = |issue: &IssueRow| {
+            let ms = issue.id.made_ms().unwrap_or_default();
+            self.moment_at(ms).0
+        };
+        self.issues()
+            .filter(|issue| issue.project == project)
+            .filter(|issue| {
+                let state = self.shown.states.get(&issue.state);
+                let task = Dated {
+                    start: issue.start,
+                    due: issue.due,
+                    made: made(issue),
+                    unfinished: state.is_none_or(|state| unfinished(state.category)),
+                };
+                period.shows(&task, by, today)
+            })
+            .flat_map(|issue| [Some(issue.id), issue.parent])
+            .flatten()
             .collect()
     }
 

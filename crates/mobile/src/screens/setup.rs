@@ -153,13 +153,19 @@ impl View<'_> {
                 at_ms: entry.at_ms,
                 left: entry.actor.is_some() && by.is_none(),
                 by,
+                kind: entry.kind,
+                app: entry.app_text(),
                 what: entry.what,
                 device: entry.device,
+                ip: entry.ip,
+                provider: entry.provider,
+                session: entry.session,
             }
         });
         AuditLog {
             entries: entries.collect(),
             more: page.more,
+            counts: page.counts,
         }
     }
 }

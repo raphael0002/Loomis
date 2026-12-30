@@ -142,6 +142,14 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   void set_playout_enabled(bool enabled);
   bool playout_enabled() const;
 
+  // Loomis: with it the loudspeaker runs for the whole call, also while nobody
+  // else sends a voice: the program's own sounds are played there, and the first
+  // word of whoever comes is not lost to a loudspeaker that starts. True when it
+  // runs.
+  bool KeepPlayout(bool keep);
+  // Stops it although it is kept, to change the device.
+  int32_t HaltPlayout();
+
   // ===========================================================================
   // AudioDeviceModule Interface
   // ===========================================================================
@@ -308,6 +316,7 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   bool recording_enabled_ RTC_GUARDED_BY(worker_thread_) = false;
   // When false (default), playout uses synthetic mode (internal task pumps audio)
   bool playout_enabled_ RTC_GUARDED_BY(worker_thread_) = false;
+  bool playout_kept_ RTC_GUARDED_BY(worker_thread_) = false;
 
   // Device selection made before the Platform ADM exists (it is created
   // lazily on first acquire), re-applied once it is created. Holds either a

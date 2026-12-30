@@ -5,7 +5,10 @@ use domain::{
 use protocol::{Assignee, Op, ProjectPatch, ProjectRow, RejectCode, Row};
 
 use super::{MutationError, Write, reject, visibility_only};
-use crate::db::{self, ProjectRecord};
+use crate::{
+    audit::Kind,
+    db::{self, ProjectRecord},
+};
 
 impl Write {
     pub(super) async fn project_op(&mut self, op: Op) -> Result<(), MutationError> {
@@ -102,6 +105,18 @@ impl Write {
         self.log_project(project).await
     }
 
+    /// For the audit log.
+    pub(super) async fn project_name(
+        &mut self,
+        project: ProjectId,
+    ) -> Result<String, MutationError> {
+        Ok(
+            sqlx::query_scalar!("SELECT name FROM projects WHERE id = $1", project.as_uuid())
+                .fetch_one(&mut *self.tx)
+                .await?,
+        )
+    }
+
     /// Hides the project, or brings it back; its tasks and time stay as they are.
     async fn archive_project(
         &mut self,
@@ -121,6 +136,10 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
+        let name = self.project_name(project).await?;
+        let done = if archived { "Archived" } else { "Brought back" };
+        self.audit(Kind::Work, &format!("{done} the project {name}"))
+            .await?;
         self.log_project(project).await
     }
 

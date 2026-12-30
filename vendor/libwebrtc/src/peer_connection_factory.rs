@@ -253,6 +253,8 @@ pub mod native {
 
         // Playout control (for device switching while active)
         fn stop_playout(&self) -> bool;
+        fn keep_playout(&self, keep: bool) -> bool;
+        fn play_own_sound(&self, samples: &[i16]) -> bool;
         fn init_playout(&self) -> bool;
         fn start_playout(&self) -> bool;
         fn playout_is_initialized(&self) -> bool;
@@ -359,6 +361,14 @@ pub mod native {
 
         fn stop_playout(&self) -> bool {
             self.handle.stop_playout()
+        }
+
+        fn keep_playout(&self, keep: bool) -> bool {
+            self.handle.keep_playout(keep)
+        }
+
+        fn play_own_sound(&self, samples: &[i16]) -> bool {
+            self.handle.play_own_sound(samples)
         }
 
         fn init_playout(&self) -> bool {

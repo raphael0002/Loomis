@@ -205,12 +205,15 @@ struct Sound {
     join: Box<dyn Fn(VoicePass, Setup) -> Call>,
     check: Box<dyn Fn(Setup) -> Check>,
     devices: Box<dyn Fn() -> oneshot::Receiver<Option<Devices>>>,
+    ready: Box<dyn FnMut(Way)>,
     play: Box<dyn FnMut(Noise, Way)>,
     ring: Box<dyn FnMut(Noise, Way) -> Option<Ringing>>,
     speak: Box<dyn FnMut(Vec<i16>, usize, Way) -> Speaking>,
     record: Box<dyn Fn(Option<String>) -> Recorder>,
     hold: Hold,
     offers: Box<dyn Fn() -> mpsc::UnboundedReceiver<Offer>>,
+    /// Whether a shared screen can have sound on this computer.
+    shares: bool,
     cameras: Arc<dyn Fn() -> Vec<Device> + Send + Sync>,
     preview: Box<dyn Fn(Film, Option<String>) -> Preview>,
 }
@@ -263,6 +266,13 @@ struct Testing {
     _follow: Task<()>,
 }
 
+/// How a screen is shared.
+struct How {
+    style: Style,
+    /// Whether what it plays is shared as well.
+    loud: bool,
+}
+
 pub(super) struct Calls {
     current: Option<Current>,
     /// The call that ended by itself, until that was read.
@@ -292,10 +302,12 @@ pub(super) struct Calls {
     /// The camera, running already on its way into the call.
     warm: Option<(Preview, Task<()>)>,
     /// How a screen was shared last.
-    style: Style,
+    how: How,
     shown: Shown,
     choosing: Option<Choosing>,
     theater: Option<Theater>,
+    /// Its window is on the way.
+    theater_opens: Option<Task<()>>,
     sound: Sound,
 }
 
@@ -303,6 +315,7 @@ impl Calls {
     pub(super) fn new() -> Self {
         let sounds = Rc::new(RefCell::new(Sounds::default()));
         let (rings, speaks) = (Rc::clone(&sounds), Rc::clone(&sounds));
+        let opens = Rc::clone(&sounds);
         Self {
             current: None,
             ended: None,
@@ -322,14 +335,23 @@ impl Calls {
             share: None,
             camera: None,
             warm: None,
-            style: Style::default(),
+            how: How {
+                style: Style::default(),
+                loud: true,
+            },
             shown: Shown::default(),
             choosing: None,
             theater: None,
+            theater_opens: None,
             sound: Sound {
                 join: Box::new(Call::join),
                 check: Box::new(Check::start),
                 devices: Box::new(voice::devices),
+                ready: Box::new(move |way| {
+                    if !cfg!(test) {
+                        opens.borrow_mut().ready(way);
+                    }
+                }),
                 play: Box::new(move |sound, way| {
                     if !cfg!(test) {
                         sounds.borrow_mut().play(sound, way);
@@ -355,6 +377,7 @@ impl Calls {
                 }),
                 hold: Box::new(TalkKey::take),
                 offers: Box::new(voice::offers),
+                shares: voice::shares_sound(),
                 cameras: Arc::new(voice::cameras),
                 preview: Box::new(Preview::start),
             },
@@ -451,15 +474,17 @@ impl Workspace {
 
     pub(super) fn leave_call(&mut self, cx: &mut Context<Self>) {
         self.stop_showing(cx);
-        if let Some(current) = self.calls.current.take() {
+        if let Some(mut current) = self.calls.current.take() {
+            // First: a sound within the call would end with it.
+            current.call = None;
+            if current.tries.began {
+                self.hear(Noise::Leave);
+            }
             self.stop_rings(current.channel);
             self.follow_waiting();
             self.engine.set_voice(None);
             self.forget_films(|_| true, cx);
             self.follow_talk_key(cx);
-            if current.tries.began {
-                self.hear(Noise::Leave);
-            }
             cx.notify();
         }
     }
@@ -503,8 +528,9 @@ impl Workspace {
             calls.muted = true;
         }
         let muted = calls.muted;
-        self.change_calls(|calls| calls.microphone_off = muted, cx);
+        // Before it is written down, which takes a moment.
         self.hear(if muted { Noise::Mute } else { Noise::Unmute });
+        self.change_calls(|calls| calls.microphone_off = muted, cx);
     }
 
     fn toggle_sound(&mut self, cx: &mut Context<Self>) {
@@ -649,6 +675,7 @@ impl Workspace {
             volumes: self.prefs.calls().volumes(),
             volume: Some(self.prefs.calls().volume),
             watched: self.watched(),
+            quiet_screens: self.quiet_screens(),
             screen: self.calls.share,
             camera: self.calls.camera.clone(),
         }
@@ -779,6 +806,8 @@ impl Workspace {
         self.engine.set_voice(None);
         match next {
             Next::Again(wait) => {
+                // A sound within the call would end with it.
+                current.call = None;
                 if lost {
                     self.hear(Noise::Lost);
                 }
