@@ -172,7 +172,7 @@ pub(super) static COMMANDS: [Command; 164] = [
     command!("Edit comment", EditComment, ["e"], scope: Comment, listed: false),
     command!("Delete comment", DeleteComment, ["shift-delete"], scope: Comment, listed: false),
     command!("Home", OpenHome, ["g h"], scope: Free, listed: true),
-    command!("Inbox", OpenInbox, ["g i"], scope: Free, listed: true),
+    command!("Notifications", OpenInbox, ["g i"], scope: Free, listed: true),
     command!("Chat", OpenChat, ["g c"], scope: Free, listed: true),
     command!("Decision log", OpenDecisions, ["g l"], scope: Free, listed: true),
     command!("My tasks", OpenMyIssues, ["g m"], scope: Free, listed: true),
@@ -273,7 +273,7 @@ const HEADINGS: [(&str, &[&str]); 6] = [
         "Go to",
         &[
             "Home",
-            "Inbox",
+            "Notifications",
             "Chat",
             "My tasks",
             "Timesheet",
@@ -390,7 +390,7 @@ impl Command {
         match self.scope {
             Scope::Anywhere | Scope::Free | Scope::Comment | Scope::Message => None,
             Scope::People => Some("In Settings"),
-            Scope::Inbox => Some("In Inbox"),
+            Scope::Inbox => Some("In Notifications"),
             Scope::Budget => Some("In Time & budget"),
             Scope::Insights => Some("In Insights"),
             Scope::Github => Some("In GitHub"),

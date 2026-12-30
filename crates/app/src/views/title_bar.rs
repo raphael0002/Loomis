@@ -810,8 +810,8 @@ fn theme_switch(focus: &FocusHandle, mode: Mode, t: &Tokens) -> impl IntoElement
 /// Opens the Inbox; a red dot while something is unread.
 fn bell(unread: usize, focus: &FocusHandle, t: &Tokens) -> impl IntoElement {
     let label = match unread {
-        0 => "Inbox".to_owned(),
-        n => format!("Inbox, {n} unread"),
+        0 => "Notifications".to_owned(),
+        n => format!("Notifications, {n} unread"),
     };
     let (hov, tx2) = (t.hov, t.tx2);
     focusable(div().id("bell"), focus)

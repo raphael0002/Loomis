@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use crate::scale::px;
 use client::{Connection, now_ms};
 use domain::{
-    Action, CommentId, IssueId, IssueType, Priority, REACTIONS, Reaction, Target, UserId, can,
-    can_delete_comment, can_edit_comment, comment_body,
+    Action, CommentId, IssueId, REACTIONS, Reaction, Target, UserId, can, can_delete_comment,
+    can_edit_comment, comment_body,
 };
 use gpui_kit::{
     AnyElement, Bounds, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
@@ -25,7 +25,7 @@ use gpui_kit::{
     prelude::*,
     relative,
 };
-use protocol::{ActivityField, ActivityRow, CommentRow, IssueRow, Op};
+use protocol::{CommentRow, IssueRow, Op};
 use uuid::Uuid;
 
 use super::{
@@ -33,7 +33,7 @@ use super::{
     confirm::{self, Question},
     emoji::{self, Closed, EmojiPicker, Picked, ToneSet},
     mention,
-    panel::{Aim, priority_label, type_label},
+    panel::Aim,
     picker::{Choice, Picker, Value},
     planning,
     sidebar::control,
@@ -758,7 +758,11 @@ pub(super) fn view(
     let activity = rows
         .into_iter()
         .filter_map(|row| {
-            let (who, did) = activity_text(model, row)?;
+            let did = model.told(row, planning::today())?;
+            let who = row.actor.map_or_else(
+                || "An integration".to_owned(),
+                |user| member_name(model, user),
+            );
             Some(Activity {
                 who,
                 did,
@@ -818,122 +822,6 @@ pub(super) fn ago(ms: i64) -> String {
         60..1_440 => format!("{}h ago", minutes / 60),
         _ => format!("{}d ago", minutes / 1_440),
     }
-}
-
-/// The same day twice says that only its time changed.
-fn due_change(old: Option<&str>, new: Option<&str>) -> String {
-    match new.and_then(|day| day.parse().ok()) {
-        Some(_) if new == old => "changed the time it is due".to_owned(),
-        Some(day) => format!(
-            "set the due date to {}",
-            planning::date_text(day, planning::today())
-        ),
-        None => "removed the due date".to_owned(),
-    }
-}
-
-/// ("Ada", "moved it from Todo to In progress"); `None` for fields from a newer server.
-fn activity_text(model: &client::Model, row: &ActivityRow) -> Option<(String, String)> {
-    let actor = row.actor.map_or_else(
-        || "An integration".to_owned(),
-        |user| member_name(model, user),
-    );
-    let (old, new) = (row.old.as_deref(), row.new.as_deref());
-    let state = |id: Option<&str>| {
-        model
-            .states()
-            .find(|state| Some(state.id.to_string().as_str()) == id)
-            .map_or_else(|| "a removed status".to_owned(), |s| s.name.clone())
-    };
-    let priority = |value: Option<&str>| {
-        value
-            .and_then(|n| n.parse::<u8>().ok())
-            .and_then(|n| Priority::try_from(n).ok())
-            .map_or("No priority", priority_label)
-    };
-    let kind = |value: Option<&str>| {
-        type_label(match value {
-            Some("bug") => IssueType::Bug,
-            Some("feature") => IssueType::Feature,
-            Some("improvement") => IssueType::Improvement,
-            _ => IssueType::Task,
-        })
-    };
-    let person = |value: Option<&str>| {
-        value
-            .and_then(|id| id.parse().ok())
-            .and_then(|user| model.member(user))
-            .map_or_else(|| "a former member".to_owned(), |m| m.name.clone())
-    };
-    let planned = |value: Option<&str>| {
-        value
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| model.milestone(id))
-    };
-    let did = match row.field {
-        ActivityField::Created => "created this task".to_owned(),
-        ActivityField::Title => format!("renamed it to “{}”", new.unwrap_or_default()),
-        ActivityField::Description => "edited the description".to_owned(),
-        ActivityField::State => format!("moved it from {} to {}", state(old), state(new)),
-        ActivityField::Priority => format!(
-            "changed priority from {} to {}",
-            priority(old),
-            priority(new)
-        ),
-        ActivityField::Type => format!("changed the type from {} to {}", kind(old), kind(new)),
-        ActivityField::Assignee if new.is_some() => format!("assigned {}", person(new)),
-        ActivityField::Assignee => format!("unassigned {}", person(old)),
-        ActivityField::Archived if new == Some("true") => "archived this task".to_owned(),
-        ActivityField::Archived => "restored this task".to_owned(),
-        ActivityField::Labels => {
-            let names: Vec<_> = new
-                .unwrap_or_default()
-                .split(',')
-                .filter_map(|id| id.parse().ok())
-                .filter_map(|id| model.label(id))
-                .map(|label| label.name.as_str())
-                .collect();
-            if names.is_empty() {
-                "removed the labels".to_owned()
-            } else {
-                format!("set the labels to {}", names.join(", "))
-            }
-        }
-        ActivityField::Parent => match new
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| model.issue(id))
-        {
-            Some(parent) => format!(
-                "made it a sub-task of {}",
-                planning::issue_key(model, parent)
-            ),
-            None => "removed the parent task".to_owned(),
-        },
-        ActivityField::Milestone => match planned(new) {
-            Some(milestone) => format!("moved it to the {} milestone", milestone.name),
-            None => "removed the milestone".to_owned(),
-        },
-        ActivityField::Release => match planned(new) {
-            Some(release) => format!("put it in the {} release", release.name),
-            None => "took it out of its release".to_owned(),
-        },
-        ActivityField::Cycle => match new
-            .and_then(|id| id.parse().ok())
-            .and_then(|id| model.cycle(id))
-        {
-            Some(cycle) if !cycle.name.is_empty() => format!("moved it to {}", cycle.name),
-            Some(cycle) if cycle.number > 0 => format!("moved it to Sprint {}", cycle.number),
-            Some(_) => "moved it to a new sprint".to_owned(),
-            None => "took it out of the sprint".to_owned(),
-        },
-        ActivityField::Due => due_change(old, new),
-        ActivityField::Estimate => match new.and_then(|points| points.parse().ok()) {
-            Some(points) => format!("estimated it at {}", planning::points_text(points)),
-            None => "removed the estimate".to_owned(),
-        },
-        ActivityField::Unknown => return None,
-    };
-    Some((actor, did))
 }
 
 fn note(id: &'static str, text: impl Into<SharedString>, p: &theme::Palette) -> Stateful<Div> {

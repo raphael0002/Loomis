@@ -152,9 +152,9 @@ fn unread_dot(p: &Palette) -> Div {
 const fn told(inbox: bool, chat: bool) -> [&'static str; 2] {
     [
         if inbox {
-            "Inbox, unread, G then I"
+            "Notifications, unread, G then I"
         } else {
-            "Inbox, G then I"
+            "Notifications, G then I"
         },
         if chat {
             "Chat, unread, G then C"

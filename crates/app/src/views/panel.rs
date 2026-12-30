@@ -33,6 +33,8 @@ use super::{
 };
 use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
 
+pub(super) use client::{priority_label, type_label};
+
 pub(super) struct Panel {
     pub(super) issue: IssueId,
     pub(super) scroll: ScrollHandle,
@@ -175,25 +177,6 @@ pub(super) const TYPES: [IssueType; 4] = [
     IssueType::Feature,
     IssueType::Improvement,
 ];
-
-pub(super) const fn priority_label(priority: Priority) -> &'static str {
-    match priority {
-        Priority::None => "No priority",
-        Priority::Urgent => "Urgent",
-        Priority::High => "High",
-        Priority::Medium => "Medium",
-        Priority::Low => "Low",
-    }
-}
-
-pub(super) const fn type_label(kind: IssueType) -> &'static str {
-    match kind {
-        IssueType::Task => "Task",
-        IssueType::Bug => "Bug",
-        IssueType::Feature => "Feature",
-        IssueType::Improvement => "Improvement",
-    }
-}
 
 impl Workspace {
     /// Whether the panel is drawn: open on an issue that still belongs to the shown project.

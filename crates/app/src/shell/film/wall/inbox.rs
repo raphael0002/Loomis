@@ -9,9 +9,9 @@ use crate::shell::film::{
 
 pub(super) fn inbox(tile: &mut Tile<'_, '_>, _: f32) {
     let page = tile.page;
-    tile.frame("Inbox", Some(3));
+    tile.frame("Notifications", Some(3));
     tile.fill(1, area(156., 23., 1., 262.), 0., page.b1);
-    tile.write(38., 32., (11., SemiBold), "Inbox", page.tx);
+    tile.write(38., 32., (11., SemiBold), "Notifications", page.tx);
     let threads = [
         ("Rohan Shrestha", rgb(TEAL), 0.85, true),
         ("Dev Karki", rgb(AMBER), 0.7, true),

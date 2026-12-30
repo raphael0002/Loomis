@@ -1,12 +1,12 @@
 //! Home's team trend: tasks finished, hours logged and money spent, week by week
 //! (`Dashboard.dc.html:140-160`), and the same weeks for the strip and the projects.
-use client::{Connection, Insights, InsightsOf};
+use client::{Connection, Insights, InsightsOf, insights::tasks_text};
 use domain::{Currency, Day, Money, ProjectId, axis_top, grouped, weekly_gains, weekly_totals};
 use gpui_kit::{AnyElement, Div, FocusHandle, Role, Stateful, Window, div, prelude::*};
 
 use super::{
     super::{Workspace, planning::date_text},
-    card, subtitle, tasks_text, title,
+    card, subtitle, title,
 };
 use crate::{
     components::{

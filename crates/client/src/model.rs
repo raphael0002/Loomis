@@ -42,6 +42,7 @@ mod search;
 mod status;
 mod thread;
 mod time;
+mod told;
 mod workspace;
 
 use chat::Hears;
@@ -56,6 +57,7 @@ pub(crate) use ring::Key as RingKey;
 pub use search::Hit;
 pub use thread::History;
 pub(crate) use thread::Page;
+pub use told::{MONTHS, date_text, issue_key, points_text, priority_label, type_label};
 pub use workspace::Makers;
 
 #[derive(Debug, Clone, Default)]
@@ -622,8 +624,12 @@ impl Model {
 
     /// [`Self::today`] and the minutes since its midnight.
     pub fn day_and_minute(&self) -> (Day, u16) {
-        let now = crate::now_ms();
-        let local = jiff::Timestamp::from_millisecond(now)
+        self.moment_at(crate::now_ms())
+    }
+
+    /// The workspace's day at `ms` since 1970, and the minutes since its midnight.
+    pub(crate) fn moment_at(&self, ms: i64) -> (Day, u16) {
+        let local = jiff::Timestamp::from_millisecond(ms)
             .and_then(|at| at.in_tz(self.time_zone()))
             .ok()
             .and_then(|at| {
@@ -635,7 +641,7 @@ impl Model {
                 let minute = u16::from(at.hour().unsigned_abs()) * 60;
                 Some((day, minute + u16::from(at.minute().unsigned_abs())))
             });
-        local.unwrap_or_else(|| (Day::from_ms(now), 0))
+        local.unwrap_or_else(|| (Day::from_ms(ms), 0))
     }
 
     /// The workspace's name and sign-in rules; `None` until a server that sends them did.
