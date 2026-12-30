@@ -63,9 +63,11 @@ counts() {
 # 1. Logical: exact counts.
 initdb --pgdata="$scratch/logical" --username=postgres --auth=trust --encoding=UTF8 --no-locale >/dev/null
 start "$scratch/logical"
-createdb "${connect[@]}" restored
-pg_restore "${connect[@]}" --dbname=restored --no-owner --no-privileges --exit-on-error \
-	"$latest/db.dump"
+# What the dump makes runs as someone who owns that database and nothing else.
+createuser "${connect[@]}" --no-superuser --no-createdb --no-createrole restorer
+createdb "${connect[@]}" --owner=restorer restored
+pg_restore -h "$host" -p "$port" -U restorer --dbname=restored --no-owner --no-privileges \
+	--exit-on-error "$latest/db.dump"
 if ! diff <(tr -d '\r' <"$latest/counts.txt") <(counts restored); then
 	echo "logical restore differs from the backup's counts" >&2
 	exit 1
@@ -78,12 +80,10 @@ physical="$scratch/physical"
 mkdir -p "$physical/pg_wal"
 tar -xz -C "$physical" <"$latest/base.tar.gz"
 tar -xz -C "$physical/pg_wal" <"$latest/pg_wal.tar.gz"
-# Debian keeps the configuration in /etc, outside the backup; the scratch cluster lends its own,
-# and its pg_hba.conf either way.
-if [[ ! -e $physical/postgresql.conf ]]; then cp "$scratch/logical/postgresql.conf" "$physical/"; fi
-cp "$scratch/logical/pg_hba.conf" "$scratch/logical/pg_ident.conf" "$physical/"
+# The scratch cluster lends its own configuration: a setting from the backup could name a command.
+cp "$scratch/logical/"{postgresql.conf,pg_hba.conf,pg_ident.conf} "$physical/"
 chmod 700 "$physical"
-echo "restore_command = 'cp \"$(native "$dir/wal")/%f\" \"%p\"'" >>"$physical/postgresql.auto.conf"
+echo "restore_command = 'cp \"$(native "$dir/wal")/%f\" \"%p\"'" >"$physical/postgresql.auto.conf"
 touch "$physical/recovery.signal"
 start "$physical"
 promoted=0
@@ -97,6 +97,10 @@ database=$(psql -X -At "${connect[@]}" -d postgres \
 	-c "SELECT datname FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1') LIMIT 1" | tr -d '\r')
 dumped=$(grep '^max_sync_id ' "$latest/counts.txt" | tr -d '\r' | cut -d' ' -f2)
 replayed=$(counts "$database" | grep '^max_sync_id ' | cut -d' ' -f2)
+# Names of tables stand in the same list, and bash runs what it finds in a number.
+for number in "$dumped" "$replayed"; do
+	[[ $number =~ ^[0-9]+$ ]] || { echo "the highest sync_id is not a number" >&2; exit 1; }
+done
 if ((replayed < dumped)); then
 	echo "replay reached sync_id $replayed, the dump had $dumped" >&2
 	exit 1

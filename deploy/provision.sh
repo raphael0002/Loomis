@@ -75,7 +75,8 @@ if [[ ! -e /etc/loomis/backup.env ]]; then
 	cat >/etc/loomis/backup.env <<'ENV'
 BACKUP_DIR=/srv/backups
 BACKUP_KEEP_DAYS=7
-# An rclone remote such as oci:loomis-backups, defined in /etc/loomis/rclone.conf.
+# An rclone remote such as sealed:, defined in /etc/loomis/rclone.conf. Make it one of the type
+# crypt, over a remote such as oci:loomis-backups: a backup holds everything everybody wrote.
 BACKUP_REMOTE=
 RCLONE_CONFIG=/etc/loomis/rclone.conf
 ENV
@@ -156,5 +157,6 @@ Provisioned. Still to do by hand:
      LOOMIS_PUBLIC_URL is https:// and that domain: invite links in mail start with it.
      ALERT_EMAIL is told when a backup, a restore test or WAL archiving fails; it needs the mail
      settings too. A whole VM that is down needs an outside uptime check on /healthz.
-  3. Optional off-site copy: define a remote in /etc/loomis/rclone.conf, set BACKUP_REMOTE.
+  3. Optional off-site copy: define a remote of the type crypt in /etc/loomis/rclone.conf, set
+     BACKUP_REMOTE. Keep its password somewhere else too: no backup can be read without it.
 NEXT

@@ -34,6 +34,7 @@ pg_basebackup --pgdata="$work" --format=tar --gzip --checkpoint=fast --label="lo
 psql -X -q -v ON_ERROR_STOP=1 <<SQL
 -- This session sits idle in its transaction while pg_dump runs, however long that takes.
 SET idle_in_transaction_session_timeout = 0;
+SET search_path = pg_catalog, pg_temp;
 BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv LOOMIS_SNAPSHOT :snapshot
@@ -60,6 +61,9 @@ if [[ -d $dir/wal ]]; then
 fi
 
 if [[ -n ${BACKUP_REMOTE:-} ]]; then
+	if ! rclone config show "${BACKUP_REMOTE%%:*}" | grep -q '^type *= *crypt'; then
+		echo "warning: $BACKUP_REMOTE is no crypt remote, so whoever reads that storage reads the backup" >&2
+	fi
 	# The bucket's lifecycle rule expires old objects; nothing is deleted remotely from here. That
 	# rule must leave files/ alone: each file is copied once, however long it is needed.
 	rclone copy "$dir/base/$stamp" "$BACKUP_REMOTE/base/$stamp"
