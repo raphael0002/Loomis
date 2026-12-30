@@ -539,7 +539,6 @@ fn row(this: &mut Workspace, task: &Task, line: &Line, cx: &mut Context<Workspac
     .children(edge(
         "row-edge",
         domain::urgency(task.priority, done, task.due, today()),
-        0.,
         line.p.mode,
     ))
     .when(middle, |row| row.child(kit::grip(line.focused, &page)))

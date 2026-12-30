@@ -434,7 +434,6 @@ fn row(
         .children(edge(
             "row-edge",
             domain::urgency(task.priority, task.done, task.due, now.0),
-            0.,
             p.mode,
         ))
         .child(spots::spot(Some(focus)))
@@ -770,8 +769,7 @@ impl Workspace {
             let model = self.engine.model();
             domain::start_state(&statuses(&model, project))
         });
-        let Some((state, sort_key)) = start.and_then(|s| Some((s, self.end_of(project, s)?)))
-        else {
+        let Some((state, sort_key)) = start.map(|s| (s, self.end_of(project, s))) else {
             self.show_toast(
                 "This project is still being set up. Try again in a moment.",
                 cx,

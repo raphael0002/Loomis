@@ -163,7 +163,9 @@ internal fun TasksData.lanes(): Lanes {
     fun status(task: Task, at: Int) = stages[at].states.find { it.project == task.project.id }?.state
     return Lanes(columns, today, ordered = false, ::status) { task, at ->
         val own = stages.indices.mapNotNull { i -> status(task, i)?.let { i to Column(it, emptyList()) } }
-        nextState(own.map { it.second }, own.indexOfFirst { it.first == at })
+        val here = own.indexOfFirst { it.first == at }
+        // Its project may not have the status it is held over.
+        if (here < 0) null else nextState(own.map { it.second }, here)
     }
 }
 
@@ -410,7 +412,7 @@ private fun TaskCard(task: Task, today: Int, next: State?, modifier: Modifier, o
     val (due, tint) = task.dueWord(today, done)
     val edge = if (task.pressing && !done) colors.priority(task.priority).copy(alpha = 0.5f) else colors.line
     Column(
-        modifier.fillMaxWidth().clip(Corners.Control).background(colors.card).urgent(task, done).border(1.dp, edge, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+        modifier.fillMaxWidth().clip(Corners.Control).background(colors.card).urgent(task, done, bar = false).border(1.dp, edge, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.fillMaxWidth().tap(onOpen, label = "Open")) {

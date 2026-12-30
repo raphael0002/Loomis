@@ -141,14 +141,15 @@ fun TaskRow(
     }
 }
 
-/** A bar down the left edge in the colour of the task's priority, and a wash from there while it presses. */
+/** A [bar] down the left edge in the colour of the task's priority, and a wash from there while it presses. */
 @Composable
-internal fun Modifier.urgent(task: Task, done: Boolean): Modifier {
+internal fun Modifier.urgent(task: Task, done: Boolean, bar: Boolean = true): Modifier {
     if (done || task.priority == Priority.None) return this
     val color = LoomisTheme.colors.priority(task.priority)
     val wash by animateFloatAsState(if (task.pressing) 0.13f else 0f, if (LocalReducedMotion.current) snap() else tween(300))
     return drawBehind {
         if (wash > 0f) drawRect(Brush.horizontalGradient(listOf(color.copy(alpha = wash), color.copy(alpha = 0f)), endX = size.width * 0.6f))
+        if (!bar) return@drawBehind
         val (wide, gap) = 4.dp.toPx() to 11.dp.toPx()
         // Half of it lies outside: its right side alone is round.
         drawRoundRect(color, Offset(-wide, gap), Size(wide * 2, size.height - gap * 2), CornerRadius(wide))

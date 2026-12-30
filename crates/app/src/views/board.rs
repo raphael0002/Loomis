@@ -15,9 +15,10 @@ use domain::{
     Urgency, UserId, WorkflowStateId, is_late, place,
 };
 use gpui_kit::{
-    Along, AnimationExt, AnyElement, Axis, Div, DragMoveEvent, FocusHandle, FontWeight,
-    HitboxBehavior, OngoingScroll, Pixels, Point, Rgba, Role, ScrollEvent, ScrollHandle,
-    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, canvas,
+    Along, AnimationExt, AnyElement, Axis, CursorStyle, Div, DragMoveEvent, FocusHandle,
+    FontWeight, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OngoingScroll, Pixels, Point, Rgba, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, UniformListScrollHandle, Window, canvas,
     component::{
         scroll::{Scrollbar, ScrollbarMode},
         tooltip::Tooltip,
@@ -50,6 +51,8 @@ const SLOT: f32 = CARD + 6.;
 const HEAD: f32 = 51.;
 /// The narrowest column, from the design's `minmax(230px, 1fr)`.
 const COLUMN: f32 = 230.;
+/// Between two columns.
+const GAP: f32 = 14.;
 
 /// A card's place on the board. What it says is read when it is drawn: a change to a board of
 /// thousands then costs the text of the few dozen cards in view.
@@ -299,8 +302,9 @@ struct Wheel {
 }
 
 /// What a scroll along `axis` moves. `column` is the column under the pointer when it has more
-/// cards than fit. It and `board` come with whether they can still go the way of the scroll.
-/// `held` is what the scroll under way has moved so far.
+/// cards than fit, with whether it can still go the way of the scroll. `board` says that a scroll
+/// up or down may take the board along where no such column is. `held` is what the scroll under
+/// way has moved so far.
 fn mover(axis: Axis, column: Option<(GroupKey, bool)>, board: bool, held: Option<Mover>) -> Mover {
     if axis == Axis::Horizontal {
         return Mover::Board;
@@ -318,6 +322,17 @@ fn mover(axis: Axis, column: Option<(GroupKey, bool)>, board: bool, held: Option
         _ => Mover::Page,
     }
 }
+
+/// A mouse button held down on the board, which then follows the mouse like a sheet of paper.
+struct Held {
+    button: MouseButton,
+    from: Point<Pixels>,
+    /// What it moves and where that was, once the mouse went far enough to tell.
+    moves: Option<(ScrollHandle, Axis, Point<Pixels>)>,
+}
+
+/// How far the mouse goes before the board follows. A card starts to be dragged sooner, and is.
+const SLACK: f32 = 4.;
 
 /// Where `by` takes `handle` along `axis`; `None` when it is at that end already.
 fn moved(handle: &ScrollHandle, axis: Axis, by: Pixels) -> Option<Point<Pixels>> {
@@ -337,6 +352,7 @@ pub(super) struct Board {
     across: ScrollHandle,
     pub(super) page: ScrollHandle,
     wheel: Wheel,
+    held: Option<Held>,
     cards: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First card on the board: the Tab stop while none is active.
@@ -366,6 +382,7 @@ impl Board {
             across: ScrollHandle::new(),
             page: ScrollHandle::new(),
             wheel: Wheel::default(),
+            held: None,
             cards: HashMap::new(),
             active: None,
             first: None,
@@ -377,7 +394,8 @@ impl Board {
         }
     }
 
-    /// The scroll of the column at `at` and that column, when it has more cards than fit.
+    /// The scroll of the column at `at` and that column, when it has more cards than fit. Its
+    /// head and the gap after it belong to it.
     fn long_column(&self, at: Point<Pixels>) -> Option<(GroupKey, ScrollHandle)> {
         self.columns
             .iter()
@@ -385,7 +403,8 @@ impl Board {
             .find_map(|column| {
                 let scroll = self.scrolls.get(&column.key)?.0.borrow();
                 let list = scroll.base_handle.bounds();
-                let over = (list.left()..list.right()).contains(&at.x) && at.y < list.bottom();
+                // The gap, and the column's edge on either side of it.
+                let over = (list.left()..list.right() + px(GAP + 2.)).contains(&at.x);
                 let long = scroll.base_handle.max_offset().y >= gpui_kit::px(1.);
                 (over && long).then(|| (column.key, scroll.base_handle.clone()))
             })
@@ -418,7 +437,10 @@ impl Board {
         let held = (self.wheel.held)
             .filter(|(_, along, last)| *along == axis && now.duration_since(*last) < PAUSE)
             .map(|(held, ..)| held);
-        let mover = mover(axis, under, room(&self.across, Axis::Horizontal), held);
+        // A Mac's fingers go any way they like; a wheel only turns up and down, and would take
+        // the board to where nobody sent it.
+        let board = cfg!(target_os = "macos") && room(&self.across, Axis::Horizontal);
+        let mover = mover(axis, under, board, held);
         self.wheel.held = Some((mover, axis, now));
         let (handle, axis) = match (mover, &column) {
             (Mover::Column(_), Some((_, scroll))) => (scroll, Axis::Vertical),
@@ -426,6 +448,36 @@ impl Board {
             (Mover::Board, _) => (&self.across, Axis::Horizontal),
         };
         let to = moved(handle, axis, by);
+        if let Some(to) = to {
+            handle.set_offset(to);
+        }
+        to.is_some()
+    }
+
+    /// Follows a mouse that was pressed on the board to `at`; returns whether anything moved.
+    fn pull(&mut self, at: Point<Pixels>) -> bool {
+        let Some(from) = self.held.as_ref().map(|held| held.from) else {
+            return false;
+        };
+        let by = at - from;
+        let column = self.long_column(from);
+        let Some(held) = &mut self.held else {
+            return false;
+        };
+        if held.moves.is_none() && by.x.abs().max(by.y.abs()) >= px(SLACK) {
+            let (handle, axis) = match column {
+                _ if by.x.abs() > by.y.abs() => (self.across.clone(), Axis::Horizontal),
+                Some((_, scroll)) => (scroll, Axis::Vertical),
+                None => (self.page.clone(), Axis::Vertical),
+            };
+            let was = handle.offset();
+            held.moves = Some((handle, axis, was));
+        }
+        let Some((handle, axis, was)) = &held.moves else {
+            return false;
+        };
+        let so_far = handle.offset().along(*axis) - was.along(*axis);
+        let to = moved(handle, *axis, by.along(*axis) - so_far);
         if let Some(to) = to {
             handle.set_offset(to);
         }
@@ -980,7 +1032,7 @@ impl Board {
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
         .map(|card| super::list::with_issue_menu(card, id, &focus, |this, id| this.board.active = Some(id), cx))
-        .children(priority::edge("card-edge", card.urgency, 11., p.mode))
+        .children(priority::wash("card-wash", card.urgency, 11., p.mode))
         .child(card_body(card, row, p))
         .child(card_footer(card, row, p))
         .into_any_element()
@@ -1071,8 +1123,113 @@ fn wheel_layer(cx: &Context<Workspace>) -> impl IntoElement {
     .size_full()
 }
 
+/// Moves the board with a mouse held down on an empty place, or with the middle button anywhere.
+/// It lies under the columns, so a card in hand and a press on a button come first.
+fn paper(board: &Board, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let follows = (board.held.as_ref()).is_some_and(|held| held.moves.is_some());
+    let this = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            if follows {
+                window.set_window_cursor_style(CursorStyle::ClosedHand);
+            }
+            let board = this.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                let holds = matches!(event.button, MouseButton::Left | MouseButton::Middle);
+                if !phase.bubble() || !holds || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let held = Held {
+                    button: event.button,
+                    from: event.position,
+                    moves: None,
+                };
+                let _ = board.update(cx, |this, _| this.board.held = Some(held));
+            });
+            let board = this.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let _ = board.update(cx, |this, cx| {
+                    let Some(held) = &this.board.held else {
+                        return;
+                    };
+                    if event.pressed_button != Some(held.button) || cx.has_active_drag() {
+                        this.board.held = None;
+                        cx.notify();
+                    } else if this.board.pull(event.position) {
+                        cx.notify();
+                    }
+                });
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if this.board.held.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+/// `page` with the board at its end. The bar that moves the board sideways stands at the foot of
+/// the page's view, so it is in reach while a short window shows only the board's top.
+pub(super) fn under(
+    page: Stateful<Div>,
+    this: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let colors = tokens::page(theme::palette(cx).mode);
+    let page = page
+        .size_full()
+        .track_scroll(&this.board.page)
+        .child(body(this, cx));
+    let bar = Scrollbar::horizontal(&this.board.across)
+        .id("board-sideways")
+        // Of the page, not of the columns it moves.
+        .viewport_from_layout()
+        .mode(ScrollbarMode::Always)
+        .styles(|bar| {
+            bar.track(|track| track.width(px(BAR)))
+                .track_hover(|track| track.bg(colors.col.into()))
+                .track_active(|track| track.bg(colors.col.into()))
+                .thumb(|thumb| {
+                    let inset = px((BAR - BAR_THUMB) / 2.);
+                    thumb
+                        .width(px(BAR_THUMB))
+                        .inset(inset)
+                        .radius(px(BAR_THUMB / 2.))
+                        .min_length(px(64.))
+                })
+        });
+    div()
+        .id("board-page")
+        .relative()
+        .flex_1()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(page)
+        .child(div().absolute().inset_0().child(bar))
+}
+
+/// The bar under the board: the strip that takes the mouse, and what is seen of it.
+const BAR: f32 = 20.;
+const BAR_THUMB: f32 = 10.;
+
 /// The columns, side by side; the board scrolls sideways when they do not fit.
-pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let p = theme::palette(cx);
     // A drag that ended outside every column leaves no gap behind.
     if !cx.has_active_drag() {
@@ -1089,24 +1246,20 @@ pub(super) fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .size_full()
         .flex()
         .items_start()
-        .gap(px(14.))
+        .gap(px(GAP))
         .px(px(28.))
         .pt(px(2.))
         .pb(px(32.))
         .overflow_x_scroll()
         .track_scroll(across)
         .children(columns);
-    // In the empty strip under the columns; it draws nothing when they fit.
-    let bar = Scrollbar::horizontal(across)
-        .id("board-sideways")
-        .mode(ScrollbarMode::Always);
     div()
         .relative()
         .flex_1()
         .min_h(px(super::list::BODY_MIN))
         .min_w_0()
+        .child(paper(&this.board, cx))
         .child(row)
-        .child(bar)
         // Last: what is painted last hears of the wheel first. An open menu comes before it.
         .child(wheel_layer(cx))
         .into_any_element()
@@ -1130,6 +1283,7 @@ fn column(
     let scroll = board.scrolls.get(&column.key).cloned().unwrap_or_default();
     let body = div()
         .id(("column-body", index))
+        .relative()
         .debug_selector(|| format!("column-{name}"))
         .role(Role::List)
         .aria_label(format!("{}, {count}", column.name))
@@ -1149,6 +1303,16 @@ fn column(
             )
             .track_scroll(&scroll)
             .size_full(),
+        )
+        // In the room beside the cards; it draws nothing while they all fit.
+        .child(
+            Scrollbar::vertical(&scroll)
+                .id(("column-bar", index))
+                .mode(ScrollbarMode::Always)
+                .styles(|bar| {
+                    bar.track(|track| track.width(px(6.)))
+                        .thumb(|thumb| thumb.width(px(4.)).inset(px(1.)).radius(px(2.)))
+                }),
         )
     };
     let head = column_head(this, index, p, cx);

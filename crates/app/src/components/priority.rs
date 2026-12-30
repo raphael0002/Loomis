@@ -93,10 +93,24 @@ pub(crate) fn frame(urgency: Option<Urgency>, mode: Mode) -> Option<(Rgba, Rgba)
     Some((mark.opacity(0.45), mark.opacity(0.8)))
 }
 
-/// The bar down a task's left edge in its priority's colour. While the task presses a wash of the
-/// colour runs in from there, and comes and goes softly as that changes. It lies under what the
-/// row or card shows, whose corners are `round`.
-pub(crate) fn edge(
+/// The bar down a row's left edge in its priority's colour, and the `wash` from there.
+pub(crate) fn edge(id: impl Into<ElementId>, urgency: Option<Urgency>, mode: Mode) -> Option<Div> {
+    let (_, mark, _) = look(urgency?.level, mode)?;
+    let bar = div()
+        .debug_selector(|| "priority-bar".to_owned())
+        .absolute()
+        .left_0()
+        .top(px(9.))
+        .bottom(px(9.))
+        .w(px(3.))
+        .rounded_r(px(3.))
+        .bg(mark);
+    Some(wash(id, urgency, 0., mode)?.child(bar))
+}
+
+/// While a task presses, a wash of its priority's colour runs in from the left, and comes and goes
+/// softly as that changes. It lies under what the row or card shows, whose corners are `round`.
+pub(crate) fn wash(
     id: impl Into<ElementId>,
     urgency: Option<Urgency>,
     round: f32,
@@ -128,17 +142,7 @@ pub(crate) fn edge(
             .debug_selector(move || format!("edge-{name}-{state}"))
             .absolute()
             .inset_0()
-            .child(wash)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(9.))
-                    .bottom(px(9.))
-                    .w(px(3.))
-                    .rounded_r(px(3.))
-                    .bg(mark),
-            ),
+            .child(wash),
     )
 }
 
