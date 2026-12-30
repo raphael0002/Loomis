@@ -310,6 +310,11 @@ sealed interface Call {
     @SerialName("SignOutMember")
     data class SignOutMember(val user: String) : Call
 
+    /** For someone who lost their phone and the spare codes. */
+    @Serializable
+    @SerialName("ResetSecondStep")
+    data class ResetSecondStep(val user: String) : Call
+
     /** Replies with [com.loomis.mobile.ui.model.Addressed]. */
     @Serializable
     @SerialName("CheckAddresses")

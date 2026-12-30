@@ -1,8 +1,8 @@
 //! The settings: this person's own, the workspace's, who may sign in, and what else posts there.
 use client::{Model, hook_host};
 use domain::{
-    Action, Actor, IDLE_DAYS, Permission, Target, Visibility, WorkspaceRole, allowed, can,
-    can_create_workspace, can_keep_only, can_run_workspace, can_set_week_hours,
+    Action, Actor, IDLE_DAYS, Permission, SESSION_DAYS, Target, Visibility, WorkspaceRole, allowed,
+    can, can_create_workspace, can_keep_only, can_run_workspace, can_set_week_hours,
 };
 use protocol::{AuditPage, Provider, WebhookKind};
 
@@ -111,6 +111,10 @@ impl View<'_> {
             ways: ways.into(),
             idle_days: row.idle_days,
             idle_choices: IDLE_DAYS.into(),
+            session_days: row.session_days,
+            session_choices: SESSION_DAYS.into(),
+            domains: row.email_domains.clone(),
+            second_step: row.second_step,
         })
     }
 

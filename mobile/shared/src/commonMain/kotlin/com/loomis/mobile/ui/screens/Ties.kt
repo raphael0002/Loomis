@@ -72,8 +72,11 @@ internal fun TieSheet(task: Task, parent: Task?, onClosed: () -> Unit) {
     Sheet("Link ${task.key} to another task", onClosed) {
         SheetRows {
             SheetRow("It is part of", if (parent == null) "It becomes a step of that task" else "Now a step of ${parent.key}", mark = { TieMark(Icons.Tasks) }) { tie = Tie.Parent }
-            SheetRow("It waits for", "It can only start once that one is done", mark = { TieMark(Icons.Clock) }) { tie = Tie.WaitsFor }
-            SheetRow("It holds up", "That one can only start once this is done", mark = { TieMark(Icons.Lock) }) { tie = Tie.Blocks }
+            // What waits for what is the plan, as on the timeline.
+            if (task.canPlan) {
+                SheetRow("It waits for", "It can only start once that one is done", mark = { TieMark(Icons.Clock) }) { tie = Tie.WaitsFor }
+                SheetRow("It holds up", "That one can only start once this is done", mark = { TieMark(Icons.Lock) }) { tie = Tie.Blocks }
+            }
         }
     }
 }

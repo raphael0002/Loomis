@@ -7,7 +7,9 @@ use std::{
 };
 
 use client::{Connection, UploadError};
-use client::{FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES};
+use client::{
+    FileError, FilePart, FileSource, Going, Job, NewFile, Seen, SoFar, TEXT_SHOWN_BYTES, saved_name,
+};
 use domain::{
     AttachmentId, CopySize, FILE_HEAD, FILE_MAX_BYTES, MessageId, disk_name, file_text, is_program,
     opens_outside,
@@ -80,7 +82,7 @@ impl Desk {
                 name,
                 folder,
                 outside,
-            } => self.save_file(id, file, name, Path::new(&folder), outside),
+            } => self.save_file(id, file, &name, Path::new(&folder), outside),
             _ => Err(UNEXPECTED.into()),
         }
         .err()
@@ -294,15 +296,21 @@ impl Desk {
         &self,
         id: i64,
         file: AttachmentId,
-        name: String,
+        name: &str,
         folder: &Path,
         outside: bool,
     ) -> Result<(), String> {
+        // The name the phone goes by is the one that is checked.
+        let name = if outside {
+            disk_name(name)
+        } else {
+            saved_name(name)
+        };
         if outside && !opens_outside(&name, &[]) {
             return Err(not_opened(&FileError::Program));
         }
         fs::create_dir_all(folder).map_err(|error| not_opened(&error.into()))?;
-        let path = folder.join(disk_name(&name));
+        let path = folder.join(&name);
         let to = path.clone();
         self.await_file(
             id,

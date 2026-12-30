@@ -12,5 +12,5 @@ mod smile;
 mod vault;
 mod writes;
 
-pub use app::{App, GoogleSheet, Host};
+pub use app::{App, GoogleSheet, Host, NoAnswer};
 pub use message::*;

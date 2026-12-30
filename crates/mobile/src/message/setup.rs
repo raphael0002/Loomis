@@ -1,7 +1,7 @@
 //! The settings: this person's own, the workspace's, who may sign in, and what else posts there.
 use client::Makers;
 use domain::{Day, ProjectId, UserId, WebhookId};
-use protocol::{AuditCount, AuditKind, Provider, WebhookKind};
+use protocol::{AuditCount, AuditKind, Provider, Secret, WebhookKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -52,6 +52,34 @@ pub enum Setup {
         #[serde(default)]
         days: Option<u16>,
     },
+    /// How many days after they signed in people have to do so again; never without one.
+    SetSessionDays {
+        #[serde(default)]
+        days: Option<u16>,
+    },
+    /// Lets in only addresses of the domains in `text`, split by commas or spaces; all of them
+    /// without one.
+    SetDomains {
+        text: String,
+    },
+    AskSecondStep {
+        on: bool,
+    },
+    /// Has everybody sign in again for this workspace, whoever asks for it too.
+    SignEverybodyOut,
+    /// Replies with this person's own `protocol::SecondStep`.
+    SecondStep,
+    /// Replies with a new `SecondStepSecret`, which counts from its first right code on.
+    BeginSecondStep,
+    /// Replies with `SecondStepCodes`: the first right code of all brings the spare ones.
+    PassSecondStep {
+        code: Secret,
+    },
+    EndSecondStep {
+        code: Secret,
+    },
+    /// Ends this sign-in and shows where to sign in, which leads back to this workspace.
+    SignInAgain,
     /// Makes a workspace and opens it.
     MakeWorkspace {
         name: String,
@@ -214,6 +242,12 @@ pub struct SecurityData {
     pub idle_days: Option<u16>,
     /// The days one can choose, besides never.
     pub idle_choices: Vec<u16>,
+    pub session_days: Option<u16>,
+    pub session_choices: Vec<u16>,
+    /// The only domains whose addresses get in; none for all.
+    pub domains: Vec<String>,
+    /// Whether everybody needs a second step.
+    pub second_step: bool,
 }
 
 /// A way to sign in.

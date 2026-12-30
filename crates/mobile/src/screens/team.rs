@@ -2,8 +2,8 @@
 use domain::{
     Actor, FinanceDenied, Held, MembershipStatus, Permission, ProjectRole, Rights, RoleId,
     RoleKind, UserId, allowed, can_change_role, can_invite, can_invite_as, can_lead,
-    can_manage_member, can_save_role, can_set_lead, can_set_project_role, company_domain,
-    finance_denied, invite_email,
+    can_manage_member, can_reset_second_step, can_save_role, can_set_lead, can_set_project_role,
+    company_domain, finance_denied, invite_email,
 };
 use protocol::{MemberRow, RoleRow};
 
@@ -153,6 +153,17 @@ impl View<'_> {
             finance_fixed: self.finance_fixed(&me, row),
             suspended: row.status == MembershipStatus::Archived,
             can_manage: can_manage_member(&me, &now, user),
+            can_reset_step: self.resets_step(row),
+        })
+    }
+
+    /// Whether this person may take the member's second step away. Only the server knows whether it
+    /// counts in another workspace too, where it stays.
+    pub(crate) fn resets_step(&self, member: &MemberRow) -> bool {
+        let asked = self.model.workspace().is_some_and(|row| row.second_step);
+        self.model.actor(None).is_some_and(|me| {
+            can_manage_member(&me, &self.model.held(member), member.user)
+                && can_reset_second_step(&me, member.user == self.model.me(), asked, false)
         })
     }
 

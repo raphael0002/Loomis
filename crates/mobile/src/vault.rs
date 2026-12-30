@@ -54,6 +54,7 @@ impl CredentialApi for Secret {
     fn get_secret(&self) -> Result<Vec<u8>> {
         self.host
             .secret(&self.key)
+            .map_err(|_| Error::NoStorageAccess("the phone did not open its safe".into()))?
             .map(String::into_bytes)
             .ok_or(Error::NoEntry)
     }

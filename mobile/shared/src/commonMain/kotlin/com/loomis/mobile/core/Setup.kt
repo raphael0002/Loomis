@@ -59,6 +59,49 @@ sealed interface Setup : Call {
     @SerialName("SetIdle")
     data class SetIdle(val days: Int? = null) : Setup
 
+    /** How many [days] after they signed in people have to do so again; never without one. */
+    @Serializable
+    @SerialName("SetSessionDays")
+    data class SetSessionDays(val days: Int? = null) : Setup
+
+    /** Lets in only addresses of the domains in [text], split by commas or spaces; all of them without one. */
+    @Serializable
+    @SerialName("SetDomains")
+    data class SetDomains(val text: String) : Setup
+
+    @Serializable
+    @SerialName("AskSecondStep")
+    data class AskSecondStep(val on: Boolean) : Setup
+
+    /** Has everybody sign in again for this workspace, whoever asks for it too. */
+    @Serializable
+    @SerialName("SignEverybodyOut")
+    data object SignEverybodyOut : Setup
+
+    /** Replies with this person's own [SecondStep][com.loomis.mobile.ui.model.SecondStep]. */
+    @Serializable
+    @SerialName("SecondStep")
+    data object SecondStep : Setup
+
+    /** Replies with a new [SecondStepSecret][com.loomis.mobile.ui.model.SecondStepSecret], which counts from its first right code on. */
+    @Serializable
+    @SerialName("BeginSecondStep")
+    data object BeginSecondStep : Setup
+
+    /** Replies with [SecondStepCodes][com.loomis.mobile.ui.model.SecondStepCodes]: the first right code of all brings the spare ones. */
+    @Serializable
+    @SerialName("PassSecondStep")
+    data class PassSecondStep(val code: String) : Setup
+
+    @Serializable
+    @SerialName("EndSecondStep")
+    data class EndSecondStep(val code: String) : Setup
+
+    /** Ends this sign-in and shows where to sign in, which leads back to this workspace. */
+    @Serializable
+    @SerialName("SignInAgain")
+    data object SignInAgain : Setup
+
     /** Makes a workspace and opens it. */
     @Serializable
     @SerialName("MakeWorkspace")

@@ -50,7 +50,7 @@ pub(super) fn moved(model: &Model, view: &View, call: &Call) -> Result<Vec<Op>, 
             vec![Op::MoveIssue {
                 id,
                 state,
-                sort_key: end_of(view, state)?,
+                sort_key: end_of(view, state),
             }]
         }
         _ => return Err(UNEXPECTED.into()),
@@ -71,8 +71,8 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             vec![Op::ArchiveComment { id, archived: true }]
         }
         Call::WaitFor { task, other, on } => {
-            let waits = permit(model, view, task, Action::EditIssue)?;
-            let first = permit(model, view, other, Action::EditIssue)?;
+            let waits = permit(model, view, task, Action::PlanTimeline)?;
+            let first = permit(model, view, other, Action::PlanTimeline)?;
             if on == model.blockers(task).contains(&other) {
                 return Ok(Vec::new());
             }

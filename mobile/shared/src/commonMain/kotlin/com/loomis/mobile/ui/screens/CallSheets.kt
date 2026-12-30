@@ -430,7 +430,7 @@ private fun KeepOutSheet(data: PersonData, step: Deed, onClosed: () -> Unit) {
         Deed.Ban -> Triple("Ban $name from this channel", "They leave the channel and its call, and can’t read or join it until you lift the ban.", "Ban")
         Deed.Suspend -> Triple(
             "Suspend $name",
-            "They are signed out straight away and can’t sign in, and scripts that use their API tokens stop for good. Their tasks and time stay. You can let them back in later.",
+            "They are signed out straight away and can’t sign in, and their API keys stop for good. Their tasks and time stay. You can let them back in later.",
             "Suspend",
         )
         else -> Triple(

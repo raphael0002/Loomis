@@ -7,7 +7,7 @@ use domain::{
 use protocol::{IssueRow, Op};
 use uuid::Uuid;
 
-use super::{GONE, NO_DATES, NOT_ALLOWED, UNEXPECTED, dates_allowed, patch, permit, sentence};
+use super::{GONE, NO_DATES, NOT_ALLOWED, UNEXPECTED, dates_allowed, patch, permit};
 use crate::{
     message::{Call, GroupBy, TaskChange, TasksTo},
     screens::View,
@@ -96,7 +96,7 @@ fn moves(model: &Model, view: &View, ids: &[IssueId], to: TasksTo) -> Result<Vec
             Some(at) => Some(ends.swap_remove(at).1),
             None => view.column(state).last().map(|row| row.sort_key.clone()),
         };
-        let sort_key = SortKey::between(last.as_ref(), None).map_err(sentence)?;
+        let sort_key = SortKey::after(last.as_ref());
         ends.push((state, sort_key.clone()));
         ops.push(Op::MoveIssue {
             id: row.id,

@@ -639,6 +639,8 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
             when (val sheet = sheets.open) {
                 null -> Unit
                 Over.Email -> EmailSheet(closed)
+                is Over.SecondStep -> SecondStepSheet(sheet.pass, closed)
+                Over.SignInAgain -> SignInAgainSheet(closed)
                 is Over.Portrait -> PortraitSheet(sheet.workspace, closed)
                 Over.OwnEmoji -> OwnEmojiSheet(closed)
                 Over.Status -> StatusSheet(closed)
