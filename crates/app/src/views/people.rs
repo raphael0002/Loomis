@@ -38,7 +38,7 @@ use gpui_kit::{
     prelude::*,
     transparent_black,
 };
-use protocol::{EmailChoices, InviteLink, Op, SessionRow};
+use protocol::{EmailChoices, InviteLink, Op, SecondStep, SessionRow};
 use uuid::Uuid;
 
 use super::workspaces::NameField;
@@ -90,6 +90,8 @@ enum Open {
     Zoom,
     /// When an unused sign-in ends.
     Idle,
+    /// When everybody signs in again.
+    Again,
     /// The microphones or the loudspeakers.
     Sound(Line),
     /// Whose calls ring.
@@ -121,6 +123,8 @@ pub(super) struct People {
     log: Log,
     storage: Storage,
     devices: Asked<Vec<SessionRow>>,
+    /// The caller's own.
+    second_step: Asked<SecondStep>,
     email: Asked<EmailChoices>,
     link: Asked<InviteLink>,
     connecting: Option<Connecting>,
@@ -320,6 +324,7 @@ impl Workspace {
                 log: Log::new(window, cx),
                 storage: Storage::new(window, cx),
                 devices: Asked::default(),
+                second_step: Asked::default(),
                 email: Asked::default(),
                 levels: sound::Levels::new(self.prefs.calls(), cx),
                 recording: None,
@@ -462,7 +467,11 @@ impl Workspace {
             match section {
                 Section::Preferences => people.email = Asked::default(),
                 Section::Members => people.link = Asked::default(),
-                Section::Security => people.devices = Asked::default(),
+                Section::Security => {
+                    people.devices = Asked::default();
+                    people.second_step = Asked::default();
+                }
+                Section::Profile => people.second_step = Asked::default(),
                 Section::AuditLog => people.log.found = Asked::default(),
                 Section::Files => people.storage.forget(),
                 _ => {}

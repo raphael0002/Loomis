@@ -5,11 +5,11 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
 use client::{
-    Auth, AuthError, Cache, Config, Ended, Engine, HOSTED_SERVER, LastSession, Prefs, TokenStore,
-    address, cache_path, forget, keep_fresh, prefs_path,
+    Auth, AuthError, Cache, CacheError, Config, Ended, Engine, HOSTED_SERVER, LastSession, Leaving,
+    Prefs, Seal, TokenStore, address, cache_path, keep_fresh, prefs_path,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
+    Animation, AnimationExt as _, App, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
     Subscription, Task, TimedTransformation, Transformation, Window,
     component::{
         Sizable as _,
@@ -155,6 +155,8 @@ pub(crate) struct Shell {
     /// The provider of the sign-in in progress.
     chosen: Provider,
     session: Option<Session>,
+    /// Erases what a sign-out leaves behind.
+    leaving: Option<Task<()>>,
     /// The workspace opened last in this run.
     last: Option<LastSession>,
     /// The film beside the sign-in form.
@@ -162,6 +164,8 @@ pub(crate) struct Shell {
     _front: Subscription,
 }
 
+const LEFT_BEHIND: &str = "Loomis could not remove all of its files from this computer. Close the \
+     programs that have one of them open. Loomis tries again when it starts.";
 const SAVE_FAILED: &str =
     "Loomis could not remember this sign-in on this computer. You will sign in again next time.";
 
@@ -181,12 +185,19 @@ impl Shell {
             providers: vec![Provider::Google],
             chosen: Provider::Google,
             session: None,
+            leaving: None,
             last: None,
             film: film::Reel::default(),
             // The film holds still while another window is in front.
             _front: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         };
+        let unfinished = Leaving::load(&shell.profile.dir);
+        let signed_in = unfinished.is_none();
+        if let Some(leaving) = unfinished {
+            shell.leave(leaving, cx);
+        }
         let refresh = shell.profile.tokens.load().ok().flatten();
+        let refresh = refresh.filter(|_| signed_in);
         match (LastSession::load(&shell.profile.dir), refresh) {
             // Show the cache at once; the engine connects once the refresh brings a token.
             (Some(last), Some(refresh)) if shell.open(&last, String::new(), window, cx) => {
@@ -253,7 +264,9 @@ impl Shell {
             last.workspace,
             last.user,
         );
-        let started = Cache::open(&cache)
+        let started = Seal::of(&self.profile.store, &self.profile.name)
+            .map_err(CacheError::from)
+            .and_then(|seal| Cache::open(&cache)?.sealed(seal))
             .and_then(|store| {
                 let mut prefs = Prefs::open(&prefs_path(&cache))?;
                 if let Screen::Ready { workspace, .. } = &self.screen {
@@ -304,6 +317,13 @@ impl Shell {
             window,
             |this, _, event, window, cx| match event {
                 WorkspaceEvent::SignOut => this.sign_out(None, window, cx),
+                WorkspaceEvent::SignInAgain(needs) => {
+                    let reason = match this.unsent(cx) {
+                        Some(unsent) => format!("{} {unsent}", needs.said()),
+                        None => needs.said().to_owned(),
+                    };
+                    this.sign_out(Some(reason.into()), window, cx);
+                }
                 WorkspaceEvent::Open(to) => this.switch(to, window, cx),
                 WorkspaceEvent::NeedsAuth => {
                     if let Some(session) = &this.session {
@@ -391,21 +411,9 @@ impl Shell {
             if let Ok(Ended::SignedOut) = refreshing.await {
                 // The window may be closing; then there is nobody to tell.
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let waiting = match &this.screen {
-                        Screen::Ready { workspace, .. } => {
-                            workspace.read(cx).engine().model().waiting()
-                        }
-                        Screen::SignIn { .. } => 0,
-                    };
-                    let reason = match waiting {
-                        0 => "Your session ended. Sign in again.".to_owned(),
-                        1 => "Your session ended. 1 change is kept on this computer and goes out \
-                              when you sign in again."
-                            .to_owned(),
-                        n => format!(
-                            "Your session ended. {n} changes are kept on this computer and go out \
-                             when you sign in again."
-                        ),
+                    let reason = match this.unsent(cx) {
+                        Some(unsent) => format!("Your session ended. {unsent}"),
+                        None => "Your session ended. Sign in again.".to_owned(),
                     };
                     this.sign_out(Some(reason.into()), window, cx);
                 });
@@ -556,11 +564,23 @@ impl Shell {
         let before = self.last.take().map(|last| last.workspace);
         let mut mine = me.workspaces.iter();
         let again = mine.find(|space| Some(space.id) == before);
-        let Some(workspace) = again.or_else(|| me.workspaces.first()) else {
+        // One that asks for more than this sign-in only if there is no other.
+        let open = || me.workspaces.iter().find(|space| space.needs.is_none());
+        let Some(workspace) = again.or_else(open).or_else(|| me.workspaces.first()) else {
             self.revoke(tokens.access_token);
             return self.show_sign_in(Some(no_place(&me.closed)), window, cx);
         };
         front::bring(window, cx);
+        self.leaving = None;
+        if let Some(leaving) = Leaving::load(&self.profile.dir) {
+            // What is held up even now belongs to no cache; the next sign-out takes it along.
+            let _ = leaving.finish(&self.profile.tokens, &self.profile.github);
+            leaving.give_up();
+        }
+        // The GitHub sign-in here may be that of the person before.
+        if LastSession::load(&self.profile.dir).is_none_or(|before| before.user != me.user) {
+            let _ = self.profile.github.clear();
+        }
         let last = LastSession {
             workspace: workspace.id,
             user: me.user,
@@ -577,6 +597,22 @@ impl Shell {
         self.start_refresh(tokens.refresh_token, tokens.access_expires_in, window, cx);
         if let (false, Screen::Ready { workspace, .. }) = (saved, &self.screen) {
             workspace.update(cx, |workspace, cx| workspace.show_toast(SAVE_FAILED, cx));
+        }
+    }
+
+    /// What becomes of the changes that the server has not got, when there are any.
+    fn unsent(&self, cx: &App) -> Option<String> {
+        let Screen::Ready { workspace, .. } = &self.screen else {
+            return None;
+        };
+        match workspace.read(cx).engine().model().waiting() {
+            0 => None,
+            1 => Some(
+                "1 change is kept on this computer and goes out when you sign in again.".to_owned(),
+            ),
+            n => Some(format!(
+                "{n} changes are kept on this computer and go out when you sign in again."
+            )),
         }
     }
 
@@ -629,20 +665,38 @@ impl Shell {
         };
         // A missing file is the goal; any other failure leaves only names behind, no data.
         let _ = LastSession::remove(&self.profile.dir);
+        if let (Some(cache), Some(last)) = (cache, &self.last) {
+            let leaving = Leaving::new(&self.profile.dir, last.user, &cache, ended);
+            self.leave(leaving, cx);
+        } else {
+            let _ = self.profile.tokens.clear();
+        }
+        self.show_sign_in(reason, window, cx);
+    }
+
+    /// Erases what `leaving` names. The engine closes the cache when the workspace view is
+    /// released, so it is tried until then; a file that another program holds is told about.
+    fn leave(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
         let profile = Arc::clone(&self.profile);
-        // The engine closes the cache when the workspace view is released; retry until then.
-        cx.spawn(async move |_, cx| {
+        self.leaving = Some(cx.spawn(async move |this, cx| {
             for _ in 0..40 {
-                if forget(&profile.tokens, cache.as_deref(), ended).is_ok() {
+                if leaving.finish(&profile.tokens, &profile.github).is_ok() {
                     return;
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
             }
-        })
-        .detach();
-        self.show_sign_in(reason, window, cx);
+            let _ = this.update(cx, |this, cx| {
+                if let Screen::SignIn { error, .. } = &mut this.screen {
+                    *error = Some(match error.take() {
+                        Some(reason) => format!("{reason} {LEFT_BEHIND}").into(),
+                        None => LEFT_BEHIND.into(),
+                    });
+                    cx.notify();
+                }
+            });
+        }));
     }
 }
 
@@ -675,7 +729,11 @@ fn no_answer(server: &str, answered: bool) -> SharedString {
 
 fn sign_in_error(error: &AuthError) -> SharedString {
     match error {
-        AuthError::Server(403) => "This account is not invited to Loomis yet.".into(),
+        AuthError::Server(403) => {
+            "This account is not in Loomis yet. If you were sent a mail, open the link in it, then \
+             sign in again."
+                .into()
+        }
         AuthError::Server(503) => "Sign-in is not set up on this server yet.".into(),
         AuthError::Timeout => "Sign-in timed out. Try again.".into(),
         other => other.to_string().into(),
@@ -721,6 +779,14 @@ fn device_name() -> String {
         .unwrap_or_else(|_| if crate::keys::MAC { "Mac" } else { "Desktop" }.into())
 }
 
+/// The program of Windows that hands an address to the browser. By its name alone, one of that
+/// name beside Loomis would be started.
+#[cfg(windows)]
+fn rundll32() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(windows).join(r"System32\rundll32.exe")
+}
+
 /// Opens `url` in the default browser.
 pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     if !browsable(url) {
@@ -731,7 +797,7 @@ pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     let mut command = {
-        let mut command = std::process::Command::new("rundll32");
+        let mut command = std::process::Command::new(rundll32());
         command.args(["url.dll,FileProtocolHandler", url]);
         command
     };
