@@ -48,6 +48,12 @@ impl Talk {
 }
 
 impl Workspace {
+    /// Opens the loudspeaker for what may be heard soon, or keeps it open.
+    pub(in crate::views) fn ready_to_hear(&mut self) {
+        let way = self.sound_way();
+        (self.calls.sound.ready)(way);
+    }
+
     /// Plays `sound` as it is set here.
     pub(in crate::views) fn hear(&mut self, sound: Sound) {
         if !self.prefs.calls().silent.contains(sound.id()) {

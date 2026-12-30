@@ -10,27 +10,33 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rodio::{
     DeviceSinkBuilder, MixerDeviceSink, Source,
     buffer::SamplesBuffer,
     cpal::{
-        self,
+        self, BufferSize,
         traits::{DeviceTrait, HostTrait},
     },
 };
 
 pub(crate) use record::{Recorder, Recording};
 
-/// The loudspeaker is given back this long after the last sound, so that the computer can sleep.
-const IDLE: Duration = Duration::from_secs(10);
+/// The loudspeaker is given back this long after it was last needed, so that the computer can
+/// sleep. Until then a sound is heard at once: opening one takes a good part of a second.
+const IDLE: Duration = Duration::from_mins(5);
+/// How long most loudspeakers are silent after they were opened. What is played meanwhile is lost,
+/// and a click is shorter than that.
+const WAKES: Duration = Duration::from_millis(180);
+/// What waits in the loudspeaker, in samples at `RATE`: a fiftieth of a second.
+const AHEAD: u32 = RATE / 50;
 /// Our files are all written like this, by one script.
-const RATE: u32 = 24_000;
+const RATE: u32 = 48_000;
 const HEAD: usize = 44;
 /// What rings begins at this part of its loudness and has all of it after `RISE`.
-const SOFT: f32 = 0.25;
+const SOFT: f32 = 0.35;
 const RISE: usize = 6 * RATE as usize;
 /// The silence before it rings again.
 const PAUSE: usize = RATE as usize;
@@ -169,6 +175,8 @@ impl Drop for Speaking {
 }
 
 enum What {
+    /// The loudspeaker is opened, or stays open.
+    Ready,
     Once(Sound),
     Rings(Sound, Arc<AtomicBool>),
     Spoken(Spoken),
@@ -187,6 +195,16 @@ pub(crate) struct Sounds {
 }
 
 impl Sounds {
+    /// Opens the loudspeaker for a sound that may come.
+    pub(crate) fn ready(&mut self, way: Way) {
+        if way.loud > 0. {
+            self.wish(Wish {
+                what: What::Ready,
+                way,
+            });
+        }
+    }
+
     pub(crate) fn play(&mut self, sound: Sound, way: Way) {
         if way.loud > 0. {
             self.wish(Wish {
@@ -241,10 +259,14 @@ impl Sounds {
     }
 }
 
+fn id(device: &cpal::Device) -> Option<String> {
+    device.id().map(|id| id.to_string()).ok()
+}
+
 /// Whether `device` is the one the voice library calls `wanted`.
 fn is_it(device: &cpal::Device, wanted: &str) -> bool {
-    let id = device.id().map(|id| id.to_string()).ok();
     // The library writes the sound system's name before the id.
+    let id = id(device);
     let id = id.as_deref().and_then(|id| id.split_once(':'));
     id.is_some_and(|(_, id)| id == wanted)
 }
@@ -253,6 +275,9 @@ fn is_it(device: &cpal::Device, wanted: &str) -> bool {
 struct Speaker {
     sink: MixerDeviceSink,
     wanted: Option<String>,
+    /// Which one it is.
+    id: Option<String>,
+    since: Instant,
     /// It was unplugged, or the computer took it away.
     gone: Arc<AtomicBool>,
 }
@@ -372,9 +397,7 @@ fn run(from: &Receiver<Wish>) {
     loop {
         match from.recv_timeout(IDLE) {
             Ok(Wish { what, way }) => {
-                open = open.filter(|speaker| {
-                    speaker.wanted == way.speaker && !speaker.gone.load(Ordering::Relaxed)
-                });
+                open = open.filter(|speaker| speaker.is_still(way.speaker.as_deref()));
                 if open.is_none() {
                     open = Speaker::open(way.speaker.as_deref());
                 }
@@ -386,11 +409,11 @@ fn run(from: &Receiver<Wish>) {
                     }
                     (What::Spoken(spoken), Some(speaker)) => {
                         lasting.push(Arc::clone(&spoken.over));
-                        speaker.sink.mixer().add(spoken);
+                        speaker.sink.mixer().add(spoken.delay(speaker.wakes()));
                     }
                     // Without a loudspeaker it is over at once.
                     (What::Spoken(spoken), None) => spoken.over.store(true, Ordering::Relaxed),
-                    (_, None) => {}
+                    (What::Ready, _) | (_, None) => {}
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
@@ -408,10 +431,12 @@ impl Speaker {
         let host = cpal::default_host();
         let picked = wanted.and_then(|id| host.output_devices().ok()?.find(|it| is_it(it, id)));
         let device = picked.or_else(|| host.default_output_device())?;
+        let id = id(&device);
         let gone = Arc::new(AtomicBool::new(false));
         let told = Arc::clone(&gone);
         let mut sink = DeviceSinkBuilder::from_device(device)
             .ok()?
+            .with_buffer_size(BufferSize::Fixed(AHEAD))
             .with_error_callback(move |_| told.store(true, Ordering::Relaxed))
             .open_stream()
             .ok()?;
@@ -419,17 +444,38 @@ impl Speaker {
         Some(Self {
             sink,
             wanted: wanted.map(str::to_owned),
+            id,
+            since: Instant::now(),
             gone,
         })
     }
 
+    /// Whether it is the right one for `wanted`: also the computer's own changes, when headphones
+    /// are plugged in.
+    fn is_still(&self, wanted: Option<&str>) -> bool {
+        let same = || {
+            let now = cpal::default_host().default_output_device();
+            self.id == now.as_ref().and_then(id)
+        };
+        !self.gone.load(Ordering::Relaxed)
+            && self.wanted.as_deref() == wanted
+            && (wanted.is_some() || same())
+    }
+
+    /// How long it is not heard yet.
+    fn wakes(&self) -> Duration {
+        WAKES.saturating_sub(self.since.elapsed())
+    }
+
     fn play(&self, sound: Sound, loud: f32) {
         let samples = SamplesBuffer::new(NonZeroU16::MIN, rate(), sound.samples());
-        self.sink.mixer().add(samples.amplify(loud));
+        let samples = samples.amplify(loud).delay(self.wakes());
+        self.sink.mixer().add(samples);
     }
 
     fn ring(&self, sound: Sound, loud: f32, over: Arc<AtomicBool>) {
-        self.sink.mixer().add(Rings::new(sound, loud, over));
+        let rings = Rings::new(sound, loud, over).delay(self.wakes());
+        self.sink.mixer().add(rings);
     }
 }
 
