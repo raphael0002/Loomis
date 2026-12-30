@@ -1401,13 +1401,17 @@ pub(super) fn ending(name: &str) -> String {
 pub(in crate::views) fn file_tile(name: &str, side: f32, radius: f32, page: &PageColors) -> Div {
     let ending = ending(name);
     let (fill, ink) = tokens::file_tile(&ending).unwrap_or((page.hov, page.tx2));
+    let most: f32 = if side > 32. { 10. } else { 9.5 };
+    // A capital is some two thirds as wide as the text is high: "DOCX" stays inside a small tile.
+    let letters = u8::try_from(ending.chars().count()).map_or(4., f32::from);
+    let fits = (side - 3.) / (0.66 * letters.max(1.));
     div()
         .size(px(side))
         .flex_none()
         .rounded(px(radius))
         .bg(fill)
         .text_color(ink)
-        .text_size(px(if side > 32. { 10. } else { 9.5 }))
+        .text_size(px(most.min(fits)))
         .font_weight(FontWeight::BOLD)
         .flex()
         .items_center()

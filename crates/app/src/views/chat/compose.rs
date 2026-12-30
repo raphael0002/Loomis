@@ -1153,7 +1153,7 @@ fn quiet_reader(model: &client::Model, channel: ChannelId) -> Option<String> {
 /// Said before one writes: nothing will sound over there.
 fn quiet_line(words: String, p: &Palette) -> impl IntoElement + use<> {
     let page = tokens::page(p.mode);
-    let label = format!("{words}. Your message waits in their Inbox without a sound.");
+    let label = format!("{words}. Your message waits for them without a sound.");
     let line = div()
         .id("chat-quiet")
         .debug_selector(|| "chat-quiet".to_owned())

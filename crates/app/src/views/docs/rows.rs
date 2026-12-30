@@ -1,11 +1,11 @@
-//! The folders and documents of the page, as a list whose headings sort it or as cards.
+//! The folders and documents of the page as in Explorer: details whose headings sort them and are
+//! dragged wider, or large icons.
 use crate::ui::Clickable as _;
 use std::rc::Rc;
 
-use domain::ProjectId;
 use gpui_kit::{
-    AnyElement, Div, FontWeight, Role, SharedString, Stateful, Toggled, div, prelude::*, relative,
-    transparent_black,
+    AnyElement, Div, DragMoveEvent, FontWeight, Role, ScrollHandle, SharedString, Stateful,
+    Toggled, Window, div, point, prelude::*, relative, transparent_black,
 };
 
 use super::{
@@ -16,11 +16,11 @@ use super::{
         sprints::{
             kit,
             lines::{Line, Rows, lines},
-            rise,
         },
     },
     COLUMNS, Column, Entry, Place, Thing,
     act::{Held, takes_drops},
+    name,
 };
 use crate::{
     icons::Icon,
@@ -32,14 +32,17 @@ use crate::{
     },
 };
 
-/// The narrowest card and the space between two.
-const CARD: f32 = 210.;
-const GAP: f32 = 14.;
-const CARD_HEIGHT: f32 = 180.;
+/// The narrowest icon with its name, and the space between two.
+const TILE: f32 = 124.;
+const GAP: f32 = 6.;
+const TILE_HEIGHT: f32 = 152.;
+/// A line of the details.
+const ROW: f32 = 36.;
+const ROW_OF_TILES: f32 = TILE_HEIGHT + GAP;
 /// Type, Owner and Size leave a list narrower than this.
 const WIDE: f32 = 640.;
-/// How many documents Recently added shows, in one row.
-const RECENT: u16 = 4;
+/// The least share of the width a column is dragged to.
+const LEAST: f32 = 0.06;
 /// The boxes to tick, before the columns.
 const BOXES: f32 = 34.;
 
@@ -49,9 +52,77 @@ struct Shown {
     may: bool,
     trash: bool,
     width: f32,
+    /// What each column has of the width.
+    shares: [f32; COLUMNS.len()],
 }
 
-/// The list, the cards, or why there is nothing.
+/// The right edge of the column of this number, while it is dragged.
+struct Edge(usize);
+
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// `shares` once the right edge of column `at` lies at `to` of the width of the columns `seen`.
+/// The column after it gives or takes the room.
+fn widened(
+    mut shares: [f32; COLUMNS.len()],
+    seen: &[usize],
+    at: usize,
+    to: f32,
+) -> [f32; COLUMNS.len()] {
+    let Some(place) = seen.iter().position(|column| *column == at) else {
+        return shares;
+    };
+    let Some(&next) = seen.get(place + 1) else {
+        return shares;
+    };
+    let all: f32 = seen.iter().map(|column| shares[*column]).sum();
+    let before: f32 = seen[..place].iter().map(|column| shares[*column]).sum();
+    let both = shares[at] + shares[next];
+    if both > 2. * LEAST {
+        shares[at] = (to * all - before).clamp(LEAST, both - LEAST);
+        shares[next] = both - shares[at];
+    }
+    shares
+}
+
+/// The columns a list this wide has.
+fn seen(width: f32) -> Vec<usize> {
+    let wide = width > WIDE;
+    let columns = COLUMNS.iter().enumerate();
+    columns
+        .filter(|(_, (column, ..))| wide || matches!(column, Column::Name | Column::Added))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// A folder as Explorer draws it: its back with the tab, and its front.
+pub(super) fn folder(width: f32) -> Div {
+    let [back, front] = tokens::FOLDER;
+    let height = width * 0.78;
+    let part = |top: f32, tall: f32, ink| {
+        div()
+            .absolute()
+            .left_0()
+            .top(px(height * top))
+            .h(px(height * tall))
+            .rounded(px((width * 0.07).max(1.5)))
+            .bg(ink)
+    };
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .child(part(0., 0.5, back).w(px(width * 0.46)))
+        .child(part(0.13, 0.8, back).w_full())
+        .child(part(0.28, 0.72, front).w_full())
+}
+
+/// The details, the icons, or why there is nothing.
 pub(super) fn body(
     this: &mut Workspace,
     entries: Vec<Rc<Entry>>,
@@ -60,11 +131,17 @@ pub(super) fn body(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let page = tokens::page(p.mode);
-    let Some(screen) = &this.docs else {
+    let Some(screen) = &mut this.docs else {
         return div().into_any_element();
     };
     let trash = screen.place == Place::Trash;
-    let shown = Shown { may, trash, width };
+    let shown = Shown {
+        may,
+        trash,
+        width,
+        shares: screen.shares,
+    };
+    screen.across = across(width).into();
     if entries.is_empty() {
         let (head, hint) = match (screen.searches(), trash, filled) {
             (true, ..) if screen.has_inside() => ("Looking inside files", "One moment."),
@@ -75,6 +152,10 @@ pub(super) fn body(
             (_, true, _) => (
                 "The trash is empty",
                 "Files and folders deleted here can be brought back from it.",
+            ),
+            _ if screen.place == Place::Recent => (
+                "Nothing was added yet",
+                "The newest documents of all folders show here.",
             ),
             (_, _, true) => (
                 "This folder is empty",
@@ -94,66 +175,37 @@ pub(super) fn body(
                 "Members who edit this project's tasks add them.",
             ),
         };
-        return kit::card(&page)
-            .child(kit::nothing(head, hint, &page))
-            .into_any_element();
+        return kit::nothing(head, hint, &page).into_any_element();
     }
-    let sort = screen.look.sort;
     if screen.look.grid {
-        rise("docs-grid-in", grid(&entries, shown, cx), 0).into_any_element()
+        grid(&entries, shown, cx).into_any_element()
     } else {
-        rise("docs-list-in", list(entries, sort, shown, p, cx), 0).into_any_element()
+        list(entries, shown, cx).into_any_element()
     }
 }
 
-/// How many `minmax(210px, 1fr)` columns fit, 14 px apart.
+/// How many icons fit beside each other.
 fn across(width: f32) -> u16 {
     (1..=64)
         .rev()
-        .find(|n| f32::from(*n) * (CARD + GAP) - GAP <= width)
+        .find(|n| f32::from(*n) * (TILE + GAP) - GAP <= width)
         .unwrap_or(1)
 }
 
-/// The newest documents as cards, whichever folder they are in.
-pub(super) fn recent(
-    this: &mut Workspace,
-    project: ProjectId,
-    (may, width): (bool, f32),
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    let columns = across(width).min(RECENT);
-    let newest = this.newest_docs(project, columns.into());
-    if newest.is_empty() {
-        return None;
-    }
-    let shown = Shown {
-        may,
-        trash: false,
-        width,
-    };
-    let cards: Vec<_> = (newest.iter())
-        .map(|entry| card(this, entry, shown, p, cx))
-        .collect();
-    let section = div()
-        .id("docs-recent")
-        .role(Role::Group)
-        .aria_label("Recently added")
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens::page(p.mode).tx3)
-                .child("Recently added"),
-        )
-        .child(div().grid().grid_cols(columns).gap(px(GAP)).children(cards));
-    Some(rise("docs-recent-in", section, 0).into_any_element())
+/// Scrolls so that the large icon of this number is in view.
+pub(super) fn reveal(scroll: &ScrollHandle, at: usize, across: usize) {
+    let row = at / across.max(1);
+    let (top, view) = (px(ROW_OF_TILES) * row, scroll.bounds().size.height);
+    let offset = scroll.offset();
+    let y = offset
+        .y
+        .max(-top)
+        .min(view - top - px(ROW_OF_TILES + 16.))
+        .min(px(0.));
+    scroll.set_offset(point(offset.x, y));
 }
 
-/// Everything as cards, the rows in view drawn.
+/// Everything as large icons, the rows in view drawn.
 fn grid(entries: &[Rc<Entry>], shown: Shown, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let across = across(shown.width);
     let rows = Rows {
@@ -161,7 +213,7 @@ fn grid(entries: &[Rc<Entry>], shown: Shown, cx: &mut Context<Workspace>) -> Sta
             .chunks(across.into())
             .map(<[Rc<Entry>]>::to_vec)
             .collect(),
-        height: CARD_HEIGHT + GAP,
+        height: ROW_OF_TILES,
         id: |row: &Vec<Rc<Entry>>| row[0].thing,
         walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
     };
@@ -174,7 +226,7 @@ fn grid(entries: &[Rc<Entry>], shown: Shown, cx: &mut Context<Workspace>) -> Sta
             .grid()
             .grid_cols(across)
             .gap(px(GAP))
-            .children(row.iter().map(|entry| card(this, entry, shown, line.p, cx)))
+            .children(row.iter().map(|entry| icon(this, entry, shown, line.p, cx)))
             .into_any_element()
     };
     div()
@@ -216,7 +268,7 @@ fn moves(
     }
 }
 
-/// A square with the picture of a file or its kind, or a folder's mark.
+/// A small picture of a file or its kind, or a folder.
 fn mark(
     this: &mut Workspace,
     entry: &Entry,
@@ -224,20 +276,23 @@ fn mark(
     cx: &mut Context<Workspace>,
 ) -> Div {
     match &entry.item {
-        Some(item) => tile(this, item, (30., 9.), page, cx),
+        Some(item) => tile(this, item, (24., 6.), page, cx),
         None => div()
-            .size(px(30.))
+            .w(px(24.))
             .flex_none()
             .flex()
-            .items_center()
             .justify_center()
-            .rounded(px(9.))
-            .bg(page.soft)
-            .child(ui::icon(Icon::Folder, 16., page.tx2)),
+            .child(folder(21.)),
     }
 }
 
-/// The box that picks a row, faint until the pointer or the keyboard is on it.
+/// Things that are cut are pale until they are pasted.
+fn is_cut(this: &Workspace, thing: Thing) -> bool {
+    let cut = this.docs.as_ref().and_then(|screen| screen.cut.as_ref());
+    cut.is_some_and(|(_, things)| things.contains(&thing))
+}
+
+/// The box that picks a row, seen while the pointer or the keyboard is on it.
 fn check(
     entry: &Entry,
     picked: bool,
@@ -261,7 +316,7 @@ fn check(
         .clickable()
         .when(!picked && !focused, |check| {
             check
-                .opacity(0.55)
+                .opacity(0.)
                 .group_hover("task-row", |check| check.opacity(1.))
         })
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -276,32 +331,8 @@ fn is_picked(this: &Workspace, thing: Thing) -> bool {
     screen.is_some_and(|screen| screen.walk.picked.contains(&thing))
 }
 
-/// The upper part of a card: what the file looks like, or a folder.
-fn top_of(
-    this: &mut Workspace,
-    entry: &Entry,
-    page: &PageColors,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    match &entry.item {
-        Some(item) => art_or_tile(this, item, (104., 13.), page, cx),
-        None => div()
-            .h(px(104.))
-            .w_full()
-            .flex_none()
-            .rounded_t(px(13.))
-            .bg(page.soft)
-            .border_b_1()
-            .border_color(page.line)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon(Icon::Folder, 40., page.mu)),
-    }
-}
-
-/// A card: a page with the name and kind, or a folder, its name, and who added it when.
-fn card(
+/// A large icon with its name under it.
+fn icon(
     this: &mut Workspace,
     entry: &Entry,
     shown: Shown,
@@ -310,96 +341,93 @@ fn card(
 ) -> Stateful<Div> {
     let page = tokens::page(p.mode);
     let (thing, picked) = (entry.thing, is_picked(this, entry.thing));
-    let art = top_of(this, entry, &page, cx);
-    let (edge, lift) = (page.b4, ui::hovered(p));
-    let title = div()
-        .id("doc-title")
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Open {}", entry.name)))
-        .tab_index(0)
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(transparent_black())
-        .focus_visible(|title| title.border_color(tokens::FOCUS_RING))
-        .text_size(px(13.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(page.tx)
-        .clickable()
-        .on_click(cx.listener(move |this, event, window, cx| {
-            cx.stop_propagation();
-            this.press_doc(thing, event, window, cx);
-        }))
-        .child(entry.name.clone());
-    let line = match (&entry.within, &entry.item) {
-        (Some(path), _) if !path.is_empty() => path.clone(),
-        (_, Some(_)) => format!("{} \u{b7} {}", entry.kind, entry.added()),
-        (_, None) => entry.size_text(),
+    let art = match &entry.item {
+        Some(item) => div()
+            .w(px(100.))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(page.b1)
+            .child(art_or_tile(this, item, (80., 5.), &page, cx)),
+        None => folder(92.),
     };
-    let owner = entry.item.as_ref();
-    let foot = div()
-        .pt(px(10.))
-        .pr(px(8.))
-        .pb(px(11.))
-        .pl(px(8.))
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .child(
-            div()
-                .min_h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    check(entry, picked, false, &page, cx)
-                        .tab_index(0)
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focus_visible(|check| check.border_color(tokens::FOCUS_RING)),
-                )
-                .child(title)
-                .child(more_on(on(entry), &entry.name, &page, cx)),
-        )
-        .child(
-            div()
-                .pl(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .text_size(px(12.))
-                .text_color(page.mu)
-                .children(owner.map(|_| kit::face(entry.owner.as_ref(), 18., p)))
-                .child(div().min_w_0().truncate().child(line)),
-        );
+    let label = match (&entry.within, &entry.item) {
+        (Some(path), _) if !path.is_empty() => format!("{}, in {path}", entry.name),
+        (_, Some(_)) => format!("{}, {}, {}", entry.name, entry.kind, entry.size_text()),
+        (_, None) => format!("Folder {}, {}", entry.name, entry.size_text()),
+    };
+    let title = match name::field(this, thing, &page) {
+        Some(field) => div().w_full().flex().child(field),
+        None => div()
+            .w_full()
+            .debug_selector({
+                let name = entry.name.clone();
+                move || format!("doc-open-{name}")
+            })
+            .text_size(px(12.5))
+            .line_height(px(17.))
+            .text_center()
+            .text_color(page.tx)
+            .line_clamp(2)
+            .text_ellipsis()
+            .child(entry.name.clone()),
+    };
+    let focus = (this.docs.as_mut()).map(|screen| screen.walk.focus(thing, cx));
     let selector = format!("doc-card-{}", entry.name);
-    let card = div()
+    let (hov, is_cut) = (page.hov, self::is_cut(this, thing));
+    let corner = || div().absolute().top(px(4.));
+    let icon = div()
         .id(SharedString::from(format!("doc-card-{}", id_of(thing))))
         .debug_selector(move || selector.clone())
         .group("task-row")
         .role(Role::ListItem)
-        .aria_label(entry.name.clone())
-        .h(px(CARD_HEIGHT))
+        .aria_label(label)
+        .aria_selected(picked)
+        .when_some(focus.as_ref(), InteractiveElement::track_focus)
+        .h(px(TILE_HEIGHT))
         .min_w_0()
-        .rounded(px(14.))
+        .p(px(8.))
+        .rounded(px(6.))
         .border_1()
-        .border_color(if picked { page.pri } else { page.b2 })
-        .bg(if picked { page.row_sel } else { page.card })
+        .border_color(if picked {
+            page.acc
+        } else {
+            transparent_black().into()
+        })
+        .when(picked, |icon| icon.bg(page.row_sel))
+        .when(is_cut, |icon| icon.opacity(0.5))
         .flex()
         .flex_col()
+        .items_center()
+        .gap(px(8.))
         .clickable()
-        .hover(move |card| card.border_color(edge).shadow(lift.clone()))
+        .when(!picked, |icon| icon.hover(move |icon| icon.bg(hov)))
+        .focus_visible(|icon| icon.border_color(tokens::FOCUS_RING))
         .on_click(cx.listener(move |this, event, window, cx| {
             cx.stop_propagation();
             this.press_doc(thing, event, window, cx);
         }))
-        .child(art)
-        .child(foot);
-    let card = moves(this, card, entry, shown, &page, cx);
-    keys_on(card, on(entry), cx)
+        .child(
+            div()
+                .h(px(84.))
+                .flex_none()
+                .flex()
+                .items_end()
+                .justify_center()
+                .child(art),
+        )
+        .child(title)
+        .child(
+            corner()
+                .left(px(4.))
+                .child(check(entry, picked, false, &page, cx)),
+        )
+        .child(corner().right(px(4.)).child(kit::on_hover(
+            div().child(more_on(on(entry), &entry.name, &page, cx)),
+            picked,
+        )));
+    let icon = moves(this, icon, entry, shown, &page, cx);
+    keys_on(icon, on(entry), cx)
 }
 
 fn id_of(thing: Thing) -> String {
@@ -410,66 +438,111 @@ fn id_of(thing: Thing) -> String {
 }
 
 /// The cells of a line, as wide as their columns; some leave a narrow list.
-fn cells(line: Stateful<Div>, width: f32, cells: [Div; 5]) -> Stateful<Div> {
-    let wide = width > WIDE;
-    let last = COLUMNS.len() - 1;
-    let shown = |column: Column| wide || matches!(column, Column::Name | Column::Added);
-    let all: f32 = COLUMNS
-        .iter()
-        .filter(|(column, ..)| shown(*column))
-        .map(|(.., share)| share)
-        .sum();
-    let cells = cells
-        .into_iter()
-        .zip(COLUMNS)
-        .enumerate()
-        .filter(|(_, (_, (column, ..)))| shown(*column))
-        .map(|(at, (cell, (.., share)))| {
-            cell.w(relative(share / all))
-                .flex_none()
-                .pl(px(if at == 0 { 0. } else { 10. }))
-                .pr(px(if at == last { 16. } else { 10. }))
-        });
-    let row = div().flex_1().min_w_0().flex().items_center();
+fn cells(line: Stateful<Div>, shown: Shown, cells: [Div; COLUMNS.len()]) -> Stateful<Div> {
+    let seen = seen(shown.width);
+    let all: f32 = seen.iter().map(|column| shown.shares[*column]).sum();
+    let cells = cells.into_iter().enumerate();
+    let cells = cells.filter(|(at, _)| seen.contains(at)).map(|(at, cell)| {
+        cell.w(relative(shown.shares[at] / all))
+            .flex_none()
+            .pl(px(if at == 0 { 0. } else { 10. }))
+            .pr(px(10.))
+    });
+    let row = div().flex_1().min_w_0().h_full().flex().items_center();
     line.child(row.children(cells))
 }
 
-/// The folders and documents as a table whose headings sort it.
-fn list(
-    entries: Vec<Rc<Entry>>,
-    sort: (Column, bool),
-    shown: Shown,
+/// The headings, which stay while the rows scroll under them.
+pub(super) fn head(
+    this: &Workspace,
+    width: f32,
     p: &Palette,
     cx: &mut Context<Workspace>,
-) -> Stateful<Div> {
+) -> Option<Stateful<Div>> {
     let page = tokens::page(p.mode);
-    let count = entries.len();
-    let heads =
-        COLUMNS.map(|(column, name, _)| div().flex().child(heading(column, name, sort, &page, cx)));
+    let screen = this.docs.as_ref().filter(|screen| !screen.look.grid)?;
+    let (sort, shares) = (screen.look.sort, screen.shares);
+    let columns = seen(width);
+    let last = columns.last().copied();
+    let mut at = 0..;
+    let heads = COLUMNS.map(|(column, name, _)| {
+        let at = at.next().unwrap_or_default();
+        let hov = page.b3;
+        let line = div().w(px(1.)).h(px(16.)).bg(page.b2);
+        let edge = (Some(at) != last).then(|| {
+            div()
+                .id(("docs-edge", at))
+                .debug_selector(move || format!("docs-edge-{name}"))
+                .group("docs-edge")
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(9.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .cursor_col_resize()
+                .on_drag(Edge(at), |edge, _, _, cx| cx.new(|_| Edge(edge.0)))
+                .child(line.group_hover("docs-edge", move |line| line.bg(hov)))
+        });
+        div()
+            .relative()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(heading(column, name, sort, &page, cx))
+            .children(edge)
+    });
+    let shown = Shown {
+        may: false,
+        trash: false,
+        width,
+        shares,
+    };
+    let boxes = BOXES + 6.;
     let head = div()
         .id("docs-head")
-        .h(px(38.))
+        .flex_none()
+        .h(px(34.))
+        .px(px(8.))
         .flex()
         .items_center()
-        .child(div().flex_none().w(px(BOXES + 6.)));
+        .border_b_1()
+        .border_color(page.line)
+        .on_drag_move(
+            cx.listener(move |this, event: &DragMoveEvent<Edge>, _, cx| {
+                let (at, room) = (event.drag(cx).0, event.bounds);
+                let left = room.left() + px(boxes + 8.);
+                let to = (event.event.position.x - left) / (room.right() - px(8.) - left);
+                if let Some(screen) = &mut this.docs {
+                    screen.shares = widened(screen.shares, &columns, at, to);
+                    cx.notify();
+                }
+            }),
+        )
+        .child(div().flex_none().w(px(boxes)));
+    Some(cells(head, shown, heads))
+}
+
+/// The folders and documents as a table.
+fn list(entries: Vec<Rc<Entry>>, shown: Shown, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let count = entries.len();
     let rows = lines(
         Rows {
             items: entries,
-            height: 46.,
+            height: ROW,
             id: |entry: &Rc<Entry>| entry.thing,
             walk: |this| this.docs.as_mut().map(|screen| &mut screen.walk),
         },
         move |this, entry, line, cx| row(this, entry, line, shown, cx),
         cx,
     );
-    kit::card(&page)
+    div()
         .id("doc-list")
         .role(Role::List)
         .aria_label(format!("Documents, {count}"))
-        .overflow_hidden()
-        .child(cells(head, shown.width, heads))
         .child(rows)
-        .children(ui::corners(14., page.b1, page.bg))
 }
 
 /// A column's name; pressing it sorts by it, pressing it again turns the order.
@@ -519,26 +592,35 @@ fn heading(
 }
 
 /// The name of a row, with the folder it lies in where things of several are listed.
-fn name_cell(entry: &Entry, page: &PageColors) -> Div {
+fn name_cell(this: &Workspace, entry: &Entry, page: &PageColors) -> Stateful<Div> {
+    if let Some(field) = name::field(this, entry.thing, page) {
+        return field;
+    }
     let path = entry.within.as_ref().filter(|path| !path.is_empty());
     div()
-        .debug_selector(|| "doc-open".to_owned())
+        .id("doc-open")
+        .debug_selector({
+            let name = entry.name.clone();
+            move || format!("doc-open-{name}")
+        })
         .flex_1()
         .min_w_0()
+        .flex()
+        .items_baseline()
+        .gap(px(9.))
         .child(
             div()
+                .min_w_0()
                 .truncate()
-                .text_size(px(13.5))
-                .line_height(px(18.))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(page.tx)
                 .child(entry.name.clone()),
         )
         .children(path.map(|path| {
             div()
+                .flex_1()
+                .min_w_0()
                 .truncate()
                 .text_size(px(11.5))
-                .line_height(px(15.))
                 .text_color(page.mu)
                 .child(path.clone())
         }))
@@ -567,9 +649,9 @@ fn row(
     let name = div()
         .flex()
         .items_center()
-        .gap(px(11.))
+        .gap(px(9.))
         .child(mark(this, entry, &page, cx))
-        .child(name_cell(entry, &page))
+        .child(name_cell(this, entry, &page))
         .child(kit::on_hover(
             div().flex_none().child(more),
             line.focused || picked,
@@ -580,7 +662,7 @@ fn row(
         .gap(px(8.))
         .text_color(page.tx2)
         .when(entry.item.is_some(), |cell| {
-            cell.child(kit::face(entry.owner.as_ref(), 22., line.p))
+            cell.child(kit::face(entry.owner.as_ref(), 20., line.p))
                 .child(
                     div()
                         .min_w_0()
@@ -588,15 +670,20 @@ fn row(
                         .child(entry.owner_name().to_owned()),
                 )
         });
+    let selector = format!("doc-card-{}", entry.name);
     let base = kit::row(
         format!("doc-{}", id_of(thing)).into(),
         (Role::ListItem, label),
         line,
         (0., picked),
     )
+    .debug_selector(move || selector)
     .aria_selected(picked)
-    .h(px(46.))
+    .h(px(ROW))
     .gap_0()
+    .rounded(px(5.))
+    .border_color(transparent_black())
+    .when(is_cut(this, thing), |row| row.opacity(0.5))
     .text_size(px(13.))
     .on_click(cx.listener(move |this, event, window, cx| {
         cx.stop_propagation();
@@ -619,5 +706,8 @@ fn row(
         cell(size.into()),
         cell(added.into()),
     ];
-    cells(base, shown.width, texts).into_any_element()
+    cells(base, shown, texts).into_any_element()
 }
+
+#[cfg(test)]
+mod tests;

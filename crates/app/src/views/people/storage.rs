@@ -643,10 +643,6 @@ fn last_months(months: &[(String, u64)], (year, month): (i32, u32)) -> Vec<(Stri
         .collect()
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// What each of the last twelve months added.
 fn growth(totals: &FileTotals, page: &PageColors) -> Div {
     let (year, month, _) = today().ymd();
@@ -654,7 +650,9 @@ fn growth(totals: &FileTotals, page: &PageColors) -> Div {
     let most = months.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0);
     let columns = months.into_iter().enumerate().map(|(at, (month, bytes))| {
         let number = month.get(5..).and_then(|month| month.parse::<usize>().ok());
-        let name = number.and_then(|month| MONTHS.get(month - 1)).copied();
+        let name = number
+            .and_then(|month| client::MONTHS.get(month - 1))
+            .copied();
         let name = name.unwrap_or_default();
         let shown = room(bytes);
         let height = 4. + 116. * portion(bytes, most);

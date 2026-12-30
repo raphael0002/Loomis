@@ -14,12 +14,12 @@ use super::{
     super::{
         Workspace,
         confirm::{self, Question},
-        files::{Item, On},
+        files::Item,
         panel::Aim,
         picker::{Picker, Value},
         planning::plain,
     },
-    Place, Thing,
+    Place, Thing, name,
 };
 use crate::{
     icons::Icon,
@@ -155,8 +155,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A press on a row opens it; with Ctrl it is picked, with Shift all up to it are. Nothing in
-    /// the trash opens, so there a press picks.
+    /// As in Explorer a press picks a row and a second one opens it, as Enter does. Ctrl adds it to
+    /// what is picked, and Shift all up to it.
     pub(super) fn press_doc(
         &mut self,
         thing: Thing,
@@ -168,7 +168,22 @@ impl Workspace {
         if modifiers.shift {
             return self.pick_docs_to(thing, cx);
         }
-        if modifiers.secondary(cx) || self.in_docs_trash() {
+        if modifiers.secondary(cx) {
+            return self.toggle_doc(thing, cx);
+        }
+        if event.is_keyboard() || event.click_count() == 2 {
+            return self.open_doc(thing, window, cx);
+        }
+        if let Some(screen) = &mut self.docs {
+            screen.walk.picked = vec![thing];
+            screen.from = Some(thing);
+            cx.notify();
+        }
+    }
+
+    /// Opens a folder, or a file in its preview. Nothing in the trash opens.
+    pub(super) fn open_doc(&mut self, thing: Thing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_docs_trash() {
             return self.toggle_doc(thing, cx);
         }
         match thing {
@@ -182,7 +197,7 @@ impl Workspace {
         }
     }
 
-    fn pick_docs_to(&mut self, thing: Thing, cx: &mut Context<Self>) {
+    pub(super) fn pick_docs_to(&mut self, thing: Thing, cx: &mut Context<Self>) {
         let Some(project) = self.selected else { return };
         let order = self.docs_order(project);
         let Some(screen) = &mut self.docs else { return };
@@ -195,22 +210,71 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether documents are picked, so that their bar floats over the foot.
-    pub(in crate::views) fn choosing_docs(&self) -> bool {
-        let screen = self.docs.as_ref();
-        screen.is_some_and(|screen| !screen.walk.picked.is_empty())
+    /// Ctrl+X: what is picked goes to the folder Ctrl+V is pressed in.
+    pub(super) fn cut_docs(&mut self, cx: &mut Context<Self>) {
+        let may = self.selected.is_some_and(|id| self.may_edit_docs(id));
+        if !may || self.in_docs_trash() {
+            return;
+        }
+        let names = {
+            let Some(screen) = &self.docs else { return };
+            let model = self.engine.model();
+            let names = screen.walk.picked.iter();
+            let names = names.map(|thing| called(&model, std::slice::from_ref(thing)));
+            names.collect::<Vec<_>>().join("\n")
+        };
+        let Some(screen) = &mut self.docs else { return };
+        if screen.walk.picked.is_empty() {
+            return;
+        }
+        screen.cut = Some((names.clone(), screen.walk.picked.clone()));
+        // Whatever is copied later, here or elsewhere, is pasted instead.
+        cx.write_to_clipboard(ClipboardItem::new_string(names));
+        cx.notify();
     }
 
-    /// True if things were picked; none are now, and the keyboard is back on the page.
+    /// Whether there is a folder to paste into and something was cut for it.
+    pub(super) fn may_paste_docs(&self) -> bool {
+        let screen = self.docs.as_ref();
+        screen.is_some_and(|screen| screen.cut.is_some() && matches!(screen.place, Place::In(_)))
+    }
+
+    /// Ctrl+V: true when what was cut is still what the clipboard holds; it moves here.
+    pub(super) fn paste_cut_docs(
+        &mut self,
+        item: Option<&ClipboardItem>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.may_paste_docs() {
+            return false;
+        }
+        let cut = self.docs.as_mut().and_then(|screen| screen.cut.take());
+        let Some((names, things)) = cut else {
+            return false;
+        };
+        cx.notify();
+        if item.and_then(ClipboardItem::text).as_ref() != Some(&names) {
+            return false;
+        }
+        self.move_docs(&things, self.docs_folder(), cx);
+        true
+    }
+
+    /// True if a name was typed or things were picked. They are not now, and the keyboard is back
+    /// on the page.
     pub(in crate::views) fn clear_doc_picks(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.leave_doc_name(window, cx) {
+            return true;
+        }
         let Some(screen) = &mut self.docs else {
             return false;
         };
-        if std::mem::take(&mut screen.walk.picked).is_empty() {
+        let cut = screen.cut.take().is_some();
+        if std::mem::take(&mut screen.walk.picked).is_empty() && !cut {
             return false;
         }
         screen.focus.focus(window, cx);
@@ -231,18 +295,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.in_docs_trash() {
+        if self.in_docs_trash() || self.name_doc(thing, window, cx) {
             return;
         }
-        let on = match thing {
-            Thing::Folder(id) => On::Folder(id),
-            Thing::File(id) => {
-                let item = self.engine.model().attachment(id).map(Item::stored);
-                let Some(item) = item else { return };
-                On::File(item)
-            }
-        };
-        self.ask_name(&on, window, cx);
+        if let Some(on) = name::on(self, thing) {
+            self.ask_name(&on, window, cx);
+        }
     }
 
     /// Moves `things` into a folder, or to the top.
@@ -257,7 +315,10 @@ impl Workspace {
             let to_move = |thing: &Thing| match *thing {
                 Thing::Folder(id) => {
                     let folder = model.folder(id)?;
-                    let moves = Some(id) != into && folder.parent != into;
+                    // Not into itself, nor into a folder in it.
+                    let path = into.map(|into| model.folders(folder.project).path(into));
+                    let within = path.is_some_and(|path| path.contains(&id));
+                    let moves = !within && folder.parent != into;
                     moves.then_some(Op::MoveFolder { id, parent: into })
                 }
                 Thing::File(id) => {

@@ -256,6 +256,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.paste_cut_docs(item, cx) {
+            return;
+        }
         let Some(project) = self.selected else { return };
         let folder = self.docs_folder();
         let copied = |entry: &ClipboardEntry| match entry {

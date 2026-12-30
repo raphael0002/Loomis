@@ -1,33 +1,38 @@
-//! What stands over the list: New folder and Upload, the way to the open folder, the filters, the
-//! search and the two looks; and the bar for the picked things over the page's foot.
+//! What stands around the list, as in Explorer: the commands, the address bar with the search, and
+//! the status bar with the two looks.
 use std::rc::Rc;
 
 use domain::{FileKind, ProjectId, UserId};
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled,
-    Window, component::button::ButtonVariants as _, div, prelude::*,
+    ClickEvent, Div, FocusHandle, Role, Toggled, Window,
+    component::{Disableable as _, button::ButtonVariants as _},
+    div,
+    prelude::*,
 };
 
 use super::{
     super::{
         Workspace,
-        files::On,
+        files::{Act, On},
+        planning::size_text,
         sprints::{
             kit,
             menu::{self, Look as MenuLook, Mark, Row},
             picks::glyph,
         },
     },
-    COLUMNS, Column, Entry, Look, Place, Thing, tree,
+    COLUMNS, Column, Entry, Look, Place, name, tree,
 };
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
-    motion,
     scale::px,
     spots,
     theme::Palette,
-    ui::{self, tokens},
+    ui::{
+        self,
+        tokens::{self, PageColors},
+    },
 };
 
 /// The kinds one can filter by.
@@ -84,7 +89,7 @@ impl Workspace {
         if let Some(screen) = &mut self.docs {
             change(&mut screen.kind, &mut screen.person);
             screen.walk.picked.clear();
-            if screen.place == Place::Trash {
+            if matches!(screen.place, Place::Trash | Place::Recent) {
                 screen.place = Place::In(None);
             }
             cx.notify();
@@ -93,18 +98,14 @@ impl Workspace {
 }
 
 /// New folder and Upload, for those who may.
-pub(super) fn main(
-    this: &mut Workspace,
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
+fn main(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     let page = tokens::page(p.mode);
     let screen = this.docs.as_ref()?;
     let [new, upload, ..] = screen.buttons.clone();
     let look = MenuLook {
         title: "Upload".into(),
         width: 210.,
-        right: true,
+        right: false,
         under: 36.,
     };
     let rows = |_: &Workspace| {
@@ -144,11 +145,11 @@ pub(super) fn main(
         .child(ui::icon(Icon::ChevronDown, 12., page.onpri));
     Some(
         div()
+            .flex_none()
             .flex()
-            .gap(px(10.))
-            .child(new)
+            .gap(px(8.))
             .child(div().relative().child(upload).children(menu))
-            .into_any_element(),
+            .child(new),
     )
 }
 
@@ -169,17 +170,22 @@ fn choice(
         under: 36.,
     };
     let menu = menu::under(this, id, &look, |_| rows, p, cx);
-    let button = ui::outlined(id, name, focus, p)
-        .px(px(12.))
-        .rounded(px(10.))
-        .border_color(page.b2)
-        .gap(px(7.))
+    let button = ui::Button::new(id)
+        .debug_selector(move || id.to_owned())
+        .ghost()
+        .accessibility_label(name)
+        .track_focus(focus)
+        .flex_none()
+        .h(px(34.))
+        .px(px(9.))
+        .rounded(px(8.))
+        .gap(px(6.))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.press_menu(&id.into(), event, window, cx);
         }))
         .child(ui::words(text))
-        .child(ui::icon(Icon::ChevronDown, 12., page.tx));
-    div().relative().child(button).children(menu)
+        .child(ui::icon(Icon::ChevronDown, 11., page.mu));
+    div().relative().flex_none().child(button).children(menu)
 }
 
 fn kind_filter(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
@@ -234,9 +240,8 @@ fn person_filter(
     choice(this, names, &focus, rows, p, cx)
 }
 
-/// Cards have no headings to sort by.
 fn sorting(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Div> {
-    let screen = this.docs.as_ref().filter(|screen| screen.look.grid)?;
+    let screen = this.docs.as_ref()?;
     let (by, focus) = (screen.look.sort.0, screen.buttons[4].clone());
     let row = |(column, name, _): (Column, &'static str, f32)| {
         Row::new(name, move |this, _, cx| this.sort_docs(column, cx)).on(column == by)
@@ -247,7 +252,7 @@ fn sorting(this: &mut Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Op
     Some(choice(this, names, &focus, rows, p, cx))
 }
 
-/// List or Grid.
+/// Details or large icons.
 fn looks(
     this: &Workspace,
     p: &Palette,
@@ -256,8 +261,8 @@ fn looks(
     let page = tokens::page(p.mode);
     let screen = this.docs.as_ref()?;
     let views = [
-        (false, "docs-list-view", "List", Icon::List),
-        (true, "docs-grid-view", "Grid", Icon::Project),
+        (false, "docs-list-view", "Details", Icon::List),
+        (true, "docs-grid-view", "Large icons", Icon::Project),
     ];
     let views = views.into_iter().zip(&screen.views);
     let views = views.map(|((grid, id, name, icon), focus)| {
@@ -265,9 +270,9 @@ fn looks(
         segmented::tab(id.into(), name, on, focus, Size::Small, p.mode)
             .role(Role::Button)
             .aria_toggled(Toggled::from(on))
-            .w(px(32.))
+            .w(px(28.))
             .px_0()
-            .rounded(px(8.))
+            .rounded(px(6.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.look_docs(|look| look.grid = grid, cx);
             }))
@@ -275,161 +280,258 @@ fn looks(
     });
     let views: Vec<_> = views.collect();
     Some(
-        segmented::track("docs-views", "View", Size::Large, p.mode)
+        segmented::track("docs-views", "View", Size::Small, p.mode)
             .role(Role::Group)
             .children(views),
     )
 }
 
-/// Where the page is and how much it lists, then the filters, the search, and List or Grid.
-pub(super) fn toolbar(
+/// What is picked, for the commands.
+fn picked(this: &Workspace) -> Option<On> {
+    match this.docs.as_ref()?.walk.picked.as_slice() {
+        [] => None,
+        [thing] => name::on(this, *thing),
+        things => Some(On::Many(things.to_vec())),
+    }
+}
+
+/// A command of the bar; without a press it is there but does nothing.
+fn command(id: String, label: &str, icon: Icon, can: bool, page: &PageColors) -> ui::Button {
+    glyph(id.into(), label.to_owned(), icon, page)
+        .size(px(34.))
+        .disabled(!can)
+        .when(!can, |button| button.opacity(0.4))
+}
+
+fn rule(page: &PageColors) -> Div {
+    div()
+        .flex_none()
+        .mx(px(4.))
+        .w(px(1.))
+        .h(px(20.))
+        .bg(page.b2)
+}
+
+/// New folder and Upload, what can be done with what is picked, then Sort, the filters and the
+/// details.
+pub(super) fn commands(
     this: &mut Workspace,
-    (project, may, count): (ProjectId, bool, usize),
-    beside: bool,
-    window: &Window,
+    project: ProjectId,
+    (may, filled, wide): (bool, bool, bool),
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
+    let main = may.then(|| main(this, p, cx)).flatten();
+    let bar = div()
+        .flex_none()
+        .px(px(10.))
+        .py(px(8.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .border_b_1()
+        .border_color(page.line)
+        .when_some(main, |bar, main| {
+            bar.child(main).when(filled, |bar| bar.child(rule(&page)))
+        });
+    if !filled {
+        return bar.when(!may, Styled::hidden);
+    }
+    let on = picked(this);
+    let can = on.as_ref().map_or_else(Vec::new, |on| this.acts_on(on));
+    let trash = this.in_docs_trash();
+    let cuts = !trash && may;
+    let (cut, held) = (cuts && on.is_some(), this.may_paste_docs());
+    let cutting = cuts.then(|| {
+        let cut = command("docs-cut".into(), "Cut, Ctrl+X", Icon::Scissors, cut, &page)
+            .on_click(cx.listener(|this, _, _, cx| this.cut_docs(cx)));
+        let paste = command(
+            "docs-paste".into(),
+            "Paste, Ctrl+V",
+            Icon::Paste,
+            held,
+            &page,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            let item = cx.read_from_clipboard();
+            this.paste_docs(item.as_ref(), window, cx);
+        }));
+        div().flex().gap(px(4.)).child(cut).child(paste)
+    });
+    let shown: &[Act] = match (trash, may) {
+        (true, _) => &[Act::Restore, Act::Erase],
+        (_, true) => &[
+            Act::Rename,
+            Act::Move,
+            Act::CopyLink,
+            Act::Download,
+            Act::Delete,
+        ],
+        _ => &[Act::CopyLink, Act::Download],
+    };
+    let acts = shown.iter().map(|act| {
+        let act = *act;
+        let (name, icon, keys) = act.look();
+        let label = if keys.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}, {keys}")
+        };
+        let on = on.clone().filter(|_| can.contains(&act));
+        let id = format!("docs-act-{}", act.slug());
+        let button = command(id, &label, icon, on.is_some(), &page);
+        let button = button.when_some(on, |button, on| {
+            button.on_click(cx.listener(move |this, event, window, cx| {
+                spots::click(event);
+                this.act_on(&on, act, window, cx);
+            }))
+        });
+        div().flex_none().child(button).child(spots::spot(None))
+    });
+    let acts: Vec<_> = acts.collect();
+    let sort = sorting(this, p, cx);
     let kinds = kind_filter(this, p, cx);
     let people = person_filter(this, project, p, cx);
-    let sort = sorting(this, p, cx);
-    let looks = looks(this, p, cx);
-    let Some(screen) = &this.docs else {
-        return div();
+    let bare = (this.docs.as_ref()).is_some_and(|screen| screen.look.bare);
+    let said = if bare {
+        "Show the details pane"
+    } else {
+        "Hide the details pane"
     };
-    // Nothing to search, filter or sort.
-    let bare = count == 0 && !screen.searches() && !matches!(screen.place, Place::In(Some(_)));
-    let count = match (screen.searches(), count) {
+    let details = wide.then(|| {
+        glyph(
+            "docs-details".into(),
+            said.to_owned(),
+            Icon::TaskDetails,
+            &page,
+        )
+        .size(px(34.))
+        .when(!bare, |button| button.bg(page.hov))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.look_docs(|look| look.bare = !look.bare, cx);
+        }))
+    });
+    bar.children(cutting)
+        .children(acts)
+        .child(rule(&page))
+        .children(sort)
+        .child(kinds)
+        .child(people)
+        .child(div().flex_1())
+        .children(details)
+}
+
+/// Back, Forward and Up, where the page is, and the search.
+pub(super) fn address(
+    this: &mut Workspace,
+    (project, may): (ProjectId, bool),
+    window: &Window,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let page = tokens::page(p.mode);
+    let screen = this.docs.as_ref()?;
+    let (back, ahead) = (!screen.back.is_empty(), !screen.ahead.is_empty());
+    let up = matches!(screen.place, Place::In(Some(_)));
+    let search = screen.search.clone();
+    let turn = |id: &str, label, icon, can| command(id.to_owned(), label, icon, can, &page);
+    let back = turn("docs-back", "Back, Alt+Left", Icon::ArrowLeft, back).on_click(cx.listener(
+        |this, _, window, cx| {
+            this.turn_docs(true, window, cx);
+        },
+    ));
+    let ahead = turn("docs-ahead", "Forward, Alt+Right", Icon::ArrowRight, ahead).on_click(
+        cx.listener(|this, _, window, cx| {
+            this.turn_docs(false, window, cx);
+        }),
+    );
+    let up = turn("docs-up", "Up, Backspace", Icon::ArrowUp, up)
+        .on_click(cx.listener(|this, _, window, cx| this.docs_up(window, cx)));
+    let crumbs = tree::crumbs(this, project, may, p, cx);
+    let names = (
+        "docs-search",
+        "Search names in all folders, and words inside files",
+    );
+    let search = kit::search_field(names, (&search, 240.), window, &page, cx)
+        .h(px(34.))
+        .rounded(px(8.))
+        .flex_grow(0.)
+        .flex_basis(px(240.));
+    Some(
+        div()
+            .flex_none()
+            .px(px(10.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .border_b_1()
+            .border_color(page.line)
+            .child(back)
+            .child(ahead)
+            .child(up)
+            .child(crumbs)
+            .child(div().w(px(4.)).flex_none())
+            .child(search),
+    )
+}
+
+/// How much is listed and picked, and the two looks.
+pub(super) fn status(
+    this: &Workspace,
+    entries: &[Rc<Entry>],
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    let page = tokens::page(p.mode);
+    let screen = this.docs.as_ref()?;
+    let count = match (screen.searches(), entries.len()) {
         (true, 1) => "1 found".to_owned(),
         (true, count) => format!("{count} found"),
         (false, 1) => "1 item".to_owned(),
         (false, count) => format!("{count} items"),
     };
-    let search = kit::search_field(
-        (
-            "docs-search",
-            "Search names in all folders, and words inside files",
-        ),
-        (&screen.search, 210.),
-        window,
-        &page,
-        cx,
-    );
-    let trash = screen.place == Place::Trash;
-    // The tree beside the list has it otherwise.
-    let to_trash = (!beside).then(|| {
-        glyph(
-            "docs-to-trash".into(),
-            "Trash".to_owned(),
-            Icon::Trash,
-            &page,
-        )
-        .when(trash, |button| button.bg(page.hov))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let to = if trash { Place::In(None) } else { Place::Trash };
-            this.show_docs_at(to, window, cx);
-        }))
-    });
-    let place = div()
-        .flex_1()
-        .min_w(px(180.))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(tree::crumbs(this, project, may, &page, cx))
-        .child(
-            div()
-                .id("docs-count")
-                .role(Role::Status)
-                .aria_label(count.clone())
-                .flex_none()
-                .text_size(px(12.5))
-                .text_color(page.mu)
-                .child(count),
-        );
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(10.))
-        .child(place)
-        .when(!bare, |bar| {
-            bar.child(kinds)
-                .child(people)
-                .children(sort)
-                .child(search)
-                .children(looks)
-        })
-        .children(to_trash)
-}
-
-/// "2 selected" and what can be done with them; a thing that left the page is let go.
-pub(super) fn bulk(
-    this: &mut Workspace,
-    entries: &[Rc<Entry>],
-    p: &Palette,
-    cx: &mut Context<Workspace>,
-) -> Option<Stateful<Div>> {
-    let page = tokens::page(p.mode);
-    let screen = this.docs.as_mut()?;
-    if screen.walk.picked.is_empty() {
-        return None;
-    }
-    let listed: std::collections::HashSet<Thing> =
-        entries.iter().map(|entry| entry.thing).collect();
-    screen.walk.picked.retain(|thing| listed.contains(thing));
-    let things = screen.walk.picked.clone();
-    let count = things.len();
-    if count == 0 {
-        return None;
-    }
-    let on = On::Many(things);
-    let actions = this.acts_on(&on).into_iter().map(|act| {
-        let (name, icon, _) = act.look();
-        let id = SharedString::from(format!("docs-bulk-{}", act.slug()));
-        let selector = id.to_string();
-        let on = on.clone();
-        let ink = if act.is_danger() {
-            page.bad_fg
-        } else {
-            page.tx
-        };
-        let button = ui::Button::new(id)
-            .debug_selector(move || selector.clone())
-            .ghost()
-            .accessibility_label(name)
+    let is_picked = |entry: &&Rc<Entry>| screen.walk.picked.contains(&entry.thing);
+    let picked: Vec<_> = entries.iter().filter(is_picked).collect();
+    let words = match picked.len() {
+        1 => "1 item selected".to_owned(),
+        count => format!("{count} items selected"),
+    };
+    // As in Explorer, folders do not say how much is in them.
+    let words = if picked.iter().all(|entry| entry.item.is_some()) {
+        let bytes: u64 = picked.iter().map(|entry| entry.size).sum();
+        format!("{words}, {}", size_text(bytes))
+    } else {
+        words
+    };
+    let say = |id: &'static str, words: String| {
+        div()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(words.clone())
             .flex_none()
-            .h(px(32.))
-            .px(px(10.))
-            .gap(px(6.))
-            .rounded(px(9.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ink)
-            .child(ui::icon(icon, 14., ink))
-            .child(ui::words(name))
-            .on_click(cx.listener(move |this, event, window, cx| {
-                spots::click(event);
-                this.act_on(&on, act, window, cx);
-            }));
-        div().flex_none().child(button).child(spots::spot(None))
-    });
-    let actions: Vec<_> = actions.collect();
-    let clear = glyph(
-        "docs-bulk-clear".into(),
-        "Clear selection, Esc".to_owned(),
-        Icon::X,
-        &page,
-    )
-    .size(px(32.))
-    .on_click(cx.listener(|this, _, window, cx| {
-        this.clear_doc_picks(window, cx);
-    }));
-    let names = ("docs-bulk", "docs-picked", "Selected documents");
-    let bar = ui::bulk_bar(names, count, actions, clear, &page).shadow(ui::lifted(p));
+            .child(words)
+    };
     Some(
         div()
-            .id("docs-bulk-in")
-            .child(motion::pop_in("docs-bulk-rise", bar)),
+            .flex_none()
+            .h(px(36.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(page.line)
+            .text_size(px(12.))
+            .text_color(page.mu)
+            .child(say("docs-count", count))
+            .when(!picked.is_empty(), |bar| {
+                bar.child(say("docs-picked", words))
+            })
+            .child(div().flex_1())
+            .children(looks(this, p, cx)),
     )
 }
