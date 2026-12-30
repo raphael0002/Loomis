@@ -21,7 +21,7 @@ use protocol::{
 use sqlx::PgPool;
 use tokio::{
     sync::{
-        Notify, OnceCell,
+        Notify, OnceCell, Semaphore,
         broadcast::{self, error::RecvError},
         mpsc,
     },
@@ -51,6 +51,13 @@ const LIVE_BUFFER: usize = 1024;
 /// Further behind than this many changes, or than `CURSOR_MAX_AGE`, gets a snapshot.
 const SNAPSHOT_GAP: i64 = 10_000;
 const CURSOR_MAX_DAYS: i32 = 7;
+/// The same in bytes: all of it is held until it is sent.
+const SNAPSHOT_GAP_BYTES: i64 = 16 * 1024 * 1024;
+/// How many are brought up to date at once by the whole server while it reads their rows, and by
+/// one person until they have them. The others wait.
+// ponytail: a count, not a sum of bytes; count bytes once one workspace outgrows some 100 MB.
+const READERS: usize = 4;
+const READERS_PER_USER: usize = 3;
 /// Change log rows older than this are pruned nightly, but each project keeps its oldest (the
 /// floor `lost_or_found_history` reads). Past `CURSOR_MAX_DAYS`, a client is snapshotted anyway.
 pub(crate) const LOG_KEEP_DAYS: i32 = 30;
@@ -78,7 +85,8 @@ pub(crate) struct Hub {
     // the thousands.
     workspaces: Mutex<HashMap<WorkspaceId, Arc<Channel>>>,
     revoked: broadcast::Sender<Uuid>,
-    sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
+    sockets: Mutex<HashMap<UserId, OpenSockets>>,
+    readers: Semaphore,
     next_socket: AtomicU64,
     /// When people set their status last.
     // ponytail: not stored, so after a restart of the server a choice made offline before wins
@@ -92,6 +100,12 @@ pub(crate) struct Hub {
     calls: Arc<Soon>,
 }
 
+/// What one person has open.
+struct OpenSockets {
+    all: VecDeque<OpenSocket>,
+    readers: Arc<Semaphore>,
+}
+
 /// An admitted socket's id and the signal that pushes it out.
 type OpenSocket = (u64, Arc<Notify>);
 
@@ -102,6 +116,8 @@ pub(crate) struct Slot {
     user: UserId,
     id: u64,
     evicted: Arc<Notify>,
+    /// Shared with the other sockets of this person.
+    readers: Arc<Semaphore>,
 }
 
 impl Drop for Slot {
@@ -112,8 +128,8 @@ impl Drop for Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = sockets.get_mut(&self.user) {
-            open.retain(|(id, _)| *id != self.id);
-            if open.is_empty() {
+            open.all.retain(|(id, _)| *id != self.id);
+            if open.all.is_empty() {
                 sockets.remove(&self.user);
             }
         }
@@ -201,6 +217,7 @@ impl Hub {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
+            readers: Semaphore::new(READERS),
             next_socket: AtomicU64::new(0),
             chosen_ms: Mutex::default(),
             phones,
@@ -224,10 +241,13 @@ impl Hub {
             Arc::new(Notify::new()),
         );
         let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        let open = sockets.entry(user).or_default();
-        open.push_back((id, Arc::clone(&evicted)));
-        if open.len() > SOCKETS_PER_USER
-            && let Some((_, oldest)) = open.pop_front()
+        let open = sockets.entry(user).or_insert_with(|| OpenSockets {
+            all: VecDeque::new(),
+            readers: Arc::new(Semaphore::new(READERS_PER_USER)),
+        });
+        open.all.push_back((id, Arc::clone(&evicted)));
+        if open.all.len() > SOCKETS_PER_USER
+            && let Some((_, oldest)) = open.all.pop_front()
         {
             oldest.notify_one();
         }
@@ -236,6 +256,7 @@ impl Hub {
             user,
             id,
             evicted,
+            readers: Arc::clone(&open.readers),
         }
     }
 
@@ -485,6 +506,8 @@ enum SyncError {
     Socket(#[from] axum::Error),
     #[error("peer stopped reading")]
     Stalled,
+    #[error(transparent)]
+    Readers(#[from] tokio::sync::AcquireError),
 }
 
 impl From<sqlx::Error> for SyncError {
@@ -1453,6 +1476,26 @@ impl Connection {
         socket: &mut WebSocket,
         cursor: Option<i64>,
     ) -> Result<Option<End>, SyncError> {
+        let evicted = Arc::clone(&self.slot.evicted);
+        tokio::select! {
+            biased;
+            // It may read so slowly that this would take for ever.
+            () = evicted.notified() => {
+                Ok(Some(End::Close(CLOSE_TOO_MANY, "too many connections")))
+            }
+            end = self.bring_up(socket, cursor) => end,
+        }
+    }
+
+    async fn bring_up(
+        &mut self,
+        socket: &mut WebSocket,
+        cursor: Option<i64>,
+    ) -> Result<Option<End>, SyncError> {
+        let readers = Arc::clone(&self.slot.readers);
+        let _mine = readers.acquire().await?;
+        let hub = Arc::clone(&self.hub);
+        let reading = hub.readers.acquire().await?;
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         // Same instant as the rows below, so the filter matches them exactly.
         let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
@@ -1474,6 +1517,7 @@ impl Connection {
         if let Some(mut changes) = changes {
             let untold = chat::untold(&mut tx, self.user).await?;
             tx.commit().await?;
+            drop(reading);
             changes.retain(|(change, _)| match &change.row {
                 Row::ChannelRead(read) => {
                     (untold.get(&(read.channel, read.user))).is_none_or(|&told| read.up_to <= told)
@@ -1484,6 +1528,7 @@ impl Connection {
         } else {
             let rows = snapshot(&mut tx, &self.view).await?;
             tx.commit().await?;
+            drop(reading);
             send_snapshot(socket, rows, head).await?;
         }
         self.cursor = Some(head);
@@ -1508,15 +1553,16 @@ async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncErro
     if recent != Some(true) {
         return Ok(false);
     }
-    let behind = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "behind!" FROM
-           (SELECT 1 FROM change_log WHERE sync_id > $1 LIMIT $2) gap"#,
+    let behind = sqlx::query!(
+        r#"SELECT count(*) AS "rows!", COALESCE(sum(bytes), 0)::bigint AS "bytes!" FROM
+           (SELECT octet_length(payload) AS bytes FROM change_log
+             WHERE sync_id > $1 LIMIT $2) gap"#,
         cursor,
         SNAPSHOT_GAP + 1
     )
     .fetch_one(&mut **tx)
     .await?;
-    Ok(behind <= SNAPSHOT_GAP)
+    Ok(behind.rows <= SNAPSHOT_GAP && behind.bytes <= SNAPSHOT_GAP_BYTES)
 }
 
 /// Missed changes the member may read, each with its stored (= encoded) size. `None` when one of
