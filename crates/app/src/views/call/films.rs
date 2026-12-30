@@ -184,11 +184,14 @@ impl Workspace {
             self.pass_setup(cx);
         }
         // Another picture would be there when it is back, but an old one.
+        let own = self.own_films();
+        self.forget_films(|film| !(watched.contains_key(film) || own(film)), cx);
+    }
+
+    /// Which films are of this person, who sees them for as long as they show them.
+    fn own_films(&self) -> impl Fn(&Film) -> bool + use<> {
         let (me, own) = (self.engine.model().me(), self.own_shows());
-        self.forget_films(
-            |film| !(watched.contains_key(film) || film.who == me && own.has(film.show)),
-            cx,
-        );
+        move |film| film.who == me && own.has(film.show)
     }
 
     /// Where the page drew its films just now.
@@ -247,6 +250,9 @@ impl Workspace {
 
     pub(super) fn films_came(&mut self, made: Vec<(Film, Shot)>, cx: &mut Context<Self>) {
         let mut seen = false;
+        let (watched, own) = (self.watched(), self.own_films());
+        // It may have ended or been put away while its picture was made.
+        let made = (made.into_iter()).filter(|(film, _)| watched.contains_key(film) || own(film));
         for (film, shot) in made {
             if let Some(theater) = &self.calls.theater
                 && theater.film == film

@@ -9,7 +9,7 @@ use std::{
 use domain::{ChannelId, Show, Shows, UserId};
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, Role, Stateful, Window, canvas, div, prelude::*,
-    transparent_black,
+    transparent_black, white,
 };
 use protocol::RingState;
 use voice::{Connection, Film, Stage};
@@ -53,15 +53,15 @@ const SMALL: (f32, f32) = (132., 100.);
 
 /// How wide the channel's messages are beside the tiles.
 pub(in crate::views) const CHAT: f32 = 380.;
+/// The room that all the controls need beside them.
+const CONTROLS: f32 = 420.;
 
 /// Where the channel's messages go while its call is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::views) enum Aside {
     Closed,
     Beside,
-    /// Over the right part of the tiles.
-    Over,
-    /// No room for both.
+    /// No room for both: over the call they would hide its controls.
     Instead,
 }
 
@@ -69,8 +69,7 @@ impl Aside {
     fn of(open: bool, wide: f32) -> Self {
         match wide {
             _ if !open => Self::Closed,
-            wide if wide >= CHAT + 480. => Self::Beside,
-            wide if wide >= 640. => Self::Over,
+            wide if wide >= CHAT + CONTROLS => Self::Beside,
             _ => Self::Instead,
         }
     }
@@ -339,8 +338,10 @@ pub(in crate::views) fn page(
     let head = head(this, channel, p, cx);
     let room = room(this, p, window, cx)?;
     let peek = peek::peek(this, p, cx);
-    let screen = &this.calls.current.as_ref()?.screen;
-    let rests = screen.full.is_some_and(|at| at.elapsed() >= RESTS);
+    let call = this.calls.current.as_ref()?;
+    // What needs an answer stands over the controls, and keeps them.
+    let asks = call.trouble().is_some() || call.screen.forgotten(Instant::now()) != Alone::Fine;
+    let rests = !asks && (call.screen.full).is_some_and(|at| at.elapsed() >= RESTS);
     let dock = (!rests).then(|| dock(this, p, cx)).flatten();
     let name = bar::name(this, channel);
     Some(
@@ -397,7 +398,7 @@ fn head(
         let model = this.engine.model();
         let waits = model.unread_channels().get(&channel).copied();
         (
-            waits.map_or(0, |waits| waits.messages),
+            waits.map_or(0, |waits| waits.messages.max(waits.to_me)),
             limited(&model, channel),
         )
     };
@@ -834,7 +835,7 @@ fn dock(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Option<Di
         .child(mute)
         .child(deafen)
         .children(shows)
-        .child(hang_up("call-dock-leave", p, leave, cx));
+        .child(hang_up("call-dock-leave", leave, cx));
     let trouble = call.trouble().map(|text| {
         note(&page)
             .id("call-notice")
@@ -1016,7 +1017,6 @@ fn note(page: &PageColors) -> Div {
 
 pub(super) fn hang_up<V: 'static>(
     id: &'static str,
-    p: &Palette,
     press: impl Press<V>,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
@@ -1040,8 +1040,8 @@ pub(super) fn hang_up<V: 'static>(
         .rounded_full()
         .border_1()
         .border_color(transparent_black())
-        .bg(p.danger)
-        .text_color(p.on_accent)
+        .bg(tokens::DANGER_FILL)
+        .text_color(white())
         .text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM)
         .flex()
@@ -1052,7 +1052,7 @@ pub(super) fn hang_up<V: 'static>(
         .active(|button| button.opacity(tokens::PRESSED))
         .focus_visible(|button| button.border_color(FOCUS_RING))
         .on_click(cx.listener(move |this, _, window, cx| press(this, window, cx)))
-        .child(ui::icon(icon, 17., p.on_accent))
+        .child(ui::icon(icon, 17., white().into()))
         .child("Leave");
     tip(button, hint(text))
 }

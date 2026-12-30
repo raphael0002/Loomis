@@ -42,6 +42,8 @@ const NEVER: &str = "Don\u{2019}t show when minimised";
 pub(super) struct Small {
     /// It may be closed by now.
     window: Option<AnyWindowHandle>,
+    /// It is on the way.
+    opens: bool,
     /// Loomis is minimised.
     hidden: bool,
     /// It came because Loomis was minimised, and goes when Loomis is back.
@@ -185,6 +187,9 @@ impl Workspace {
     }
 
     fn open_small(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.calls.small.opens, true) {
+            return;
+        }
         let high = EDGE * 2. + 2. + TOP + GAP + TILE + GAP + BUTTONS;
         let room = gpui_kit::size(px(WIDTH), px(high));
         let kept = self.prefs.calls().small_at;
@@ -198,14 +203,17 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let opened = opens.await;
             // Loomis may be gone, and the window goes with it.
-            let _ = this.update(cx, |this, cx| match opened {
-                // Loomis came back while it opened.
-                Ok(window) if by_itself && !this.calls.small.by_itself => {
-                    close(Some(window), cx);
-                }
-                Ok(window) => this.calls.small.window = Some(window),
-                Err(error) => {
-                    this.show_toast(format!("The window did not open: {error}"), cx);
+            let _ = this.update(cx, |this, cx| {
+                this.calls.small.opens = false;
+                match opened {
+                    // Loomis came back while it opened.
+                    Ok(window) if by_itself && !this.calls.small.by_itself => {
+                        close(Some(window), cx);
+                    }
+                    Ok(window) => this.calls.small.window = Some(window),
+                    Err(error) => {
+                        this.show_toast(format!("The window did not open: {error}"), cx);
+                    }
                 }
             });
         })
@@ -337,7 +345,7 @@ fn small(
     let below = if asks {
         never(&page, cx)
     } else {
-        controls(shown, p, &page, cx)
+        controls(shown, &page, cx)
     };
     beside::floating(p)
         .id("pop-out")
@@ -423,7 +431,7 @@ fn head(shown: &Shown, page: &PageColors, cx: &mut Context<PopOut>) -> Div {
         .text_color(page.tx2)
 }
 
-fn controls(shown: &Shown, p: &Palette, page: &PageColors, cx: &mut Context<PopOut>) -> Div {
+fn controls(shown: &Shown, page: &PageColors, cx: &mut Context<PopOut>) -> Div {
     let press = |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
         this.toggle_microphone(cx);
     };
@@ -442,7 +450,7 @@ fn controls(shown: &Shown, p: &Palette, page: &PageColors, cx: &mut Context<PopO
         };
         [camera, round(share, page, tell(press), cx)]
     });
-    let leave = hang_up("pop-out-leave", p, tell(leave), cx);
+    let leave = hang_up("pop-out-leave", tell(leave), cx);
     row()
         .child(mute)
         .child(sound)

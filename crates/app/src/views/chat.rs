@@ -1602,12 +1602,7 @@ pub(super) fn render(
         .children(talk)
         .children(side);
     let messages = motion::sheet_in("call-messages", messages);
-    let place = if aside == Some(Aside::Over) {
-        let place = div().absolute().top_0().bottom_0().right_0();
-        place.occlude().shadow(ui::lifted(p))
-    } else {
-        div().flex_none().h_full()
-    };
+    let place = div().flex_none().h_full();
     let parts = vec![call, place.child(messages).into_any_element()];
     Some(whole(this, list.flatten(), parts, cx))
 }
