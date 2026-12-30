@@ -132,6 +132,12 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `parts` beside each other on one line. Other people wrote them, and a terminal obeys control
+/// characters.
+fn line(parts: &[&str]) -> String {
+    parts.join("  ").replace(char::is_control, "\u{fffd}")
+}
+
 async fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let api = Api::new(&options.server, &options.token)?;
     match options.command {
@@ -153,19 +159,20 @@ async fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 } else {
                     println!(
-                        "{}  {}  {}  {:?}",
-                        issue.key, issue.state, issue.title, issue.priority
+                        "{}  {:?}",
+                        line(&[&issue.key, &issue.state, &issue.title]),
+                        issue.priority
                     );
                 }
             }
         }
         Command::Create { project, title } => {
             let issue = api.create_issue(options.workspace, project, &title).await?;
-            println!("{}  {}", issue.key, issue.title);
+            println!("{}", line(&[&issue.key, &issue.title]));
         }
         Command::Move { issue, state } => {
             let moved = api.move_issue(options.workspace, issue, state).await?;
-            println!("{}  {}  {}", moved.key, moved.state, moved.title);
+            println!("{}", line(&[&moved.key, &moved.state, &moved.title]));
         }
     }
     Ok(())

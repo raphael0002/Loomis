@@ -7,8 +7,12 @@ use domain::{
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::Auth;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    #[error("the server address must start with https://, or http:// on this computer")]
+    Address,
     #[error("connection: {0}")]
     Http(#[from] reqwest::Error),
     /// The server answered with an error: its status and text.
@@ -84,9 +88,12 @@ pub struct Api {
 
 impl Api {
     pub fn new(base: impl Into<String>, token: impl Into<String>) -> Result<Self, ApiError> {
+        let base = base.into();
+        // The token goes along with every request, so the address is held to the app's own rule.
+        Auth::new(&base).map_err(|_| ApiError::Address)?;
         Ok(Self {
             http: Client::builder().build()?,
-            base: base.into().trim_end_matches('/').to_owned(),
+            base: base.trim_end_matches('/').to_owned(),
             token: token.into(),
         })
     }
