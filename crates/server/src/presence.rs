@@ -819,20 +819,24 @@ impl State {
         for device in self.devices.values_mut() {
             device.call_until_ms = device.call_until_ms.filter(|&until| now_ms < until);
         }
-        let mut left = Vec::new();
+        // Several of one person can go at once, who left once and is told of once.
+        let users: BTreeSet<UserId> = gone.iter().map(|device| device.user).collect();
         for device in gone {
             if let Some(at) = device.touched(now_ms) {
                 let touched = self.touched.entry(device.user).or_insert(at);
                 *touched = at.max(*touched);
             }
-            if self.devices.values().any(|other| other.user == device.user) {
+        }
+        let mut left = Vec::new();
+        for user in users {
+            if self.devices.values().any(|other| other.user == user) {
                 continue;
             }
-            if let Some(last) = self.touched.remove(&device.user)
-                && !self.hides(device.user, now_ms)
+            if let Some(last) = self.touched.remove(&user)
+                && !self.hides(user, now_ms)
             {
-                self.people.entry(device.user).or_default().last_seen_ms = Some(last);
-                left.push((device.user, last));
+                self.people.entry(user).or_default().last_seen_ms = Some(last);
+                left.push((user, last));
             }
         }
         left
