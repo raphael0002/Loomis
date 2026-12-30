@@ -214,7 +214,8 @@ fn open(camera: &CameraInfo) -> Result<Camera, NokhwaError> {
     let mut camera = Camera::new(camera.index().clone(), any)?;
     if let Some(best) = best(&camera.compatible_camera_formats()?) {
         let best = RequestedFormat::with_formats(RequestedFormatType::Exact(best), &KINDS);
-        camera.set_camera_requset(best)?;
+        // Windows keeps the size of a camera that other programs may use too: it is scaled then.
+        let _ = camera.set_camera_requset(best);
     }
     camera.open_stream()?;
     Ok(camera)
