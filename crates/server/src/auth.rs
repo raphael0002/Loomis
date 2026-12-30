@@ -3,10 +3,10 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use domain::{NAME_MAX, PictureId, UserId, WorkspaceId};
+use domain::{Closed, NAME_MAX, PictureId, UserId, WorkspaceId};
 use protocol::{
-    Change, ClosedWorkspace, MEANT, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest,
-    StatementRequest, Tokens, meant_for,
+    Change, ClosedWorkspace, MEANT, Me, MyWorkspace, Needs, Provider, Row, SessionRow,
+    SignInRequest, StatementRequest, Tokens, meant_for,
 };
 use reqwest::Url;
 use serde::Deserialize;
@@ -24,6 +24,7 @@ pub use google::AccountSheet;
 pub(crate) use google::new_number;
 
 mod google;
+pub(crate) mod second;
 
 const ACCESS_SECONDS: i32 = 15 * 60;
 const REFRESH_SECONDS: i32 = 30 * 24 * 60 * 60;
@@ -205,8 +206,18 @@ pub(crate) enum AuthError {
     OtherAddress,
     #[error("no invited account for this email")]
     NotInvited,
+    #[error("open the link in the invitation mail first, to confirm that the address is yours")]
+    Unproven,
+    #[error("we sent a mail to that address: open its link, then sign in again")]
+    Mailed,
+    #[error("that code is not right")]
+    WrongCode,
+    #[error("too many wrong codes: wait a quarter of an hour")]
+    TooManyCodes,
     #[error("not a member of this workspace")]
     NotMember,
+    #[error("this sign-in does not open the workspace")]
+    Closed(Needs),
     #[error("not signed in")]
     Unauthorized,
     #[error("system random source failed")]
@@ -228,6 +239,9 @@ pub(crate) struct Identity {
     pub(crate) email: String,
     /// Display name, when the provider gives a usable one.
     pub(crate) name: Option<String>,
+    /// Whether the provider itself runs the mailbox. All of them also let in addresses of others,
+    /// whose mailbox was confirmed once, however long ago.
+    pub(crate) runs_mail: bool,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +252,8 @@ struct Claims {
     exp: u64,
     nonce: String,
     sub: String,
+    /// Google: the company whose accounts it runs.
+    hd: Option<String>,
     #[serde(default)]
     email: Option<String>,
     /// Google.
@@ -349,10 +365,20 @@ fn identity(claims: Claims, email_owned: bool, now: u64) -> Result<Identity, Aut
         .name
         .map(|name| name.trim().chars().take(NAME_MAX).collect::<String>())
         .filter(|name| !name.is_empty() && !name.chars().any(char::is_control));
+    let email = email.to_lowercase();
+    let ends = |mails: &[&str]| mails.iter().any(|mail| email.ends_with(mail));
+    let runs_mail = if claims.iss.ends_with("accounts.google.com") {
+        ends(&["@gmail.com"]) || claims.hd.is_some_and(|company| !company.is_empty())
+    } else {
+        // A company proved its own domain, or the sign-in was refused before this.
+        !claims.iss.contains(CONSUMER_TENANT)
+            || ends(&["@outlook.com", "@hotmail.com", "@live.com", "@msn.com"])
+    };
     Ok(Identity {
         subject: claims.sub,
-        email: email.to_lowercase(),
+        email,
         name,
+        runs_mail,
     })
 }
 
@@ -400,7 +426,8 @@ pub(crate) async fn api_user(pool: &PgPool, token: &str) -> Result<(Bearer, User
     let hash = hash_token(token);
     let found = sqlx::query!(
         "SELECT id, workspace_id, user_id FROM api_tokens \
-         WHERE token_hash = $1 AND revoked_at IS NULL",
+         WHERE token_hash = $1 AND revoked_at IS NULL \
+         AND (expires_at IS NULL OR expires_at > now())",
         &hash
     )
     .fetch_optional(pool)
@@ -549,14 +576,25 @@ async fn admit(
     from: &Origin,
 ) -> Result<Tokens, AuthError> {
     let user = link_user(pool, hub, provider, identity).await?;
+    // Anyone can invite any address: someone who is in a workspace already answers each new
+    // invitation on the page its mail links to. An account that does not prove the address joins
+    // only after that page.
+    let joins = workspaces_of(pool, user).await?.is_empty();
+    if joins
+        && !identity.runs_mail
+        && !crate::invite::waiting(pool, &identity.email)
+            .await?
+            .is_empty()
+        && !crate::invite::proven(pool, &identity.email).await?
+    {
+        return Err(AuthError::Unproven);
+    }
     let (session, tokens) = create_session(pool, user, provider, device, from).await?;
     let by = By {
         user,
         session: Some(session),
     };
-    // Anyone can invite any address: someone who is in a workspace already answers each new
-    // invitation on the page its mail links to.
-    if workspaces_of(pool, user).await?.is_empty() {
+    if joins {
         crate::invite::accept(pool, hub, by, &identity.email).await?;
     }
     let what = format!("Signed in with {}", provider.name());
@@ -574,7 +612,6 @@ struct GithubUser {
     id: u64,
     login: String,
     name: Option<String>,
-    email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +666,7 @@ async fn github_identity(
         .json()
         .await
         .map_err(|_| AuthError::Provider)?;
-    // The profile email may be unset or unverified; the emails list says which are proved.
+    // Only the emails list says which are proved, not the profile.
     let emails: Vec<GithubEmail> = get(&provider.emails_api)
         .await
         .map_err(|_| AuthError::Provider)?
@@ -640,12 +677,13 @@ async fn github_identity(
         .into_iter()
         .find(|email| email.primary && email.verified)
         .map(|email| email.email)
-        .or(user.email)
         .ok_or(AuthError::NotInvited)?;
     Ok(Identity {
         subject: user.id.to_string(),
         email: email.to_lowercase(),
         name: user.name.or(Some(user.login)),
+        // GitHub asked once whether the address is theirs, however long ago.
+        runs_mail: false,
     })
 }
 
@@ -657,7 +695,8 @@ async fn link_user(
     provider: Provider,
     identity: &Identity,
 ) -> Result<UserId, AuthError> {
-    let provider = db::provider_sql(provider);
+    let method = provider;
+    let provider = db::provider_sql(method);
     let known = sqlx::query_scalar!(
         "SELECT user_id FROM identities WHERE provider = $1 AND subject = $2",
         provider,
@@ -689,6 +728,21 @@ async fn link_user(
     )
     .fetch_one(&mut *tx)
     .await?;
+    // Whoever had an address before must not get into the account of who has it now, nor into a
+    // workspace that invites who has it now.
+    if !identity.runs_mail {
+        // The owner a server was set up with has no invitation, and was named by who runs it.
+        let nowhere = workspaces_of(pool, UserId::from_uuid(user))
+            .await?
+            .is_empty();
+        if nowhere && !crate::invite::proven(pool, &identity.email).await? {
+            return Err(AuthError::Unproven);
+        }
+        if !first && !nowhere {
+            second::ask(pool, UserId::from_uuid(user), method, identity).await?;
+            return Err(AuthError::Mailed);
+        }
+    }
     // Either unique key may conflict: this account was linked concurrently (fine), or the user
     // already has another account at this provider (refused). The owner read settles both.
     sqlx::query!(
@@ -882,6 +936,13 @@ pub(crate) async fn refresh(
     if let Some(reused) = reused {
         tracing::warn!("retired refresh token presented; session revoked");
         hub.revoke(reused.id);
+        // Whoever else had the sign-in may have made these with it.
+        sqlx::query!(
+            "UPDATE api_tokens SET revoked_at = now() WHERE session_id = $1 AND revoked_at IS NULL",
+            reused.id
+        )
+        .execute(pool)
+        .await?;
         let by = By {
             user: UserId::from_uuid(reused.user_id),
             session: Some(reused.id),
@@ -1021,7 +1082,12 @@ pub(crate) async fn end_session(
 }
 
 /// Adds an entry to the audit log of every workspace its person is in.
-async fn note_everywhere(pool: &PgPool, by: By, kind: Kind, what: &str) -> Result<(), AuthError> {
+pub(crate) async fn note_everywhere(
+    pool: &PgPool,
+    by: By,
+    kind: Kind,
+    what: &str,
+) -> Result<(), AuthError> {
     for workspace in workspaces_of(pool, by.user).await? {
         let mut tx = db::begin_write(pool, workspace).await?;
         audit::record(&mut tx, workspace, by, kind, what).await?;
@@ -1044,7 +1110,7 @@ pub async fn purge_sessions(pool: &PgPool) -> Result<u64, DbError> {
     Ok(purged.rows_affected())
 }
 
-pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
+pub(crate) async fn me(pool: &PgPool, user: UserId, session: Uuid) -> Result<Me, AuthError> {
     let row = sqlx::query!(
         "SELECT name, email FROM users WHERE id = $1",
         user.as_uuid()
@@ -1077,6 +1143,7 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    let entries = db::entries(&mut tx, &[session]).await?;
     tx.commit().await?;
     let closed = closed.into_iter().map(|closed| ClosedWorkspace {
         id: WorkspaceId::from_uuid(closed.id),
@@ -1095,6 +1162,10 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
                 role: db::workspace_role(&m.role)?,
                 picture: m.picture_id.map(PictureId::from_uuid),
                 look: m.look.map(db::look).transpose()?,
+                needs: (entries.iter())
+                    .find(|entry| entry.workspace == m.id)
+                    .and_then(|entry| entry.closed)
+                    .map(needs),
             })
         })
         .collect::<Result<_, DbError>>()?;
@@ -1105,6 +1176,15 @@ pub(crate) async fn me(pool: &PgPool, user: UserId) -> Result<Me, AuthError> {
         workspaces,
         closed: closed.collect(),
     })
+}
+
+pub(crate) const fn needs(closed: Closed) -> Needs {
+    match closed {
+        Closed::Address => Needs::OtherAddress,
+        Closed::Method => Needs::OtherMethod,
+        Closed::SignIn => Needs::SignInAgain,
+        Closed::SecondStep => Needs::SecondStep,
+    }
 }
 
 fn tokens(user: UserId, access_token: String, refresh_token: String) -> Tokens {

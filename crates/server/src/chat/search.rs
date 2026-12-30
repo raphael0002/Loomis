@@ -14,6 +14,7 @@ use crate::{
     db::{self, DbError, Tx},
     files::question,
     http::{AppState, Authenticated},
+    limit::SEARCHES,
     view::View,
 };
 
@@ -28,14 +29,20 @@ pub(crate) async fn search(
     Path(workspace): Path<WorkspaceId>,
     Json(asked): Json<MessageSearch>,
 ) -> Result<Json<MessagesFound>, ApiError> {
+    let _turn = SEARCHES.take(session.user).await.ok_or(ApiError::Busy)?;
     let mut tx = db::begin_read(&state.pool, workspace).await?;
     let view = View::load(&mut tx, session.user, Some(session.id))
         .await?
         .ok_or(ApiError::NotMember)?;
-    Ok(Json(find(&mut tx, &view, &asked).await?))
+    Ok(Json(find(&mut tx, workspace, &view, &asked).await?))
 }
 
-async fn find(tx: &mut Tx, view: &View, asked: &MessageSearch) -> Result<MessagesFound, DbError> {
+async fn find(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    view: &View,
+    asked: &MessageSearch,
+) -> Result<MessagesFound, DbError> {
     let question = question(tx, &asked.text).await?;
     // Words that say nothing yet find nothing, unless something else narrows it down.
     let narrowed = asked.from.is_some() || asked.files;
@@ -46,7 +53,7 @@ async fn find(tx: &mut Tx, view: &View, asked: &MessageSearch) -> Result<Message
         .filter(|channel| asked.channel.is_none_or(|only| only == *channel))
         .map(ChannelId::as_uuid)
         .collect();
-    let mut ids = ids(tx, question.as_deref(), &channels, asked).await?;
+    let mut ids = ids(tx, workspace, question.as_deref(), &channels, asked).await?;
     let more = ids.len() > FOUND;
     ids.truncate(FOUND);
     let mut rows: Vec<_> = (message_rows(tx, &ids).await?.into_iter())
@@ -66,6 +73,7 @@ async fn find(tx: &mut Tx, view: &View, asked: &MessageSearch) -> Result<Message
 /// The newest first, one more than an answer takes when there are others.
 async fn ids(
     tx: &mut Tx,
+    workspace: WorkspaceId,
     question: Option<&str>,
     channels: &[Uuid],
     asked: &MessageSearch,
@@ -79,7 +87,8 @@ async fn ids(
         "SELECT m.id FROM messages m \
          WHERE m.channel_id = ANY($2) AND m.deleted_at IS NULL AND m.event IS NULL \
            AND ($1::text IS NULL OR m.id IN \
-                (SELECT w.message_id FROM message_words w WHERE w.words @@ $1::text::tsquery) \
+                (SELECT w.message_id FROM message_words w \
+                 WHERE w.workspace_id = $8 AND w.words @@ $1::text::tsquery) \
                 -- A forward of what was deleted since has only its own words left.
                 AND (m.shared_id IS NULL \
                      OR EXISTS (SELECT FROM messages s \
@@ -97,7 +106,8 @@ async fn ids(
         asked.files,
         asked.before_ms,
         i64::try_from(FOUND + 1).unwrap_or(i64::MAX),
-        i64::from(asked.skip)
+        i64::from(asked.skip),
+        workspace.as_uuid()
     )
     .fetch_all(&mut **tx)
     .await?;

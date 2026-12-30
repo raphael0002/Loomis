@@ -47,10 +47,10 @@ impl Picture {
 pub(super) fn copies(job: &Job) -> Result<Answer, Trouble> {
     let original = fs::metadata(&job.file)?.len();
     let (picture, format, located) = open(job)?;
-    let shown_as_is = matches!(
-        format,
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
-    ) && picture.turn == Orientation::NoTransforms
+    // Not a GIF or WebP: a small one can hold thousands of pictures, and an app that shows it
+    // unpacks them all. The copy is its first.
+    let shown_as_is = matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
+        && picture.turn == Orientation::NoTransforms
         && !located;
     let drawing = !picture.photo && is_drawing(&picture.image);
     for &copy in &job.copies {

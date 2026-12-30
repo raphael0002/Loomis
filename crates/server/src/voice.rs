@@ -18,6 +18,7 @@ use domain::{
     ChannelId, Show, Shows, UserId, VOICE_MAX, WorkspaceId, can_post, can_read_channel,
     can_share_screen, has_calls, voice_has_room,
 };
+use futures_util::{StreamExt, stream};
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{JoinVoice, Row, Secret, VoicePass};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -56,6 +57,13 @@ const REMEMBERED: Duration = Duration::from_mins(15);
 const PICTURE_WAIT_MS: RangeInclusive<u32> = 100..=400;
 /// How much more often.
 const CLOSER: u32 = 30;
+/// Calls looked at together, and how long one may take.
+const CALLS_AT_ONCE: usize = 4;
+const CALL_TIME: Duration = Duration::from_secs(15);
+
+/// What everyone in one call was let show; `None` until that call was looked at. Whoever changes it
+/// holds it.
+type Showing = Arc<tokio::sync::Mutex<Option<HashMap<UserId, Shows>>>>;
 
 /// A voice channel, which is a room in `LiveKit`. Channel ids are unique only in their workspace, so
 /// a room is named after both: else a workspace could make a channel that opens another's call.
@@ -80,7 +88,12 @@ struct Alone {
     since: Instant,
     /// Taken out before: not to be waited for again.
     barred: bool,
+    /// How often they were in the call lately without their app ever saying so.
+    silent: u8,
 }
+
+/// So many silent stays, and whoever makes them gets no pass: they could listen unseen.
+const SILENT_MOST: u8 = 3;
 
 /// The `LiveKit` server that carries the calls. It holds the secret, so it does not implement
 /// `Debug`.
@@ -99,7 +112,7 @@ pub struct LiveKit {
     /// What each person was let show in each call, for the calls looked at since the start. Locked
     /// as long as `LiveKit` is told, or two who ask at once would both get the last place.
     // ponytail: one lock for all calls; one for each if telling LiveKit ever takes long.
-    shown: tokio::sync::Mutex<HashMap<Place, HashMap<UserId, Shows>>>,
+    shown: Mutex<HashMap<Place, Showing>>,
     /// Asks for a look at every call now.
     soon: Notify,
     failed: AtomicU64,
@@ -219,7 +232,8 @@ impl Rights {
     fn sources(self) -> Vec<&'static str> {
         let shows = Show::ALL.into_iter().filter(|show| self.shows.has(*show));
         let voice = self.speaks.then_some("MICROPHONE");
-        let sound = self.shows.has(Show::Screen).then_some(SCREEN_SOUND);
+        // LiveKit cannot tell a voice from the sound of a screen.
+        let sound = (self.speaks && self.shows.has(Show::Screen)).then_some(SCREEN_SOUND);
         let voice = voice.into_iter().chain(shows.map(source));
         voice.chain(sound).collect()
     }
@@ -268,7 +282,7 @@ impl LiveKit {
             every: LOOK_EVERY,
             alone: Mutex::new(HashMap::new()),
             watched: Mutex::new(HashMap::new()),
-            shown: tokio::sync::Mutex::default(),
+            shown: Mutex::default(),
             soon: Notify::new(),
             failed: AtomicU64::new(0),
         })
@@ -417,16 +431,17 @@ impl LiveKit {
         let seen = alone.entry((place, user)).or_insert(Alone {
             since: now,
             barred: false,
+            silent: 0,
         });
         // The third ordinary look: the second, or a closer one, comes sooner than a lost connection
         // needs to return.
         if !seen.barred && now - seen.since < self.every * 19 / 10 {
             return false;
         }
-        *seen = Alone {
-            since: now,
-            barred: true,
-        };
+        if !seen.barred {
+            seen.silent = seen.silent.saturating_add(1);
+        }
+        (seen.since, seen.barred) = (now, true);
         true
     }
 
@@ -438,14 +453,31 @@ impl LiveKit {
 
     /// Lets someone back into a call only with a new pass.
     fn bar(&self, place: Place, user: UserId) {
+        let mut alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = alone.get(&(place, user)).map_or(0, |alone| alone.silent);
         let barred = Alone {
             since: Instant::now(),
             barred: true,
+            silent: before,
         };
-        self.alone
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((place, user), barred);
+        alone.insert((place, user), barred);
+    }
+
+    /// Lets someone who asks for a pass into a call again. Their app then has as long as before to
+    /// say that they are there; whoever left without a word that often is refused.
+    fn admit(&self, place: Place, user: UserId) -> bool {
+        let mut alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(seen) = alone.get_mut(&(place, user)) else {
+            return true;
+        };
+        if !seen.barred {
+            seen.silent = seen.silent.saturating_add(1);
+        }
+        if seen.silent >= SILENT_MOST {
+            return false;
+        }
+        (seen.since, seen.barred) = (Instant::now(), false);
+        true
     }
 
     /// Ends someone's part in a call at once: they may not be there any more.
@@ -474,9 +506,10 @@ impl LiveKit {
     async fn tidy(&self, pool: &PgPool, hub: &Hub, place: Place) -> Result<(), TidyError> {
         let room = &room_name(place);
         // Before the list: what is given meanwhile would be missing in it.
-        let mut shown = self.shown.lock().await;
+        let showing = self.showing(place);
+        let mut shown = showing.lock().await;
         let people = self.people(room).await?;
-        let before = shown.get(&place).cloned();
+        let before = shown.clone();
         let mut now = HashMap::new();
         let (workspace, channel) = place;
         let talking = hub.talking(workspace);
@@ -514,7 +547,7 @@ impl LiveKit {
             hub.show(place, user, shows);
         }
         now.retain(|_, shows| !shows.is_empty());
-        shown.insert(place, now);
+        *shown = Some(now);
         if !out.is_empty() || !wrong.is_empty() {
             self.watch(workspace);
         }
@@ -696,19 +729,29 @@ pub(crate) async fn join(
         livekit.failed.fetch_add(1, Ordering::Relaxed);
         return Err(ApiError::Full);
     }
-    let pass = livekit.person_pass(place, me, found).map_err(failed)?;
     // Someone who is in the call already gains no time by asking again.
-    if others == people.len() || livekit.is_barred(place, me) {
-        livekit
-            .alone
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(place, me));
+    if (others == people.len() || livekit.is_barred(place, me)) && !livekit.admit(place, me) {
+        livekit.failed.fetch_add(1, Ordering::Relaxed);
+        return Err(ApiError::Forbidden);
     }
+    let pass = livekit.person_pass(place, me, found).map_err(failed)?;
     Ok(Json(VoicePass {
         url: livekit.url.clone(),
         pass: Secret::new(pass),
     }))
+}
+
+/// Those of `first` first, else each workspace in turn: one with many calls does not hold up the
+/// others.
+fn in_turn(places: HashSet<Place>, first: &HashSet<WorkspaceId>) -> Vec<Place> {
+    let mut places: Vec<_> = places.into_iter().collect();
+    let mut calls: HashMap<WorkspaceId, usize> = HashMap::new();
+    places.sort_by_cached_key(|(workspace, _)| {
+        let nth = calls.entry(*workspace).or_default();
+        *nth += 1;
+        (!first.contains(workspace), *nth)
+    });
+    places
 }
 
 /// Compares `LiveKit`'s calls with who may be in them, for as long as the server runs: a pass can
@@ -744,15 +787,23 @@ pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
             }
         };
         let places: HashSet<Place> = rooms.iter().filter_map(|room| place(&room.name)).collect();
-        livekit.forget_shown(&places).await;
-        for place in places
+        livekit.forget_shown(&places);
+        let places = in_turn(places, &watched)
             .into_iter()
-            .filter(|(workspace, _)| all || watched.contains(workspace))
-        {
-            if let Err(error) = livekit.tidy(&pool, &hub, place).await {
-                tracing::warn!(%error, "a call was not looked at");
-            }
-        }
+            .filter(|(workspace, _)| all || watched.contains(workspace));
+        stream::iter(places)
+            .for_each_concurrent(CALLS_AT_ONCE, |place| {
+                let (livekit, pool, hub) = (&livekit, &pool, &hub);
+                async move {
+                    let tidied = tokio::time::timeout(CALL_TIME, livekit.tidy(pool, hub, place));
+                    match tidied.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(%error, "a call was not looked at"),
+                        Err(_) => tracing::warn!("a call took too long to look at"),
+                    }
+                }
+            })
+            .await;
     }
 }
 

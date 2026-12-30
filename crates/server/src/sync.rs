@@ -23,7 +23,6 @@ use tokio::{
     sync::{
         Notify, OnceCell, Semaphore,
         broadcast::{self, error::RecvError},
-        mpsc,
     },
     time::{Instant, MissedTickBehavior},
 };
@@ -37,14 +36,19 @@ use crate::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
     },
-    history, insights, mail, moderation, money,
+    history, insights,
+    limit::REPORTS,
+    mail, moderation, money,
     mutate::{self, MutationError},
     presence::{Board, Limits, Move, Seen, Talk},
-    push::{self, News, PhoneRing},
+    push::{self, PhoneRing, Phones},
     status,
     view::View,
     voice::{self, Access, LiveKit, Place},
 };
+
+/// How long work that everyone's workspaces share waits for the writer of one.
+const WRITER_WAIT: Duration = Duration::from_secs(3);
 
 /// Committed batches a connection may fall behind by before it is told to reconnect.
 const LIVE_BUFFER: usize = 1024;
@@ -95,7 +99,7 @@ pub(crate) struct Hub {
     // over a newer one from before the restart; a column would tell.
     chosen_ms: Mutex<HashMap<UserId, i64>>,
     /// What is committed, for phones; none when they are not notified.
-    phones: Option<mpsc::Sender<News>>,
+    phones: Option<Phones>,
     /// What carries the calls; none when this server has no voice.
     voice: Option<Arc<LiveKit>>,
     /// Whose calls are to be looked at.
@@ -116,7 +120,9 @@ struct Batch {
 impl Recent {
     fn keep(&self, changes: Arc<[Change]>) {
         // What cannot be encoded is not sent, and the socket that tries says so.
-        let sizes = changes.iter().map(|change| encode_row(&change.row).map_or(0, |row| row.len()));
+        let sizes = changes
+            .iter()
+            .map(|change| encode_row(&change.row).map_or(0, |row| row.len()));
         let bytes = sizes.sum();
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (held, batches) = &mut *kept;
@@ -175,7 +181,9 @@ type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
 
 struct Channel {
     workspace: WorkspaceId,
-    phones: Option<mpsc::Sender<News>>,
+    phones: Option<Phones>,
+    /// How many of its batches may wait for the phones.
+    phone_share: Arc<Semaphore>,
     voice: Option<Arc<LiveKit>>,
     calls: Arc<Soon>,
     recent: Arc<Recent>,
@@ -204,9 +212,7 @@ impl Channel {
         }
         if let Some(phones) = &self.phones
             && changes.iter().any(|change| push::may_ring(&change.row))
-            && phones
-                .try_send(News::Changes(self.workspace, Arc::clone(&changes)))
-                .is_err()
+            && !phones.tell(&self.phone_share, self.workspace, &changes)
         {
             tracing::warn!("too much waits for phones; notifications dropped");
         }
@@ -256,7 +262,7 @@ impl Writer {
 }
 
 impl Hub {
-    pub(crate) fn new(phones: Option<mpsc::Sender<News>>, voice: Option<Arc<LiveKit>>) -> Self {
+    pub(crate) fn new(phones: Option<Phones>, voice: Option<Arc<LiveKit>>) -> Self {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
@@ -314,6 +320,7 @@ impl Hub {
             Arc::new(Channel {
                 workspace,
                 phones: self.phones.clone(),
+                phone_share: Arc::new(Semaphore::new(push::WAITING_EACH)),
                 voice: self.voice.clone(),
                 calls: Arc::clone(&self.calls),
                 recent: Arc::clone(&self.recent),
@@ -332,6 +339,13 @@ impl Hub {
             channel,
             _held: held,
         }
+    }
+
+    /// `writer` for work that everyone's workspaces share: it does not wait long for one of them.
+    pub(crate) async fn writer_soon(&self, workspace: WorkspaceId) -> Result<Writer, DbError> {
+        tokio::time::timeout(WRITER_WAIT, self.writer(workspace))
+            .await
+            .map_err(|_| DbError::Busy)
     }
 
     /// Whose phone stays silent for something new in `workspace`, and who gets no email of it yet.
@@ -477,7 +491,7 @@ impl Hub {
     pub(crate) fn ring_phones(&self, workspace: WorkspaceId, rings: Vec<PhoneRing>) {
         if let Some(phones) = &self.phones
             && !rings.is_empty()
-            && phones.try_send(News::Rings(workspace, rings)).is_err()
+            && !phones.ring(workspace, rings)
         {
             tracing::warn!("too much waits for phones; rings dropped");
         }
@@ -905,8 +919,16 @@ impl Connection {
                     send(socket, reply).await?;
                     return Ok(None);
                 }
+                let Some(_turn) = REPORTS.take(self.user).await else {
+                    return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "too many reports")));
+                };
                 let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = insights::load(&mut tx, &self.view, project).await?;
+                // They may have lost a right while they waited.
+                let view = View::load(&mut tx, self.user, Some(self.session)).await?;
+                let Some(view) = view else {
+                    return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "no longer a member")));
+                };
+                let reply = insights::load(&mut tx, &view, project).await?;
                 tx.commit().await?;
                 self.reported = Some(Instant::now());
                 self.report = Some((project, self.cursor, reply.clone()));
@@ -1284,7 +1306,11 @@ impl Connection {
         if self.cursor.is_none() || seen.user == self.user {
             return Ok(());
         }
-        let viewing = seen.told(|project| self.view.sees_project(project));
+        let viewing = if self.view.sees_online(seen.user) {
+            seen.told(|project| self.view.sees_project(project))
+        } else {
+            None
+        };
         if self.told.get(&seen.user).copied() == viewing {
             return Ok(());
         }

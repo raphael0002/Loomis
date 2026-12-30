@@ -1,14 +1,14 @@
 //! PostgreSQL access. Every write runs in one transaction that sets the RLS workspace, takes the
 //! workspace write lock, changes rows and appends to `change_log`.
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
 use domain::{
-    Actor, AttachmentId, CommentId, CycleId, Day, Filter, FolderId, GitLinkId, Grouping, Health,
-    InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule, LinkedMoves,
-    MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission, PictureId,
-    PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights, RoleId,
-    RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
-    WorkflowStateId, WorkspaceId, WorkspaceRole,
+    Actor, AttachmentId, Closed, CommentId, CycleId, Day, EntryRules, Filter, FolderId, GitLinkId,
+    Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
+    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, Permission,
+    PictureId, PlanItem, Priority, ProjectId, ProjectRole, Reaction, RecurringId, RepoId, Rights,
+    RoleId, RoleKind, SignIn, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId,
+    Visibility, WorkflowStateId, WorkspaceId, WorkspaceRole,
 };
 use protocol::{
     ActivityField, AttachmentRow, CalendarRow, CommentRow, CycleRow, DayOff, FolderRow, GitChecks,
@@ -20,11 +20,19 @@ use protocol::{
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction, error::ErrorKind, postgres::PgPoolOptions};
 use uuid::Uuid;
 
+use crate::limit::Shares;
+
 /// The largest row that is stored: it still has to fit in a message to the apps, with what goes
 /// around it.
 const STORED_MAX: usize = MAX_FRAME - 16 * 1024;
 const POOL_SIZE: u32 = 20;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a write waits for the others in its workspace, and how long the first of them pauses
+/// between tries.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
+const WRITE_PAUSE: Duration = Duration::from_millis(5);
+/// The writes that wait, in order: only the first of a workspace asks for a connection.
+static WRITERS: LazyLock<Shares<WorkspaceId>> = LazyLock::new(|| Shares::new(1));
 /// `users.name` limit in the schema.
 const MAX_NAME: usize = 100;
 
@@ -40,6 +48,9 @@ pub enum DbError {
     InvalidReference,
     #[error("value out of range")]
     Invalid,
+    /// Others write in the workspace for longer than a write waits.
+    #[error("the workspace is busy")]
+    Busy,
     #[error("unexpected stored {0}")]
     Stored(&'static str),
     #[error("database: {0}")]
@@ -71,8 +82,8 @@ impl From<sqlx::Error> for DbError {
 impl DbError {
     /// Whether retrying cannot help: Postgres refused the statement for what it is (bad data, a
     /// constraint, a missing column or right, an unsupported feature, a trigger's raise), the row
-    /// it needs is gone, or the stored data or payload is bad. Locks, timeouts, I/O and lost connections may pass on a
-    /// retry. The transaction was rolled back, so nothing landed.
+    /// it needs is gone, or the stored data or payload is bad. Locks, timeouts, I/O and lost
+    /// connections may pass on a retry. The transaction was rolled back, so nothing landed.
     pub(crate) fn permanent(&self) -> bool {
         match self {
             Self::Sql(
@@ -95,6 +106,7 @@ impl DbError {
             Self::Conflict
             | Self::InvalidReference
             | Self::Invalid
+            | Self::Busy
             | Self::Role
             | Self::Migrate(_)
             | Self::Files(_) => false,
@@ -260,10 +272,37 @@ pub(crate) async fn begin_write(pool: &PgPool, workspace: WorkspaceId) -> Result
         "BEGIN; SELECT set_config('lock_timeout', '5s', true), \
          set_config('statement_timeout', '15s', true), \
          set_config('idle_in_transaction_session_timeout', '30s', true), \
-         set_config('app.workspace_id', '{workspace}', true), \
-         pg_advisory_xact_lock(hashtextextended('{workspace}', 0))"
+         set_config('app.workspace_id', '{workspace}', true)"
     );
-    Ok(pool.begin_with(sqlx::AssertSqlSafe(begin)).await?)
+    let turns = WRITERS.of(workspace);
+    let first = async {
+        let _first = turns.acquire().await.map_err(|_| DbError::Busy)?;
+        first_write(pool, workspace, &begin).await
+    };
+    tokio::time::timeout(WRITE_WAIT, first)
+        .await
+        .unwrap_or(Err(DbError::Busy))
+}
+
+/// Tries until no other write runs in `workspace`.
+async fn first_write(pool: &PgPool, workspace: WorkspaceId, begin: &str) -> Result<Tx, DbError> {
+    loop {
+        let mut tx = pool
+            .begin_with(sqlx::AssertSqlSafe(begin.to_owned()))
+            .await?;
+        let mine = sqlx::query_scalar!(
+            r#"SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS "mine!""#,
+            workspace.to_string()
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if mine {
+            return Ok(tx);
+        }
+        // The connection is for everyone; whoever waits holds none.
+        tx.rollback().await?;
+        tokio::time::sleep(WRITE_PAUSE).await;
+    }
 }
 
 /// A background job's transaction in `workspace`: scoped like a write, but without the writer
@@ -478,17 +517,78 @@ pub(crate) async fn acting(
     let member = actor(tx, user)
         .await?
         .filter(|(actor, _)| actor.status == MembershipStatus::Active);
-    let (Some(_), Some(session)) = (&member, session) else {
-        return Ok(member);
+    if member.is_none() {
+        return Ok(None);
+    }
+    let opens = match session {
+        Some(session) => {
+            let entries = entries(tx, &[session]).await?;
+            entries.first().is_some_and(|entry| entry.closed.is_none())
+        }
+        // An API token ended with whatever else shuts out its person.
+        None => sqlx::query!(
+            "SELECT w.email_domains, u.email FROM workspaces w, users u WHERE u.id = $1",
+            user.as_uuid()
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_some_and(|found| domain::address_opens(&found.email_domains, &found.email)),
     };
-    let opens = sqlx::query!(
-        "SELECT w.providers, s.provider FROM workspaces w, sessions s WHERE s.id = $1",
-        session
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some_and(|found| domain::opens_with(&found.providers, found.provider.as_ref()));
     Ok(member.filter(|_| opens))
+}
+
+/// Whether a sign-in opens a workspace.
+pub(crate) struct Entry {
+    pub(crate) session: Uuid,
+    pub(crate) workspace: Uuid,
+    pub(crate) closed: Option<Closed>,
+}
+
+/// What each of `sessions` finds in the workspaces the transaction sees and its person is a member
+/// of: the one it is for, or all of one person's.
+pub(crate) async fn entries(tx: &mut Tx, sessions: &[Uuid]) -> Result<Vec<Entry>, DbError> {
+    let found = sqlx::query!(
+        r#"SELECT s.id, w.id AS workspace, s.provider, u.email, w.providers, w.email_domains,
+                  w.session_days, w.second_step, s.second_step_at IS NOT NULL AS "passed!",
+                  extract(epoch FROM now() - s.created_at)::bigint AS "age!",
+                  s.created_at <= greatest(w.signed_out_at, m.signed_out_at) AS "signed_out"
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           JOIN memberships m ON m.user_id = s.user_id
+           JOIN workspaces w ON w.id = m.workspace_id
+           WHERE s.id = ANY($1)"#,
+        sessions
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    found
+        .into_iter()
+        .map(|found| {
+            let rules = EntryRules {
+                methods: &found.providers,
+                domains: &found.email_domains,
+                session_days: found.session_days.map(days).transpose()?,
+                second_step: found.second_step,
+            };
+            let sign_in = SignIn {
+                method: found.provider.as_ref(),
+                email: &found.email,
+                age: found.age,
+                // Neither was ever signed out.
+                signed_out: found.signed_out.unwrap_or_default(),
+                second_step: found.passed,
+            };
+            Ok(Entry {
+                session: found.id,
+                workspace: found.workspace,
+                closed: domain::closed_to(&rules, &sign_in),
+            })
+        })
+        .collect()
+}
+
+fn days(stored: i16) -> Result<u16, DbError> {
+    u16::try_from(stored).map_err(|_| DbError::Stored("days"))
 }
 
 /// The number of a workspace's look, as stored.
@@ -498,9 +598,12 @@ pub(crate) fn look(stored: i16) -> Result<u8, DbError> {
 
 /// The workspace as it streams; row-level security leaves only the transaction's.
 pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> {
-    let found = sqlx::query!("SELECT name, idle_days, providers, picture_id, look FROM workspaces")
-        .fetch_one(&mut **tx)
-        .await?;
+    let found = sqlx::query!(
+        "SELECT name, idle_days, providers, picture_id, look, email_domains, session_days, \
+         second_step FROM workspaces"
+    )
+    .fetch_one(&mut **tx)
+    .await?;
     let emoji =
         sqlx::query!("SELECT name, picture_id, added_by FROM workspace_emoji ORDER BY name")
             .fetch_all(&mut **tx)
@@ -513,11 +616,10 @@ pub(crate) async fn workspace_row(tx: &mut Tx) -> Result<WorkspaceRow, DbError> 
     Ok(WorkspaceRow {
         emoji: emoji.collect(),
         name: found.name,
-        idle_days: found
-            .idle_days
-            .map(u16::try_from)
-            .transpose()
-            .map_err(|_| DbError::Stored("idle days"))?,
+        idle_days: found.idle_days.map(days).transpose()?,
+        email_domains: found.email_domains,
+        session_days: found.session_days.map(days).transpose()?,
+        second_step: found.second_step,
         providers: (found.providers.iter())
             .map(|stored| provider(stored))
             .collect::<Result<_, _>>()?,

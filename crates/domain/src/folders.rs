@@ -1,12 +1,14 @@
 //! Folders of a project's documents: their names, how deep they go, and what lies where. A folder
 //! in the trash takes along what is in it, so only the folder itself is marked, and bringing it
 //! back brings back everything to its place.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{DomainError, FolderId};
 
 /// Longest name of a folder, in letters.
 pub const FOLDER_NAME_MAX: usize = 80;
+/// Most folders of one project, those in the trash too.
+pub const FOLDERS_MAX: usize = 5_000;
 /// How many folders can lie in one another.
 pub const FOLDER_DEPTH_MAX: usize = 8;
 
@@ -146,7 +148,11 @@ impl<'a> Folders<'a> {
         parent: Option<FolderId>,
         wanted: &str,
     ) -> String {
-        let taken = |name: &str| self.named(parent, name).is_some_and(|id| Some(id) != what);
+        let names: HashSet<String> = (self.0.values())
+            .filter(|folder| !folder.archived && folder.parent == parent && Some(folder.id) != what)
+            .map(|folder| folder.name.to_lowercase())
+            .collect();
+        let taken = |name: &str| names.contains(&name.to_lowercase());
         if !taken(wanted) {
             return wanted.to_owned();
         }

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     Actor, ChannelId, DomainError, MembershipStatus, MessageId, Permission, Presence, RoleKind,
-    UserId, allowed, call_places, can_moderate_channel, can_run_workspace,
+    UserId, allowed, call_places, can_moderate_channel, can_run_workspace, disk_name,
 };
 
 /// Longest message, in characters.
@@ -37,6 +37,8 @@ pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;
 pub const PINS_MAX: i64 = 250;
 /// Most channels and people a message is passed on to at once.
 pub const FORWARD_MAX: usize = 5;
+/// Most messages that pass on the same one: each of them changes with it.
+pub const FORWARDS_MAX: i64 = 200;
 /// Telling more people than this at once asks first.
 pub const SHOUT_ASKS_ABOVE: usize = 10;
 /// How long one person's messages in a row go under one heading.
@@ -494,10 +496,12 @@ const PROGRAM_ENDINGS: [&str; 56] = [
 /// How many bytes from its start [`is_program`] needs of a file.
 pub const PROGRAM_HEAD: usize = 64;
 
-/// Whether a file is a program, by its name or by how it starts whatever it is called.
+/// Whether a file is a program, by its name, by the one it gets on a disk, or by how it starts
+/// whatever it is called.
 pub fn is_program(name: &str, head: &[u8]) -> bool {
+    let kept = disk_name(name);
     // Windows drops dots and spaces at the end, and what follows a colon names a hidden stream.
-    let named = name.split(':').any(|part| {
+    let named = name.split(':').chain([kept.as_str()]).any(|part| {
         part.trim_end_matches(['.', ' '])
             .rsplit_once('.')
             .is_some_and(|(_, ending)| {

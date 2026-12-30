@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE second_steps SET wrong = $2, wrong_at = now() WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1e56d9c97de5b1ef6d33e98a84539e3fd38b497d49b2e709c2b827bec27c2ecd"
+}

@@ -420,6 +420,9 @@ pub enum Op {
         approved: bool,
         #[serde(default)]
         note: String,
+        /// The time of the week as whoever decides saw it; an older app does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minutes: Option<u32>,
     },
     /// A saved shape for new issues in a project; anyone who may create issues there.
     CreateTemplate {
@@ -556,7 +559,7 @@ pub enum Op {
         id: InvitationId,
         cancelled: bool,
     },
-    /// Ends a member's sign-ins on every device.
+    /// Has a member sign in again for this workspace, on every device.
     SignOutMember {
         user: UserId,
     },
@@ -582,6 +585,20 @@ pub enum Op {
     SetSecurity {
         idle_days: Option<u16>,
         providers: Vec<Provider>,
+    },
+    /// Who else gets in, beside `SetSecurity`: only addresses of `email_domains` (all, if none is
+    /// named), for at most `session_days` after a sign-in (`domain::SESSION_DAYS`), and with a
+    /// second step. Whoever runs the workspace only, who has to get in by the new rules themself.
+    SetEntryRules {
+        email_domains: Vec<String>,
+        session_days: Option<u16>,
+        second_step: bool,
+    },
+    /// Has everybody sign in again for this workspace, the caller too, and ends its API tokens.
+    SignEverybodyOut,
+    /// Takes away the second step of a member who lost the phone and the spare codes.
+    ResetSecondStep {
+        user: UserId,
     },
     /// Posts a project's issue events to `url`; project managers only. `secret` signs the body
     /// and is never sent back.

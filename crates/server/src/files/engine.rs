@@ -1,13 +1,13 @@
 //! Copies and words of the files in the folder: asks the helper, and keeps what it made.
-use std::io;
+use std::{io, time::Duration};
 
-use domain::{FileKind, FileType, Quality, WorkspaceId, has_copies, has_words};
+use domain::{FileKind, FileType, Quality, WorkspaceId, has_copies, has_words, text_room};
 use protocol::FileCopy;
 use sqlx::PgPool;
 use tokio::sync::SemaphorePermit;
 
 use super::{
-    helper::{Answer, HelperError, Job, Passage, WORDS, Words, copy_name},
+    helper::{Answer, HelperError, Job, LIMIT, Passage, WORDS, Words, copy_name},
     rules,
     store::{Folder, Sha, move_to, remove_folder},
 };
@@ -28,6 +28,7 @@ pub(super) struct Wish {
     pub(super) quality: Quality,
     pub(super) copies: Vec<FileCopy>,
     pub(super) words: bool,
+    pub(super) limit: Duration,
 }
 
 /// Enters a content. The attachment that needs it follows in the same transaction, and then the
@@ -79,11 +80,17 @@ impl Folder {
             copies: wish.copies,
             words: wish.words,
         };
-        let answer = self.helper.run(turn, &job).await?;
+        let answer = self.helper.run(turn, &job, wish.limit).await?;
         let place = self.copies(workspace, sha);
+        let mut bytes = 0;
         for &copy in &job.copies {
             let name = copy_name(copy, job.quality);
-            move_to(&out.0.join(&name), &place.join(&name)).await?;
+            let made = out.0.join(&name);
+            bytes += tokio::fs::metadata(&made).await?.len();
+            move_to(&made, &place.join(&name)).await?;
+        }
+        if bytes > 0 {
+            self.count_copies(workspace, bytes).await;
         }
         let passages = if matches!(answer.words, Some(Words::All | Words::Cut)) {
             let words = out.0.join(WORDS);
@@ -159,6 +166,7 @@ impl Folder {
             copies,
             // A PDF whose text cannot be read may still have pages to look at.
             words: found.words && !(last && kind == FileKind::Pdf),
+            limit: LIMIT,
         };
         let made = self.make(&turn, workspace, &sha, wish).await;
         drop(turn);
@@ -237,6 +245,20 @@ fn side(pixels: Option<u32>) -> Option<i32> {
     pixels.and_then(|pixels| i32::try_from(pixels).ok())
 }
 
+/// The first of `passages` that fit in `room` bytes, and whether some did not.
+fn within(mut passages: Vec<Passage>, room: usize) -> (Vec<Passage>, bool) {
+    let mut taken = 0_usize;
+    let fit = (passages.iter())
+        .take_while(|passage| {
+            taken = taken.saturating_add(passage.text.len());
+            taken <= room
+        })
+        .count();
+    let cut = fit < passages.len();
+    passages.truncate(fit);
+    (passages, cut)
+}
+
 async fn store(
     pool: &PgPool,
     workspace: WorkspaceId,
@@ -244,13 +266,27 @@ async fn store(
     answer: Answer,
     passages: Vec<Passage>,
 ) -> Result<(), DbError> {
+    let mut tx = db::begin_files(pool, workspace).await?;
+    let sizes = sqlx::query!(
+        r#"SELECT size,
+               (SELECT COALESCE(sum(pg_column_size(body)), 0) FROM file_texts)::bigint AS "texts!"
+           FROM file_contents WHERE sha256 = $1"#,
+        &sha[..]
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    // Erased meanwhile.
+    let Some(sizes) = sizes else {
+        return Ok(());
+    };
+    let (passages, cut) = within(passages, text_room(sizes.size, sizes.texts));
     let words = match answer.words {
+        Some(Words::All) if cut => "cut",
         Some(Words::All) => "ready",
         Some(Words::Cut) => "cut",
         Some(Words::Empty) => "empty",
         Some(Words::Unreadable) | None => "failed",
     };
-    let mut tx = db::begin_files(pool, workspace).await?;
     let there = sqlx::query!(
         "UPDATE file_contents SET \
              picture = CASE WHEN picture = 'waiting' THEN 'ready' ELSE picture END, \

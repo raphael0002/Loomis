@@ -1,6 +1,11 @@
 //! Transactional email: the mailer (Resend, or a local folder for development and tests), the
 //! messages Loomis writes, and the job that sends the outbox with retries.
-use std::{path::PathBuf, time::Duration};
+use std::{
+    fs::{DirBuilder, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use domain::WorkspaceId;
 use serde_json::json;
@@ -11,8 +16,10 @@ use crate::db::{self, DbError, Tx};
 
 /// Longest a provider call may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// Messages tried in one run, so a slow provider cannot hold the job.
+/// Messages tried in one run, and how long it may take: a slow provider does not hold the job, and
+/// the due jobs of others come before the next run.
 const BATCH: i64 = 20;
+const RUN_TIME: Duration = Duration::from_secs(60);
 /// Longest subject the outbox takes, in characters.
 const SUBJECT_MAX: usize = 200;
 /// Attempts before a message is given up.
@@ -39,6 +46,22 @@ pub(crate) fn public_url() -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
+/// Makes a folder that nobody else on this computer may read.
+fn private_folder(dir: &Path) -> io::Result<()> {
+    let mut folder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder.recursive(true).create(dir)
+}
+
+/// Makes a file that nobody else on this computer may read.
+fn private_file(path: &Path) -> io::Result<File> {
+    let mut file = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.write(true).create_new(true).open(path)
+}
+
 impl Mailer {
     /// `RESEND_API_KEY` and `MAIL_FROM` make Resend; otherwise a local folder in the temp
     /// directory (or `LOOMIS_MAIL_DIR`) keeps every message.
@@ -52,7 +75,10 @@ impl Mailer {
                 key,
                 from,
             },
-            _ => Self::Local { dir },
+            _ => {
+                tracing::warn!(dir = %dir.display(), "no email is sent: each is only kept as a file");
+                Self::Local { dir }
+            }
         }
     }
 
@@ -108,7 +134,7 @@ impl Mailer {
                 ))
             }
             Self::Local { dir } => {
-                std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+                private_folder(dir).map_err(|error| error.to_string())?;
                 let safe: String = to
                     .chars()
                     .map(|c| {
@@ -120,11 +146,11 @@ impl Mailer {
                     })
                     .collect();
                 let name = format!("{}-{}-{safe}.txt", now_ms(), Uuid::now_v7());
-                std::fs::write(
-                    dir.join(name),
-                    format!("To: {to}\nSubject: {subject}\n\n{text}\n\n-- html --\n{html}\n"),
-                )
-                .map_err(|error| error.to_string())
+                let text =
+                    format!("To: {to}\nSubject: {subject}\n\n{text}\n\n-- html --\n{html}\n");
+                private_file(&dir.join(name))
+                    .and_then(|mut file| file.write_all(text.as_bytes()))
+                    .map_err(|error| error.to_string())
             }
         }
     }
@@ -177,6 +203,11 @@ pub(crate) async fn queue(
 /// Where an invitation's link leads.
 pub(crate) fn invite_link(token: &str) -> String {
     link(&format!("auth/invite/{token}"))
+}
+
+/// Where somebody lets another account of theirs in.
+pub(crate) fn account_link(token: &str) -> String {
+    link(&format!("auth/account/{token}"))
 }
 
 /// Where a workspace's invite link leads.
@@ -399,73 +430,72 @@ pub(crate) async fn deliver(
     workspace: domain::WorkspaceId,
     mailer: &Mailer,
 ) -> Result<(), DbError> {
-    loop {
-        let mut tx = db::begin_job(pool, workspace).await?;
-        let due = sqlx::query!(
-            r#"SELECT id, to_email, subject, text_body, html_body, off_url
-               FROM mail_outbox WHERE sent_at IS NULL AND next_at <= now()
-               ORDER BY next_at LIMIT $1
-               FOR UPDATE SKIP LOCKED"#,
-            BATCH
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        if due.is_empty() {
-            tx.commit().await?;
-            let mut tx = db::begin_files(pool, workspace).await?;
-            crate::jobs::hold(&mut tx, workspace, "mail").await?;
-            sqlx::query!(
-                "UPDATE jobs SET run_at = COALESCE(
-                     (SELECT min(next_at) FROM mail_outbox WHERE sent_at IS NULL),
-                     now() + interval '1 day')
-                 WHERE workspace_id = $1 AND kind = 'mail'",
-                workspace.as_uuid()
+    let mut tx = db::begin_job(pool, workspace).await?;
+    let due = sqlx::query!(
+        r#"SELECT id, to_email, subject, text_body, html_body, off_url
+           FROM mail_outbox WHERE sent_at IS NULL AND next_at <= now()
+           ORDER BY next_at LIMIT $1
+           FOR UPDATE SKIP LOCKED"#,
+        BATCH
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let started = Instant::now();
+    for message in due {
+        if started.elapsed() > RUN_TIME {
+            break;
+        }
+        let outcome = mailer
+            .send(
+                message.id,
+                &message.to_email,
+                &message.subject,
+                &message.text_body,
+                &message.html_body,
+                message.off_url.as_deref(),
             )
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(());
+            .await;
+        let mut tx = db::begin_job(pool, workspace).await?;
+        match outcome {
+            Ok(()) => {
+                sqlx::query!(
+                    "UPDATE mail_outbox SET sent_at = now(), attempts = attempts + 1 \
+                     WHERE id = $1",
+                    message.id
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+            Err(error) => {
+                sqlx::query!(
+                    r#"UPDATE mail_outbox SET attempts = attempts + 1,
+                           next_at = now() + (ARRAY[15, 60, 300, 900, 1800, 3600])
+                               [least(attempts + 1, 6)] * interval '1 second',
+                           last_error = $2,
+                           sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
+                       WHERE id = $1"#,
+                    message.id,
+                    error.chars().take(500).collect::<String>(),
+                    TRIES_MAX
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         tx.commit().await?;
-        for message in due {
-            let outcome = mailer
-                .send(
-                    message.id,
-                    &message.to_email,
-                    &message.subject,
-                    &message.text_body,
-                    &message.html_body,
-                    message.off_url.as_deref(),
-                )
-                .await;
-            let mut tx = db::begin_job(pool, workspace).await?;
-            match outcome {
-                Ok(()) => {
-                    sqlx::query!(
-                        "UPDATE mail_outbox SET sent_at = now(), attempts = attempts + 1 \
-                         WHERE id = $1",
-                        message.id
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                Err(error) => {
-                    sqlx::query!(
-                        r#"UPDATE mail_outbox SET attempts = attempts + 1,
-                               next_at = now() + (ARRAY[15, 60, 300, 900, 1800, 3600])
-                                   [least(attempts + 1, 6)] * interval '1 second',
-                               last_error = $2,
-                               sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
-                           WHERE id = $1"#,
-                        message.id,
-                        error.chars().take(500).collect::<String>(),
-                        TRIES_MAX
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-            tx.commit().await?;
-        }
     }
+    let mut tx = db::begin_files(pool, workspace).await?;
+    crate::jobs::hold(&mut tx, workspace, "mail").await?;
+    sqlx::query!(
+        "UPDATE jobs SET run_at = greatest(now(), COALESCE(
+             (SELECT min(next_at) FROM mail_outbox WHERE sent_at IS NULL),
+             now() + interval '1 day'))
+         WHERE workspace_id = $1 AND kind = 'mail'",
+        workspace.as_uuid()
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }

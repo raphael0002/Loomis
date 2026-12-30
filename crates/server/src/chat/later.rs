@@ -178,7 +178,7 @@ pub(crate) async fn run_due(
         send(pool, hub, workspace, (id, user)).await?;
     }
     let writer = match hub {
-        Some(hub) => Some(hub.writer(workspace).await),
+        Some(hub) => Some(hub.writer_soon(workspace).await?),
         None => None,
     };
     let mut tx = db::begin_write(pool, workspace).await?;
@@ -237,7 +237,7 @@ async fn send(
     (id, user): (MessageId, UserId),
 ) -> Result<(), DbError> {
     let writer = match hub {
-        Some(hub) => Some(hub.writer(workspace).await),
+        Some(hub) => Some(hub.writer_soon(workspace).await?),
         None => None,
     };
     // Read only now that nobody else writes.

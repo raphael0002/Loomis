@@ -2,6 +2,8 @@
 use crate::DomainError;
 
 /// Longest webhook address kept.
+/// Most hooks one project sends to.
+pub const HOOKS_MAX: i64 = 10;
 pub const HOOK_URL_MAX: usize = 500;
 
 const SCHEME: &str = "https://";

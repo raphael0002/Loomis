@@ -13,6 +13,7 @@ use crate::db::TimeEntryRecord;
 struct Stored {
     running: bool,
     project: ProjectId,
+    issue: IssueId,
     minutes: i32,
     day: Day,
     archived: bool,
@@ -174,6 +175,9 @@ impl Write {
         .await?;
         let (user, day) = (record.user_id, record.day);
         self.entry_changed(record, minutes.is_some()).await?;
+        if minutes.is_some() {
+            self.approve_again(Day::from_days(day)).await?;
+        }
         // Its week may have been sent while it ran.
         self.waiting_weeks_changed(&[user], &[day]).await
     }
@@ -270,8 +274,13 @@ impl Write {
             self.start_must_fit(start, day.unwrap_or(stored.day), length, timer)
                 .await?;
         }
-        // Bringing back removed time is never refused, so Undo loses none.
-        if (minutes.is_some() || moved.is_some()) && !archived.unwrap_or(stored.archived) {
+        let restored = stored.archived && archived == Some(false);
+        let longer = minutes.is_some_and(|minutes| i32::from(minutes) > stored.minutes);
+        if restored || longer || moved.is_some() || billable == Some(true) {
+            self.may_log_on(stored.issue).await?;
+        }
+        let live = !archived.unwrap_or(stored.archived);
+        if live && (minutes.is_some() || moved.is_some() || restored) {
             self.day_must_hold(id, day.unwrap_or(stored.day), length.into())
                 .await?;
         }
@@ -312,7 +321,7 @@ impl Write {
     }
 
     /// Refuses new time on a day too far from the workspace's today.
-    async fn day_must_be_near(&mut self, day: Day) -> Result<(), MutationError> {
+    pub(super) async fn day_must_be_near(&mut self, day: Day) -> Result<(), MutationError> {
         let today = sqlx::query_scalar!(
             r#"SELECT (now() AT TIME ZONE time_zone)::date - DATE '1970-01-01' AS "day!"
                FROM workspaces WHERE id = $1"#,
@@ -377,7 +386,7 @@ impl Write {
     /// Locks the actor's own entry; someone else's does not exist for them.
     async fn own_entry(&mut self, id: TimeEntryId) -> Result<Stored, MutationError> {
         let found = sqlx::query!(
-            r#"SELECT user_id, project_id, minutes, source = 'timer' AS "timer!",
+            r#"SELECT user_id, project_id, issue_id, minutes, source = 'timer' AS "timer!",
                    started_at IS NOT NULL AS "has_start!",
                    work_date - DATE '1970-01-01' AS "day!",
                    (source = 'timer' AND ended_at IS NULL AND archived_at IS NULL) AS "running!",
@@ -394,6 +403,7 @@ impl Write {
         Ok(Stored {
             running: found.running,
             project: ProjectId::from_uuid(found.project_id),
+            issue: IssueId::from_uuid(found.issue_id),
             minutes: found.minutes,
             day: Day::from_days(found.day),
             archived: found.archived,

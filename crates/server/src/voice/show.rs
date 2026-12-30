@@ -1,13 +1,16 @@
 //! Screens and cameras in a call. A pass never opens them: whoever wants to show something asks here,
 //! and `LiveKit` lets them send it from then on, if there is room. The look at each call takes away
 //! again what nobody asked for.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, PoisonError},
+};
 
 use axum::{Json, extract::State, http::StatusCode};
 use domain::{Show, Shows, UserId};
 use protocol::ShowInCall;
 
-use super::{Access, LiveKit, LiveKitError, Place, access, room_name};
+use super::{Access, LiveKit, LiveKitError, Place, Showing, access, room_name};
 use crate::{
     api::ApiError,
     db,
@@ -72,7 +75,8 @@ impl LiveKit {
         };
         let place = (ask.workspace, ask.channel);
         let (room, identity) = (room_name(place), user.to_string());
-        let mut shown = self.shown.lock().await;
+        let showing = self.showing(place);
+        let mut shown = showing.lock().await;
         let people = self.people(&room).await.map_err(failed)?;
         let (me, others): (Vec<_>, Vec<_>) =
             (people.iter()).partition(|person| person.identity == identity);
@@ -83,12 +87,12 @@ impl LiveKit {
         if ask.on && !ask.show.has_room(others.count()) {
             return Err(ApiError::Full);
         }
-        let has = still(shown.get(&place), user, me.permission.shows());
+        let has = still(shown.as_ref(), user, me.permission.shows());
         let rights = access.rights(has.with(ask.show, ask.on));
         self.permit(&room, &identity, rights)
             .await
             .map_err(failed)?;
-        if let Some(shown) = shown.get_mut(&place) {
+        if let Some(shown) = shown.as_mut() {
             shown.insert(user, rights.shows);
         }
         hub.show(place, user, rights.shows);
@@ -106,17 +110,23 @@ impl LiveKit {
         access: Access,
     ) -> Result<(), LiveKitError> {
         let (room, identity) = (room_name(place), user.to_string());
-        let calls = self.shown.lock().await;
+        let showing = self.showing(place);
+        let shown = showing.lock().await;
         let people = self.people(&room).await?;
         let me = people.iter().find(|person| person.identity == identity);
         let send = me.map_or_else(Shows::default, |me| me.permission.shows());
-        let rights = access.rights(still(calls.get(&place), user, send));
+        let rights = access.rights(still(shown.as_ref(), user, send));
         self.permit(&room, &identity, rights).await
     }
 
     /// Keeps only the calls that go on.
-    pub(super) async fn forget_shown(&self, going: &HashSet<Place>) {
-        let mut shown = self.shown.lock().await;
-        shown.retain(|place, _| going.contains(place));
+    pub(super) fn forget_shown(&self, going: &HashSet<Place>) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.retain(|place, call| going.contains(place) || Arc::strong_count(call) > 1);
+    }
+
+    pub(super) fn showing(&self, place: Place) -> Showing {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(shown.entry(place).or_default())
     }
 }

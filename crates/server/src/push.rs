@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
 };
 use uuid::Uuid;
@@ -47,10 +47,13 @@ const LOGIN_SECONDS: u64 = 3600;
 const RENEW_EARLY: Duration = Duration::from_secs(60);
 /// How long Google keeps a notification for a phone that is off.
 const KEEP: Duration = Duration::from_hours(24);
-/// Batches of changes that may wait; past that a notification is dropped, never a write held up.
+/// Batches of changes that may wait, and how many of them of one workspace; past that a notification
+/// is dropped, never a write held up.
 const WAITING_MAX: usize = 256;
-/// Notifications on their way at once.
+pub(crate) const WAITING_EACH: usize = 32;
+/// Notifications on their way at once, and how many may wait for that or for another try.
 const AT_ONCE: usize = 32;
+const UNDER_WAY_MAX: usize = 2_000;
 const TRIES: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(1);
 /// Google asks for a minute after "too many"; where it asks for more, the notification is dropped.
@@ -58,8 +61,8 @@ const QUOTA_PAUSE: Duration = Duration::from_secs(60);
 
 /// What happened in a workspace, for the phones.
 pub(crate) enum News {
-    /// This was committed.
-    Changes(WorkspaceId, Arc<[Change]>),
+    /// This was committed. The permit is the place it takes among its workspace's.
+    Changes(WorkspaceId, Arc<[Change]>, OwnedSemaphorePermit),
     /// These began to ring, or stopped.
     Rings(WorkspaceId, Vec<PhoneRing>),
 }
@@ -74,8 +77,39 @@ pub(crate) struct PhoneRing {
     pub(crate) stops: bool,
 }
 
-pub(crate) fn queue() -> (mpsc::Sender<News>, mpsc::Receiver<News>) {
-    mpsc::channel(WAITING_MAX)
+/// What is to be sent to phones waits here. Rings have a queue of their own: no flood of messages
+/// holds them up.
+#[derive(Clone)]
+pub(crate) struct Phones {
+    changes: mpsc::Sender<News>,
+    rings: mpsc::Sender<News>,
+}
+
+impl Phones {
+    /// Whether there was room for what was committed in `workspace`, whose share is `share`.
+    pub(crate) fn tell(
+        &self,
+        share: &Arc<Semaphore>,
+        workspace: WorkspaceId,
+        changes: &Arc<[Change]>,
+    ) -> bool {
+        let Ok(place) = Arc::clone(share).try_acquire_owned() else {
+            return false;
+        };
+        let news = News::Changes(workspace, Arc::clone(changes), place);
+        self.changes.try_send(news).is_ok()
+    }
+
+    pub(crate) fn ring(&self, workspace: WorkspaceId, rings: Vec<PhoneRing>) -> bool {
+        self.rings.try_send(News::Rings(workspace, rings)).is_ok()
+    }
+}
+
+/// The two queues, first the one of what was committed.
+pub(crate) fn queues() -> (Phones, [mpsc::Receiver<News>; 2]) {
+    let (changes, committed) = mpsc::channel(WAITING_MAX);
+    let (rings, ringing) = mpsc::channel(WAITING_MAX);
+    (Phones { changes, rings }, [committed, ringing])
 }
 
 /// Whether a change may ring a phone at all.
@@ -300,9 +334,23 @@ pub(crate) async fn work(
     pool: PgPool,
     hub: Arc<Hub>,
     firebase: Firebase,
-    mut news: mpsc::Receiver<News>,
+    [committed, ringing]: [mpsc::Receiver<News>; 2],
 ) -> Infallible {
     let firebase = Arc::new(firebase);
+    tokio::join!(
+        send_all(&pool, &hub, &firebase, committed),
+        send_all(&pool, &hub, &firebase, ringing)
+    )
+    .0
+}
+
+async fn send_all(
+    pool: &PgPool,
+    hub: &Hub,
+    firebase: &Arc<Firebase>,
+    mut news: mpsc::Receiver<News>,
+) -> Infallible {
+    let slots = Arc::new(Semaphore::new(AT_ONCE));
     let mut told = HashMap::new();
     let mut sending = JoinSet::new();
     loop {
@@ -312,10 +360,10 @@ pub(crate) async fn work(
             else => std::future::pending().await,
         };
         let pushes = match news {
-            News::Changes(workspace, changes) => {
-                pushes(&pool, &hub, workspace, &changes, &mut told).await
+            News::Changes(workspace, changes, _place) => {
+                pushes(pool, hub, workspace, &changes, &mut told).await
             }
-            News::Rings(workspace, rings) => calls(&pool, workspace, &rings).await,
+            News::Rings(workspace, rings) => calls(pool, workspace, &rings).await,
         };
         let pushes = match pushes {
             Ok(pushes) => pushes,
@@ -325,21 +373,29 @@ pub(crate) async fn work(
             }
         };
         for push in pushes {
-            if sending.len() >= AT_ONCE {
-                sending.join_next().await;
+            if sending.len() >= UNDER_WAY_MAX {
+                tracing::warn!("too much is on its way to phones; a notification was dropped");
+                continue;
             }
-            sending.spawn(deliver(pool.clone(), Arc::clone(&firebase), push));
+            let slots = Arc::clone(&slots);
+            sending.spawn(deliver(pool.clone(), Arc::clone(firebase), slots, push));
         }
     }
 }
 
-async fn deliver(pool: PgPool, firebase: Arc<Firebase>, push: Push) {
+async fn deliver(pool: PgPool, firebase: Arc<Firebase>, slots: Arc<Semaphore>, push: Push) {
     for attempt in 0..TRIES {
         // Too late to ring.
         if push.left() < Duration::from_secs(1) {
             return;
         }
-        match firebase.send(&push).await {
+        // Held only while it is sent, not while it waits for another try.
+        let Ok(slot) = slots.acquire().await else {
+            return;
+        };
+        let sent = firebase.send(&push).await;
+        drop(slot);
+        match sent {
             Ok(()) => return,
             Err(Refused::Gone) => {
                 let forgotten =
@@ -610,8 +666,12 @@ async fn devices(tx: &mut Tx, users: &[UserId]) -> Result<Vec<(String, UserId, U
     )
     .fetch_all(&mut **tx)
     .await?;
+    let sessions: Vec<_> = found.iter().map(|phone| phone.id).collect();
+    let mut open = db::entries(tx, &sessions).await?;
+    open.retain(|entry| entry.closed.is_none());
     Ok(found
         .into_iter()
+        .filter(|phone| open.iter().any(|entry| entry.session == phone.id))
         .map(|phone| (phone.token, UserId::from_uuid(phone.user_id), phone.id))
         .collect())
 }
@@ -663,3 +723,6 @@ pub(crate) async fn unregister(
         .map_err(DbError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[cfg(test)]
+mod tests;

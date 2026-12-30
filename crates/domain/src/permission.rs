@@ -163,10 +163,17 @@ pub fn can_change_role(actor: &Actor, current: &Held, new: &Held, target: UserId
 }
 
 /// Putting `user` in `lead`'s team, which may let `lead` see their hours and work: only someone
-/// who sees everyone's. Guests neither lead nor are led.
+/// who sees everyone's and approves everyone's time, as a lead does both for their team. Guests
+/// neither lead nor are led.
 pub fn can_set_lead(actor: &Actor, user: (UserId, RoleKind), lead: (UserId, RoleKind)) -> bool {
     can_invite(actor)
-        && allowed(actor, Permission::SeePeople)
+        && [
+            Permission::SeePeople,
+            Permission::SeeTime,
+            Permission::ApproveTime,
+        ]
+        .into_iter()
+        .all(|permission| allowed(actor, permission))
         && user.0 != lead.0
         && !user.1.guest()
         && !lead.1.guest()

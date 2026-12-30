@@ -1,8 +1,11 @@
 //! Recurring issues: the nightly run turns each due template into issues.
-use domain::{Day, IssueId, ProjectId, SortKey, UserId, WorkspaceId, recurrence_due};
+use domain::{Day, IssueId, ProjectId, UserId, WorkflowStateId, WorkspaceId, recurrence_due};
 use uuid::Uuid;
 
-use crate::db::{self, DbError, Tx};
+use crate::{
+    db::{self, DbError, Tx},
+    order,
+};
 
 /// One live recurrence with its template, as the run reads them. The template's text is left out: many
 /// may share a long one, and all of them are held at once.
@@ -48,48 +51,69 @@ pub(crate) async fn make_due(
     .fetch_all(&mut **tx)
     .await?;
     for repeat in due {
-        let state = sqlx::query_scalar!(
-            "SELECT id FROM workflow_states WHERE project_id = $1 AND category = 'todo' \
-             AND archived_at IS NULL ORDER BY sort_key LIMIT 1",
-            repeat.project_id
-        )
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some(state) = state else {
-            continue;
-        };
-        let every = u32::try_from(repeat.every_days).unwrap_or(1);
-        let (made, next) = recurrence_due(Day::from_days(repeat.next_on), today, every);
-        let mut on = Day::from_days(repeat.next_on);
-        let made = if repeat.archived { 0 } else { made };
-        for _ in 0..made {
-            make_one(tx, workspace, &repeat, state, on).await?;
-            on = on.plus(repeat.every_days);
+        sqlx::query!("SAVEPOINT repeat").execute(&mut **tx).await?;
+        match make(tx, workspace, today, &repeat).await {
+            // One that cannot be made does not keep the others from their issues.
+            Err(error) if error.permanent() => {
+                tracing::warn!(%error, recurring = %repeat.id, "a repeating task was not made");
+                sqlx::query!("ROLLBACK TO SAVEPOINT repeat")
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            made => made?,
         }
-        let updated = sqlx::query_as!(
-            crate::db::RecurringRecord,
-            r#"UPDATE recurring_issues SET next_on = DATE '1970-01-01' + $2::integer
+    }
+    Ok(())
+}
+
+/// The issues of one recurrence.
+async fn make(
+    tx: &mut Tx,
+    workspace: WorkspaceId,
+    today: Day,
+    repeat: &Due,
+) -> Result<(), DbError> {
+    let state = sqlx::query_scalar!(
+        "SELECT id FROM workflow_states WHERE project_id = $1 AND category = 'todo' \
+             AND archived_at IS NULL ORDER BY sort_key LIMIT 1",
+        repeat.project_id
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let every = u32::try_from(repeat.every_days).unwrap_or(1);
+    let (made, next) = recurrence_due(Day::from_days(repeat.next_on), today, every);
+    let mut on = Day::from_days(repeat.next_on);
+    let made = if repeat.archived { 0 } else { made };
+    for _ in 0..made {
+        make_one(tx, workspace, repeat, state, on).await?;
+        on = on.plus(repeat.every_days);
+    }
+    let updated = sqlx::query_as!(
+        crate::db::RecurringRecord,
+        r#"UPDATE recurring_issues SET next_on = DATE '1970-01-01' + $2::integer
                WHERE id = $1
                RETURNING id, project_id, template_id, every_days,
                    next_on - DATE '1970-01-01' AS "next_on!", false AS "archived!""#,
-            repeat.id,
-            next.days()
-        )
-        .fetch_one(&mut **tx)
-        .await?;
-        // The row streams so the page shows the new next day.
-        let row = protocol::RecurringRow::try_from(updated)?;
-        db::log_change(
-            tx,
-            workspace,
-            Some(ProjectId::from_uuid(repeat.project_id)),
-            None,
-            &protocol::Row::Recurring(row),
-            repeat.id,
-            "update",
-        )
-        .await?;
-    }
+        repeat.id,
+        next.days()
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    // The row streams so the page shows the new next day.
+    let row = protocol::RecurringRow::try_from(updated)?;
+    db::log_change(
+        tx,
+        workspace,
+        Some(ProjectId::from_uuid(repeat.project_id)),
+        None,
+        &protocol::Row::Recurring(row),
+        repeat.id,
+        "update",
+    )
+    .await?;
     Ok(())
 }
 
@@ -114,19 +138,11 @@ async fn make_one(
     if there {
         return Ok(());
     }
-    let last = sqlx::query_scalar!(
-        "SELECT max(sort_key) FROM issues WHERE state_id = $1",
-        state
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    let last = last
-        .map(SortKey::try_from)
-        .transpose()
-        .map_err(|_| DbError::Stored("issue sort key"))?;
-    let sort_key =
-        SortKey::between(last.as_ref(), None).map_err(|_| DbError::Stored("issue sort key"))?;
     let id = Uuid::now_v7();
+    let (column, moving) = (WorkflowStateId::from_uuid(state), IssueId::from_uuid(id));
+    // The clients connected now read them from the log, like the issue itself.
+    let mut moved = Vec::new();
+    let sort_key = order::last(tx, workspace, column, moving, &mut moved).await?;
     let title = if repeat.title.trim().is_empty() {
         repeat.name.clone()
     } else {

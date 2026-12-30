@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id\n                   WHERE m.user_id = $1 AND m.status = 'active' AND w.id <> $2\n                     AND (w.second_step OR NOT $3)) AS \"elsewhere!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "elsewhere!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0c96ba6c9309979d959fd7171764b87229619795c75163f57e42bf09e0f89bbd"
+}

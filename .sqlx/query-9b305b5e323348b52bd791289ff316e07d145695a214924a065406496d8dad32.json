@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM change_log c WHERE c.entity = 'issue' AND c.created_at < now() - interval '1 day' AND EXISTS (SELECT FROM change_log n WHERE n.entity = 'issue' AND n.entity_id = c.entity_id AND n.project_id = c.project_id AND n.sync_id > c.sync_id) AND c.sync_id NOT IN (SELECT min(sync_id) FROM change_log GROUP BY project_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9b305b5e323348b52bd791289ff316e07d145695a214924a065406496d8dad32"
+}

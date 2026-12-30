@@ -375,14 +375,25 @@ pub fn import_priority(text: &str) -> Priority {
 }
 
 /// `text` as one CSV cell. A spreadsheet runs a cell that starts like a formula, so such a cell
-/// gets a leading `'`, which makes it text.
+/// gets a leading `'`, which makes it text; and so does whatever follows a sign that some
+/// spreadsheets begin a new cell at.
 pub fn csv_cell(text: &str) -> String {
-    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{guard}{}\"", text.replace('"', "\"\""))
+    let mut cell = String::with_capacity(text.len() + 2);
+    cell.push('"');
+    let mut begins = true;
+    for letter in text.chars() {
+        let splits = matches!(letter, '\t' | '\r' | '\n');
+        if begins && (splits || matches!(letter, '=' | '+' | '-' | '@')) {
+            cell.push('\'');
+        }
+        if letter == '"' {
+            cell.push('"');
+        }
+        cell.push(letter);
+        begins = splits || letter == ';' || (begins && matches!(letter, ' ' | '"'));
+    }
+    cell.push('"');
+    cell
 }
 
 #[cfg(test)]

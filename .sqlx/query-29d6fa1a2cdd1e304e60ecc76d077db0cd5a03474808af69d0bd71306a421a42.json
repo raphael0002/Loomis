@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM (\n                   SELECT lower(email) AS email FROM workspace_bans\n                   UNION ALL\n                   SELECT lower(u.email) FROM memberships m JOIN users u ON u.id = m.user_id\n                   UNION ALL\n                   SELECT email FROM invitations\n                   WHERE used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()\n               ) k\n               WHERE regexp_replace(k.email, '\\+[^@]*@', '@') = $1) AS \"known!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "29d6fa1a2cdd1e304e60ecc76d077db0cd5a03474808af69d0bd71306a421a42"
+}

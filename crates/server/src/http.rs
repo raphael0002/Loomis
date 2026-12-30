@@ -15,7 +15,7 @@ use axum::{
         ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State,
         WebSocketUpgrade, rejection::FormRejection,
     },
-    http::{HeaderMap, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -24,7 +24,8 @@ use axum::{
 use domain::{UserId, WorkspaceId};
 use futures_util::{StreamExt, stream};
 use protocol::{
-    AuthConfig, EmailChoices, MAX_FRAME, Me, Provider, RefreshRequest, SignInNumber, SignInRequest,
+    AuthConfig, EmailChoices, MAX_FRAME, Me, NEEDS, Provider, RefreshRequest, SecondStep,
+    SecondStepCode, SecondStepCodes, SecondStepSecret, SignInNumber, SignInRequest,
     StatementRequest, Tokens,
 };
 use serde::Deserialize;
@@ -43,7 +44,7 @@ use crate::{
     pages::{self, page},
     pictures,
     push::{self, Firebase},
-    status,
+    second_step, status,
     sync::{Connection, Hub},
     view::View,
     voice::{self, LiveKit},
@@ -72,7 +73,15 @@ fn auth_routes(limit: Arc<Limiter>) -> Router<AppState> {
         .route("/auth/refresh", post(refresh))
         .route("/auth/sign-out", post(sign_out))
         .route("/auth/me", get(me))
+        .route(
+            "/auth/second-step",
+            get(second_step_state)
+                .post(begin_second_step)
+                .put(pass_second_step)
+                .delete(end_second_step),
+        )
         .route("/auth/invite/{token}", get(invite_link).post(accept_invite))
+        .route("/auth/account/{token}", get(account_link).post(add_account))
         .layer(DefaultBodyLimit::max(AUTH_MAX_BYTES))
         .route_layer(middleware::from_fn_with_state(STRANGERS_TIME, in_time))
         .route_layer(middleware::from_fn_with_state(limit, limited))
@@ -131,7 +140,7 @@ pub async fn serve_with_files(
     files: FileStore,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let (news, committed) = push::queue();
+    let (news, committed) = push::queues();
     let state = AppState {
         pool,
         started: Instant::now(),
@@ -202,7 +211,8 @@ pub async fn serve_with_files(
         .merge(hooks)
         .merge(api)
         .merge(join)
-        .with_state(state);
+        .with_state(state)
+        .layer(middleware::map_response(careful));
     // Sync frames are small and latency-bound: never let Nagle hold one back.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {
@@ -225,6 +235,27 @@ pub async fn serve_with_files(
         never = telling => match never {},
         never = filing => match never {},
     }
+}
+
+/// What every answer says unless it said otherwise: nothing in between keeps it, its kind is not
+/// guessed, and a server reached over https is never asked without.
+async fn careful(mut response: Response) -> Response {
+    let unchanged = response.status() == StatusCode::NOT_MODIFIED;
+    let headers = response.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    if !unchanged {
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
+    if crate::mail::public_url().is_some_and(|url| url.starts_with("https://")) {
+        headers
+            .entry(header::STRICT_TRANSPORT_SECURITY)
+            .or_insert(HeaderValue::from_static("max-age=31536000"));
+    }
+    response
 }
 
 /// The routes of files. Looking at them has a limit of its own, as one page may show many.
@@ -555,28 +586,95 @@ async fn sign_out(
 }
 
 async fn me(State(state): State<AppState>, session: Authenticated) -> Result<Json<Me>, AuthError> {
-    Ok(Json(auth::me(&state.pool, session.user).await?))
+    Ok(Json(auth::me(&state.pool, session.user, session.id).await?))
+}
+
+async fn second_step_state(
+    State(state): State<AppState>,
+    session: Authenticated,
+) -> Result<Json<SecondStep>, AuthError> {
+    Ok(Json(second_step::state(&state.pool, session.by()).await?))
+}
+
+async fn begin_second_step(
+    State(state): State<AppState>,
+    session: Authenticated,
+) -> Result<Json<SecondStepSecret>, AuthError> {
+    Ok(Json(second_step::begin(&state.pool, session.by()).await?))
+}
+
+async fn pass_second_step(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Json(body): Json<SecondStepCode>,
+) -> Result<Json<SecondStepCodes>, AuthError> {
+    let code = body.code.expose();
+    Ok(Json(
+        second_step::pass(&state.pool, session.by(), code).await?,
+    ))
+}
+
+async fn end_second_step(
+    State(state): State<AppState>,
+    session: Authenticated,
+    Json(body): Json<SecondStepCode>,
+) -> Result<StatusCode, AuthError> {
+    second_step::turn_off(&state.pool, session.by(), body.code.expose()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Opens an invite link: says how to join, or asks someone who is in another workspace already.
 /// Opening it changes nothing, as mail scanners do it too.
-async fn invite_link(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    headers: HeaderMap,
-) -> Response {
+async fn invite_link(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     let found = async {
         let Some(linked) = crate::invite::opened_invite(&state.pool, &token).await? else {
             return Ok(None);
         };
-        let joins = crate::invite::joins_here(&state.pool, &linked.email).await?;
-        Ok(Some((linked, joins.is_some())))
+        Ok(Some(linked))
     };
     match found.await {
-        Ok(Some((linked, joins))) => pages::invite(&linked, joins, &headers),
+        Ok(Some(linked)) => pages::invite(&linked),
         Ok(None) => unusable_invite(),
         Err(error) => failed(&error),
     }
+}
+
+/// Asks whoever has the mailbox whether another account of theirs may sign in. Opening it changes
+/// nothing.
+async fn account_link(Path(token): Path<String>) -> Response {
+    let Some(method) = auth::second::asked(&token) else {
+        return unusable_account();
+    };
+    let method = method.name();
+    page(
+        StatusCode::OK,
+        &format!("Sign in with {method} too?"),
+        &format!(
+            r#"<p>From now on that {method} account opens Loomis as you.</p><form method="post"><button class="press">Yes, that is my account</button></form><p class="last">Not you? Close the page and nothing happens.</p>"#
+        ),
+    )
+}
+
+async fn add_account(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    match auth::second::confirm(&state.pool, &token).await {
+        Ok(Some(method)) => pages::done(
+            "Your account is confirmed",
+            &format!(
+                r#"<p>Now sign in with {} again.</p><a class="press" href="loomis://open">Open Loomis</a>"#,
+                method.name()
+            ),
+        ),
+        Ok(None) => unusable_account(),
+        Err(error) => error.into_response(),
+    }
+}
+
+fn unusable_account() -> Response {
+    page(
+        StatusCode::NOT_FOUND,
+        "This link is not valid",
+        "It works once, for 30 minutes. Sign in to Loomis again to get another.",
+    )
 }
 
 fn unusable_invite() -> Response {
@@ -588,9 +686,14 @@ fn unusable_invite() -> Response {
 }
 
 /// Joins the workspace of an invite link, for someone who is in another one already.
-async fn accept_invite(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+async fn accept_invite(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     match joined(&state, &token).await {
-        Ok(Some((workspace, name))) => pages::done(
+        Ok(Some(Joined::Proven(email))) => pages::proven(&email, &headers),
+        Ok(Some(Joined::In(workspace, name))) => pages::done(
             &format!("You are in {name}"),
             &format!(
                 r#"<p>Loomis goes straight to it.</p><a class="press" href="loomis://open/{workspace}/inbox">Open {}</a>"#,
@@ -602,18 +705,22 @@ async fn accept_invite(State(state): State<AppState>, Path(token): Path<String>)
     }
 }
 
-async fn joined(
-    state: &AppState,
-    token: &str,
-) -> Result<Option<(WorkspaceId, String)>, db::DbError> {
+enum Joined {
+    In(WorkspaceId, String),
+    /// They sign in for the first time after this, with this address.
+    Proven(String),
+}
+
+async fn joined(state: &AppState, token: &str) -> Result<Option<Joined>, db::DbError> {
     let Some(linked) = crate::invite::by_link(&state.pool, token).await? else {
         return Ok(None);
     };
     let Some(user) = crate::invite::joins_here(&state.pool, &linked.email).await? else {
-        return Ok(None);
+        crate::invite::prove(&state.pool, linked.workspace, token).await?;
+        return Ok(Some(Joined::Proven(linked.email)));
     };
     crate::invite::accept_link(&state.pool, &state.hub, user, &linked).await?;
-    Ok(Some((linked.workspace, linked.name)))
+    Ok(Some(Joined::In(linked.workspace, linked.name)))
 }
 
 fn failed(error: &db::DbError) -> Response {
@@ -820,9 +927,13 @@ async fn sync(
     Query(query): Query<SyncQuery>,
 ) -> Result<Response, AuthError> {
     let mut tx = db::begin_read(&state.pool, query.workspace).await?;
-    let view = View::load(&mut tx, session.user, Some(session.id))
-        .await?
-        .ok_or(AuthError::NotMember)?;
+    let Some(view) = View::load(&mut tx, session.user, Some(session.id)).await? else {
+        let entries = db::entries(&mut tx, &[session.id]).await?;
+        let closed = entries.first().and_then(|entry| entry.closed);
+        return Err(closed.map_or(AuthError::NotMember, |why| {
+            AuthError::Closed(auth::needs(why))
+        }));
+    };
     tx.commit().await?;
     let connection = Connection::new(
         state.pool,
@@ -877,7 +988,13 @@ impl IntoResponse for AuthError {
             Self::InvalidIdToken(_) | Self::CodeRejected | Self::Unauthorized => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::NotInvited | Self::NotMember => StatusCode::FORBIDDEN,
+            Self::NotInvited
+            | Self::NotMember
+            | Self::Closed(_)
+            | Self::Unproven
+            | Self::Mailed
+            | Self::WrongCode => StatusCode::FORBIDDEN,
+            Self::TooManyCodes => StatusCode::TOO_MANY_REQUESTS,
             Self::Provider => StatusCode::BAD_GATEWAY,
             Self::OtherAddress => StatusCode::MISDIRECTED_REQUEST,
             Self::Random | Self::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -894,7 +1011,15 @@ impl IntoResponse for AuthError {
                 }
                 (status, "unauthorized").into_response()
             }
-            _ => (status, self.to_string()).into_response(),
+            _ => {
+                let mut response = (status, self.to_string()).into_response();
+                if let Self::Closed(needs) = self {
+                    response
+                        .headers_mut()
+                        .insert(NEEDS, HeaderValue::from_static(needs.name()));
+                }
+                response
+            }
         }
     }
 }

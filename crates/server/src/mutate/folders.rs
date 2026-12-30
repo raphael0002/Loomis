@@ -1,7 +1,8 @@
 //! Folders of a project's documents. The rules of the tree come from `domain`; writers of one
 //! workspace take turns, so what is checked here still holds when it is written.
 use domain::{
-    Action, AttachmentId, DomainError, FolderId, Folders, ProjectId, can, can_purge, folder_name,
+    Action, AttachmentId, DomainError, FOLDERS_MAX, FolderId, Folders, ProjectId, can, can_purge,
+    folder_name,
 };
 use protocol::{AttachmentRow, FolderRow, RejectCode, Row};
 
@@ -105,6 +106,9 @@ impl Write {
         let name = folder_name(name).map_err(refused)?;
         self.may_sort(project).await?;
         let folders = self.folders_of(project).await?;
+        if folders.len() >= FOLDERS_MAX {
+            return Err(reject(RejectCode::Invalid));
+        }
         let tree = tree(&folders);
         tree.may_put(None, parent).map_err(refused)?;
         let folder = FolderRow {

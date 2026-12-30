@@ -168,7 +168,7 @@ pub(crate) async fn lift_ended(
     workspace: WorkspaceId,
 ) -> Result<(), DbError> {
     let writer = match hub {
-        Some(hub) => Some(hub.writer(workspace).await),
+        Some(hub) => Some(hub.writer_soon(workspace).await?),
         None => None,
     };
     let mut tx = db::begin_write(pool, workspace).await?;

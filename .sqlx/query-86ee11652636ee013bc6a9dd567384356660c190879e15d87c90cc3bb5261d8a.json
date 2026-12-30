@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE second_steps SET confirmed_at = COALESCE(confirmed_at, now()), wrong = 0, used_step = GREATEST(used_step, $2), spare = array_remove(spare, $3) WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86ee11652636ee013bc6a9dd567384356660c190879e15d87c90cc3bb5261d8a"
+}

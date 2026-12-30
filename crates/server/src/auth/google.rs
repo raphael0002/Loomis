@@ -12,7 +12,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use protocol::{Made, StatementRequest};
 use serde::Deserialize;
 
-use super::{Audience, AuthError, Claims, Identity, OidcProvider, claims, identity, new_token, unix_now};
+use super::{
+    Audience, AuthError, Claims, Identity, OidcProvider, claims, identity, new_token, unix_now,
+};
 use crate::files::Signer;
 
 const KEYS: &str = "https://www.googleapis.com/oauth2/v3/certs";

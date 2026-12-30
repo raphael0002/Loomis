@@ -30,6 +30,11 @@ pub fn can_delete_comment(actor: &Actor, author: UserId) -> bool {
     actor.status == MembershipStatus::Active && (actor.user == author || can_run_workspace(actor))
 }
 
+/// Bringing a deleted comment back: whoever deleted it, if they are known, or an admin.
+pub fn can_restore_comment(actor: &Actor, author: UserId, deleter: Option<UserId>) -> bool {
+    can_delete_comment(actor, author) && (deleter == Some(actor.user) || can_run_workspace(actor))
+}
+
 /// The fixed reaction set: small rows, and every emoji is one the app's fonts draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Reaction {

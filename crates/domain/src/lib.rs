@@ -46,20 +46,20 @@ pub use access::{
 };
 pub use chat::{
     CHANNEL_NAME_MAX, CHANNEL_START_MAX, CHANNEL_TOPIC_MAX, CHAT_FILE_MAX_BYTES, ChannelKind,
-    DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, FORWARD_MAX, GROUPED_MS,
-    MESSAGE_EMOJI, MESSAGE_MAX, MESSAGE_PAGE, MUTE_MAX_MS, Notify, Online, PINS_MAX, PROGRAM_HEAD,
-    REACTIONS_PER_MESSAGE_MAX, RECENT_MESSAGES, Room, SHOUT_ASKS_ABOVE, Shout, TYPING_MS,
-    UNSENT_BYTES_MAX, UNSENT_FILE_DAYS, UNSENT_FILES_MAX, VOICE_MAX, WORKSPACE_EMOJI_MAX, Writers,
-    can_add_emoji, can_add_people, can_add_to_channel, can_create_channel, can_delete_message,
-    can_edit_message, can_have_voice, can_manage_channel, can_mark_message, can_mute,
-    can_open_direct, can_post, can_read_channel, can_remove_from_channel, can_reply,
-    can_restore_message, can_see_online, can_shout, can_start_chats, channel_name, channel_topic,
-    custom_emoji, direct_channel, emoji_name, is_direct, is_program, may_wait, message_emoji,
-    message_text, voice_has_room,
+    DECISIONS_SHOWN, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, FORWARD_MAX, FORWARDS_MAX,
+    GROUPED_MS, MESSAGE_EMOJI, MESSAGE_MAX, MESSAGE_PAGE, MUTE_MAX_MS, Notify, Online, PINS_MAX,
+    PROGRAM_HEAD, REACTIONS_PER_MESSAGE_MAX, RECENT_MESSAGES, Room, SHOUT_ASKS_ABOVE, Shout,
+    TYPING_MS, UNSENT_BYTES_MAX, UNSENT_FILE_DAYS, UNSENT_FILES_MAX, VOICE_MAX,
+    WORKSPACE_EMOJI_MAX, Writers, can_add_emoji, can_add_people, can_add_to_channel,
+    can_create_channel, can_delete_message, can_edit_message, can_have_voice, can_manage_channel,
+    can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
+    can_remove_from_channel, can_reply, can_restore_message, can_see_online, can_shout,
+    can_start_chats, channel_name, channel_topic, custom_emoji, direct_channel, emoji_name,
+    is_direct, is_program, may_wait, message_emoji, message_text, voice_has_room,
 };
 pub use comment::{
     COMMENT_MAX, MENTIONS_MAX, REACTIONS, Reaction, can_delete_comment, can_edit_comment,
-    comment_body, mention_at, mention_handle, mention_handles,
+    can_restore_comment, comment_body, mention_at, mention_handle, mention_handles,
 };
 pub use cycles::{
     BacklogHealth, BacklogOrder, CYCLE_DAYS_MAX, CYCLE_GOAL_MAX, CYCLE_NAME_MAX, CyclePhase,
@@ -74,11 +74,13 @@ pub use file_search::{FileWords, file_words};
 pub use files::{
     CopySize, DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, FILE_TEXT_MAX_BYTES, FileKind,
     FileRefusal, FileRules, FileType, FileUse, PERSON_HOUR_BYTES, PICTURE_PIXELS_MAX, Quality,
-    can_change_file_rules, copy_size, disk_has_room, disk_name, file_name, file_rename, file_text,
-    file_type, free_file_name, has_copies, has_words, may_store, opens_outside, square_of,
+    can_change_file_rules, copies_have_room, copy_size, disk_has_room, disk_name, file_name,
+    file_rename, file_text, file_type, free_file_name, has_copies, has_words, may_store,
+    opens_outside, square_of, text_room,
 };
 pub use folders::{
-    FOLDER_DEPTH_MAX, FOLDER_NAME_MAX, Folder, Folders, folder_name, folder_name_from_disk,
+    FOLDER_DEPTH_MAX, FOLDER_NAME_MAX, FOLDERS_MAX, Folder, Folders, folder_name,
+    folder_name_from_disk,
 };
 pub use gantt::{Edge, Scale, Span, due_for, start_for, violated, would_cycle};
 pub use github::{
@@ -113,8 +115,8 @@ pub use issue::{
     start_state, urgency,
 };
 pub use member::{
-    INVITE_DAYS, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain, invite_email,
-    invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
+    INVITE_DAYS, INVITE_PROJECTS_MAX, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, company_domain,
+    invite_email, invitee_name, job_title, may_ask_to_join, member_name, valid_usual_day,
 };
 pub use moderation::{
     CALL_ABOUT_MAX, CALL_PLACES_MIN, Powers, REASON_MAX, Show, Shows, TIME_OUTS_MS, WIPE_DAYS,
@@ -200,9 +202,11 @@ pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
     priority_rank, view_name,
 };
-pub use webhook::{HOOK_URL_MAX, hook_url};
+pub use webhook::{HOOK_URL_MAX, HOOKS_MAX, hook_url};
 pub use workspace::{
-    IDLE_DAYS, Look, WORKSPACE_COLOURS, WORKSPACE_LOOKS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX,
-    can_create_workspace, can_keep_only, opens_with, usual_look, valid_idle_days, workspace_look,
-    workspace_name, workspace_slug,
+    Closed, EMAIL_DOMAINS_MAX, EntryRules, IDLE_DAYS, Look, SESSION_DAYS, SignIn,
+    WORKSPACE_COLOURS, WORKSPACE_LOOKS, WORKSPACE_NAME_MAX, WORKSPACES_OWNED_MAX, address_opens,
+    can_create_workspace, can_keep_only, can_reset_second_step, closed_to, email_domains,
+    opens_with, usual_look, valid_idle_days, valid_session_days, workspace_look, workspace_name,
+    workspace_slug,
 };

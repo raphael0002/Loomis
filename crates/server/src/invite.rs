@@ -19,6 +19,46 @@ use crate::{
 /// The most invitations of a workspace that wait at once because someone asked through its link.
 const ASKED_MAX: i64 = 50;
 
+/// How many invitations a workspace makes in a day.
+pub(crate) const INVITES_A_DAY: i64 = 200;
+/// How many mails with an invitation one address gets in a day.
+const MAILS_A_DAY: i64 = 5;
+/// How many people may ask through one link in an hour, whoever they are.
+const ASKED_AN_HOUR: i64 = 20;
+
+/// How many invitations members made in the last day.
+pub(crate) async fn made_today(tx: &mut Tx) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT count(*) AS "made!" FROM invitations
+           WHERE invited_by IS NOT NULL AND created_at > now() - interval '1 day'"#
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Whether `email` got as many mails today as one address may.
+pub(crate) async fn mailed_often(tx: &mut Tx, email: &str) -> Result<bool, DbError> {
+    let mails = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "mails!" FROM mail_outbox
+           WHERE to_email = $1 AND created_at > now() - interval '1 day' AND off_url IS NULL"#,
+        email
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(mails >= MAILS_A_DAY)
+}
+
+/// `email` as its mailbox is known: many services deliver `ann+anything@` to `ann@`.
+fn mailbox(email: &str) -> String {
+    match email.rsplit_once('@') {
+        Some((local, domain)) => {
+            let local = local.split_once('+').map_or(local, |(local, _)| local);
+            format!("{local}@{domain}")
+        }
+        None => email.to_owned(),
+    }
+}
+
 /// An invitation to make.
 pub(crate) struct Invitation<'a> {
     pub(crate) id: InvitationId,
@@ -181,6 +221,35 @@ pub(crate) async fn ask(pool: &PgPool, hub: &Hub, code: &str, email: &str) -> Re
         tracing::warn!(%workspace, "too many people are asking to join");
         return Ok(());
     }
+    let lately = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "lately!" FROM invitations
+           WHERE invited_by IS NULL AND created_at > now() - interval '1 hour'"#
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if lately >= ASKED_AN_HOUR {
+        tracing::warn!(%workspace, "too many people are asking to join at once");
+        return Ok(());
+    }
+    // Another form of an address that was let go, or already asked, is the same mailbox.
+    let known = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM (
+                   SELECT lower(email) AS email FROM workspace_bans
+                   UNION ALL
+                   SELECT lower(u.email) FROM memberships m JOIN users u ON u.id = m.user_id
+                   UNION ALL
+                   SELECT email FROM invitations
+                   WHERE used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()
+               ) k
+               WHERE regexp_replace(k.email, '\+[^@]*@', '@') = $1) AS "known!""#,
+        mailbox(&email)
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if known {
+        return Ok(());
+    }
     let roles = db::role_rows(&mut tx, None).await?;
     let role = (roles.iter())
         .find(|role| role.kind == RoleKind::Member)
@@ -334,6 +403,43 @@ pub(crate) async fn joins_here(pool: &PgPool, email: &str) -> Result<Option<User
         Some(user) if !crate::auth::workspaces_of(pool, user).await?.is_empty() => Ok(Some(user)),
         _ => Ok(None),
     }
+}
+
+/// Keeps that whoever has the mailbox of the invitation with this link opened it.
+pub(crate) async fn prove(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    token: &str,
+) -> Result<(), DbError> {
+    let mut tx = db::begin_write(pool, workspace).await?;
+    sqlx::query!(
+        "UPDATE invitations SET proven_at = now() WHERE token_hash = $1",
+        crate::auth::hash_token(token)
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether whoever has the mailbox of `email` confirmed it with an invitation that still waits. It
+/// counts for an hour: later, somebody else with an account of that address could use it.
+pub(crate) async fn proven(pool: &PgPool, email: &str) -> Result<bool, DbError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.email', $1, true)")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    let proven = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM invitations WHERE email = $1
+               AND proven_at > now() - interval '1 hour'
+               AND used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()) AS "proven!""#,
+        email
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(proven)
 }
 
 /// Accepts `linked` for `user`, who proved the address by opening the link mailed to it.

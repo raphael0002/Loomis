@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.created_at > now() - interval '30 seconds' AND EXISTS (\n               SELECT 1 FROM attachments o\n               WHERE o.content = a.content AND o.id <> a.id AND o.uploader_id <> a.uploader_id\n                 AND o.created_at < a.created_at) AS \"shared!\"\n           FROM attachments a WHERE a.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "shared!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6b39f4b113849feac4ed7eb71aa652a8bd1a5094608f0fd4fe5314d87e350d86"
+}

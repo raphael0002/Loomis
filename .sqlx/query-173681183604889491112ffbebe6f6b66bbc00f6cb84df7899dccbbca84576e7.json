@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 'comment' AS \"entity!\", id AS \"id!\" FROM comments WHERE issue_id = $1\n               UNION ALL SELECT 'attachment', id FROM attachments WHERE issue_id = $1\n               UNION ALL SELECT 'time_entry', id FROM time_entries WHERE issue_id = $1\n               UNION ALL SELECT 'git_link', id FROM git_links WHERE issue_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entity!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "173681183604889491112ffbebe6f6b66bbc00f6cb84df7899dccbbca84576e7"
+}

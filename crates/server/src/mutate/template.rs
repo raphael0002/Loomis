@@ -2,8 +2,8 @@
 //! checks them against stored rows and writes.
 use domain::{
     Action, DESCRIPTION_MAX, Day, ESTIMATE_MAX, IssueId, IssueType, Priority, ProjectId,
-    RECURRENCE_EVERY_MAX, RecurringId, SortKey, Target, TemplateId, can, issue_labels,
-    template_name,
+    RECURRENCE_EVERY_MAX, RecurringId, SortKey, Target, TemplateId, WorkflowStateId, can,
+    issue_labels, template_name,
 };
 use protocol::{IssuePatch, Op, RejectCode, Row, Set, TriageAction};
 
@@ -84,8 +84,8 @@ impl Write {
         }
     }
 
-    /// Whether the actor manages `project`, for recurring issues.
-    async fn may_manage(&mut self, project: ProjectId) -> Result<(), MutationError> {
+    /// Refuses an actor who does not manage `project`.
+    pub(super) async fn may_manage(&mut self, project: ProjectId) -> Result<(), MutationError> {
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {
             visibility,
@@ -290,22 +290,11 @@ impl Write {
         .fetch_optional(&mut *self.tx)
         .await?
         .ok_or(reject(RejectCode::NotFound))?;
-        let found = sqlx::query!(
-            r#"SELECT category,
-                   (SELECT max(sort_key) FROM issues WHERE state_id = $1) AS last
-               FROM workflow_states WHERE id = $1"#,
-            target
-        )
-        .fetch_one(&mut *self.tx)
-        .await?;
+        let found = sqlx::query!("SELECT category FROM workflow_states WHERE id = $1", target)
+            .fetch_one(&mut *self.tx)
+            .await?;
         let lifecycle = db::category(&found.category)?.lifecycle();
-        let last = found
-            .last
-            .map(SortKey::try_from)
-            .transpose()
-            .map_err(|_| DbError::Stored("issue sort key"))?;
-        let sort_key =
-            SortKey::between(last.as_ref(), None).map_err(|_| DbError::Stored("issue sort key"))?;
+        let sort_key = self.last(WorkflowStateId::from_uuid(target), id).await?;
         sqlx::query!(
             r#"UPDATE issues SET state_id = $2, sort_key = $3, triage = false,
                    started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())

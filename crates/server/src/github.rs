@@ -37,6 +37,7 @@ use crate::{
     http::AppState,
     mutate::stamp_sql,
     notices::{self, Notice},
+    order,
 };
 
 /// Largest delivery read at any time: pull requests and most pushes are kilobytes.
@@ -400,6 +401,15 @@ fn from_hex(text: &str) -> Option<[u8; 32]> {
 #[derive(Deserialize)]
 struct Repository {
     default_branch: String,
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    private: bool,
+}
+
+#[derive(Deserialize)]
+struct HeadRepository {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -446,6 +456,21 @@ struct Pull {
     state: String,
     head: Branch,
     base: Branch,
+    #[serde(default)]
+    author_association: String,
+}
+
+impl PullEvent {
+    /// Whether anyone could have opened it: in a public repository, from a copy of it, and by
+    /// somebody who has no part in it. A branch of the repository itself needs the right to write.
+    fn by_stranger(&self) -> bool {
+        let pull = &self.pull_request;
+        let from = pull.head.repo.as_ref().map(|repo| repo.id);
+        let known = ["OWNER", "MEMBER", "COLLABORATOR"];
+        !self.repository.private
+            && from != Some(self.repository.id)
+            && !known.contains(&pull.author_association.as_str())
+    }
 }
 
 #[derive(Deserialize)]
@@ -454,6 +479,9 @@ struct Branch {
     name: String,
     #[serde(default)]
     sha: Option<String>,
+    /// The repository of the branch; none once that is deleted.
+    #[serde(default)]
+    repo: Option<HeadRepository>,
 }
 
 #[derive(Deserialize)]
@@ -828,7 +856,8 @@ impl Apply {
             )
             .execute(&mut *self.tx)
             .await?;
-            if moved.outdated {
+            // A stranger's request is only linked, until somebody merges it.
+            if moved.outdated || (event.by_stranger() && !pull.merged) {
                 continue;
             }
             let told = match stands {
@@ -1124,18 +1153,14 @@ impl Apply {
             return Ok(false);
         };
         let found = sqlx::query!(
-            r#"SELECT category,
-                   (SELECT max(sort_key) FROM issues WHERE state_id = $1) AS last
-               FROM workflow_states WHERE id = $1"#,
+            "SELECT category FROM workflow_states WHERE id = $1",
             target.as_uuid()
         )
         .fetch_one(&mut *self.tx)
         .await?;
         let lifecycle = db::category(&found.category)?.lifecycle();
-        let last = found.last.map(SortKey::try_from).transpose();
-        let sort_key = last
-            .and_then(|last| SortKey::between(last.as_ref(), None))
-            .map_err(|_| DbError::Stored("issue sort key"))?;
+        let (tx, changes) = (&mut self.tx, &mut self.changes);
+        let sort_key = order::last(tx, self.workspace, target, issue.id, changes).await?;
         sqlx::query!(
             r#"UPDATE issues SET state_id = $2, sort_key = $3,
                    started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())
