@@ -283,7 +283,7 @@ impl Workspace {
         }
         let place = self
             .group_state(project, 0)
-            .and_then(|state| Some((state, self.end_of(project, state)?)));
+            .map(|state| (state, self.end_of(project, state)));
         let Some((state, sort_key)) = place else {
             return self.show_toast("The project is still loading. Try again in a moment.", cx);
         };

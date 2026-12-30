@@ -272,9 +272,7 @@ impl Workspace {
                 let last = model.planned(project, kind).last().copied();
                 last.map(|row| row.sort_key.clone())
             };
-            let Ok(sort_key) = SortKey::between(last.as_ref(), None) else {
-                return;
-            };
+            let sort_key = SortKey::after(last.as_ref());
             let id = MilestoneId::from_uuid(Uuid::now_v7());
             let op = Op::CreateMilestone {
                 id,

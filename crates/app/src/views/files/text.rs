@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use domain::{csv_rows, file_text};
-use gpui_kit::component::text::TextView;
 use gpui_kit::{
-    AnyElement, App, FontWeight, ImageSource, ListHorizontalSizingBehavior, Resource, Role,
-    SharedString, UniformListScrollHandle, div, prelude::*, uniform_list,
+    AnyElement, App, FontWeight, ListHorizontalSizingBehavior, Role, SharedString,
+    UniformListScrollHandle, div, prelude::*, uniform_list,
 };
 
-use crate::{scale::px, shell, theme, ui::tokens::PageColors};
+use crate::{scale::px, theme, ui, ui::tokens::PageColors};
 
 /// A longer line goes on in the next row: one row is drawn whole, however little of it shows.
 const LINE: usize = 400;
@@ -96,17 +95,7 @@ impl Text {
                 .into_any_element(),
             Body::Markdown(text) => {
                 let handle = scroll.0.borrow().base_handle.clone();
-                let shown = TextView::markdown("file-markdown", text.clone())
-                    .selectable(true)
-                    .on_link_click(|url, _, _, cx| {
-                        if shell::browsable(url) {
-                            cx.open_url(url);
-                        }
-                    })
-                    // No address in it is opened by itself.
-                    .image_source(|_| {
-                        ImageSource::Resource(Resource::Embedded(SharedString::default()))
-                    });
+                let shown = ui::markdown("file-markdown", text.clone());
                 div()
                     .id("file-text")
                     .role(Role::Document)

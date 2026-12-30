@@ -625,9 +625,9 @@ impl Workspace {
                     (title, text, state)
                 })
         };
-        let place = made.and_then(|(title, text, state)| {
-            let sort_key = self.end_of(project, state)?;
-            Some((title, text, state, sort_key))
+        let place = made.map(|(title, text, state)| {
+            let sort_key = self.end_of(project, state);
+            (title, text, state, sort_key)
         });
         let Some((title, text, state, sort_key)) = place else {
             return self.show_toast("The task could not be placed. Try again.", cx);

@@ -574,7 +574,10 @@ impl Workspace {
         let by = self.person_name(moved.by);
         let to = bar::name(self, moved.to);
         let shown = self.open_voice() == Some(moved.from);
+        // Someone else moves them: whoever could not be heard before is not heard there either.
+        let silent = self.calls.muted || self.calls.deaf || self.held() != (None, None);
         self.join_call(moved.to, cx);
+        self.calls.muted |= silent;
         if shown {
             self.open_channel(moved.to, window, cx);
         }

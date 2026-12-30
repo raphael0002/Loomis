@@ -472,7 +472,9 @@ impl Workspace {
         let (id, turn) = (viewer.item.id, viewer.turn);
         let job = self.engine.file(id, key.part());
         let coming = cx.spawn(async move |this, cx| {
-            let got = art(job.await);
+            let got = job.await;
+            let got = cx.background_executor().spawn(async move { art(got) });
+            let got = got.await;
             let _ = this.update(cx, |this, cx| {
                 let viewer = this.files.viewer.as_mut();
                 if let Some(viewer) = viewer.filter(|viewer| viewer.turn == turn) {

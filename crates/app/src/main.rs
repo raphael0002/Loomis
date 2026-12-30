@@ -12,6 +12,8 @@ mod glide;
 mod icons;
 mod idle;
 mod keys;
+#[cfg(windows)]
+mod libraries;
 mod links;
 mod motion;
 mod paths;
@@ -107,18 +109,20 @@ fn args() -> Result<Args, String> {
 }
 
 fn credential_store() -> Result<Arc<keyring_core::CredentialStore>, String> {
+    // It holds the key of the offline copy too: without it that would be taken for unreadable.
     #[cfg(windows)]
-    if let Ok(store) = windows_native_keyring_store::Store::new() {
-        return Ok(store);
-    }
+    let store = windows_native_keyring_store::Store::new();
     #[cfg(target_os = "macos")]
-    if let Ok(store) = apple_native_keyring_store::keychain::Store::new() {
-        return Ok(store);
-    }
+    let store = apple_native_keyring_store::keychain::Store::new();
     // Without a store of the system's, the sign-in lasts one run.
-    let store = keyring_core::mock::Store::new()
-        .map_err(|error| format!("Loomis could not set up a place for sign-ins: {error}"))?;
-    Ok(store)
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let store = keyring_core::mock::Store::new();
+    match store {
+        Ok(store) => Ok(store),
+        Err(error) => Err(format!(
+            "Loomis could not open the place where sign-ins are kept: {error}"
+        )),
+    }
 }
 
 struct Ready {
@@ -285,6 +289,8 @@ fn when_closed(window: &Window, cx: &App, then: impl Fn(&mut App) + 'static) {
     reason = "startup: a bundled asset that fails to load is a broken build"
 )]
 fn main() {
+    #[cfg(windows)]
+    libraries::only_of_windows();
     // The uninstaller asks for this when a person also removes their data; no window opens.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--forget-sign-ins") {

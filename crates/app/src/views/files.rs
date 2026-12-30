@@ -1,17 +1,18 @@
 //! Files on tasks, in projects and in chat: their pictures, sending more of them, and all one can
 //! do with a file. The cards are in `card`, the preview screen in `viewer`.
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, io::Cursor, path::PathBuf, sync::Arc};
 
-use client::{FileError, FilePart, FileSource, NewFile, TEXT_SHOWN_BYTES};
+use client::{FileError, FilePart, FileSource, NewFile, TEXT_SHOWN_BYTES, saved_name};
 use domain::{
     Action, AttachmentId, CopySize, FileKind, FolderId, IssueId, MessageId, ProjectId, Target,
-    UserId, can_change_file, can_purge, disk_name, file_text, opens_outside,
+    UserId, can_change_file, can_purge, file_text, opens_outside,
 };
 use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, ExternalPaths, FocusHandle, Image, ImageFormat,
     MouseButton, MouseMoveEvent, PathPromptOptions, Pixels, PlatformInput, Point, SharedString,
     Task, Window, prelude::*, size,
 };
+use image::codecs::webp::WebPDecoder;
 use protocol::{
     AttachTo, AttachmentRow, FileCopy, FileDetails, FileEntry, MessageFile, Op, VoiceNote,
 };
@@ -275,11 +276,38 @@ pub(super) fn format_of(mime: &str) -> Option<ImageFormat> {
     })
 }
 
+/// The most memory the first picture of a file that moves is unpacked into.
+const FIRST_MAX: u64 = 256 * 1024 * 1024;
+
+/// The picture in the server's answer. Of one that moves only the first: it can hold thousands,
+/// and GPUI would keep them all unpacked.
+fn still(mime: &str, bytes: Vec<u8>) -> Option<Image> {
+    let format = format_of(mime)?;
+    let moves = match format {
+        ImageFormat::Gif => Some(image::ImageFormat::Gif),
+        ImageFormat::Webp => WebPDecoder::new(Cursor::new(&bytes))
+            .is_ok_and(|picture| picture.has_animation())
+            .then_some(image::ImageFormat::WebP),
+        _ => None,
+    };
+    let Some(moves) = moves else {
+        return Some(Image::from_bytes(format, bytes));
+    };
+    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), moves);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(FIRST_MAX);
+    reader.limits(limits);
+    let first = reader.decode().ok()?;
+    let mut drawn = Cursor::new(Vec::new());
+    first.write_to(&mut drawn, image::ImageFormat::Png).ok()?;
+    Some(Image::from_bytes(ImageFormat::Png, drawn.into_inner()))
+}
+
 /// What came of asking for a picture.
 fn art(got: Option<Result<client::Seen, FileError>>) -> Art {
     match got {
-        Some(Ok(seen)) => match format_of(&seen.mime) {
-            Some(format) => Art::Here(Arc::new(Image::from_bytes(format, seen.bytes))),
+        Some(Ok(seen)) => match still(&seen.mime, seen.bytes) {
+            Some(image) => Art::Here(Arc::new(image)),
             None => Art::None(Missing::Never),
         },
         Some(Err(FileError::NoPreview)) => Art::None(Missing::Never),
@@ -411,7 +439,9 @@ impl Workspace {
             };
             let job = self.engine.file(item.id, FilePart::Copy(copy));
             let coming = cx.spawn(async move |this, cx| {
-                let got = art(job.await);
+                let got = job.await;
+                let got = cx.background_executor().spawn(async move { art(got) });
+                let got = got.await;
                 // The window may be gone.
                 let _ = this.update(cx, |this, cx| {
                     let drawn = this.files.drawn;
@@ -750,7 +780,7 @@ impl Workspace {
     /// Asks where to, then writes the file as it was uploaded.
     pub(super) fn download(item: &Item, cx: &mut Context<Self>) {
         let (id, name) = (item.id, item.name.clone());
-        let suggested = disk_name(&name);
+        let suggested = saved_name(&name);
         let asked = cx.prompt_for_new_path(&paths::downloads(), Some(&suggested));
         cx.spawn(async move |this, cx| {
             let to = match asked.await {
@@ -812,18 +842,18 @@ impl Workspace {
         };
         let job = self.engine.file(item.id, part);
         cx.spawn(async move |this, cx| {
-            let got = job.await;
-            let _ = this.update(cx, |this, cx| {
-                let copied = match got {
-                    Some(Ok(seen)) if as_text => {
-                        Ok(ClipboardItem::new_string(file_text(&seen.bytes)))
-                    }
-                    got => match art(got) {
+            let copied = match job.await {
+                Some(Ok(seen)) if as_text => Ok(ClipboardItem::new_string(file_text(&seen.bytes))),
+                got => {
+                    let got = cx.background_executor().spawn(async move { art(got) });
+                    match got.await {
                         Art::Here(image) => Ok(ClipboardItem::new_image(&image)),
                         Art::None(Missing::Now(why)) => Err(why),
                         _ => Err("There is no picture of it.".into()),
-                    },
-                };
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
                 let text = match copied {
                     Ok(item) => {
                         cx.write_to_clipboard(item);

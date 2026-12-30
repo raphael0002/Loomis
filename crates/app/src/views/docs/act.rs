@@ -2,7 +2,7 @@
 //! download and drag them.
 use std::path::PathBuf;
 
-use client::{FileError, Model};
+use client::{FileError, Model, saved_name};
 use domain::{AttachmentId, FolderId, ProjectId, disk_name, free_file_name};
 use gpui_kit::{
     ClickEvent, ClipboardItem, Div, ExternalPaths, FontWeight, PathPromptOptions, SharedString,
@@ -534,7 +534,7 @@ impl Workspace {
             };
             let names = path[from..].iter().filter_map(|id| folders.get(*id));
             let into = names.map(|folder| disk_name(folder.name)).collect();
-            Some((into, disk_name(&file.name), file.id))
+            Some((into, saved_name(&file.name), file.id))
         });
         files.collect()
     }
