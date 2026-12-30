@@ -120,7 +120,8 @@ impl Shows {
                 screen::start(share.source, share.style, &feed);
                 self.send(room, Show::Screen, share, (feed, ended))
             });
-            tell(state, Show::Screen, now(setup.screen.is_some()));
+            let turn = setup.screen.map(|share| share.turn);
+            tell(state, Show::Screen, turn, now(turn.is_some()));
         }
         let loud = setup.screen.filter(|share| share.sound);
         let loud = loud.map(|share| share.source);
@@ -135,7 +136,8 @@ impl Shows {
                 camera::start(wanted.device.clone(), &feed);
                 self.send(room, Show::Camera, wanted, (feed, ended))
             });
-            tell(state, Show::Camera, now(setup.camera.is_some()));
+            let turn = setup.camera.as_ref().map(|camera| camera.turn);
+            tell(state, Show::Camera, turn, now(turn.is_some()));
         }
     }
 
@@ -208,11 +210,14 @@ impl Shows {
 
     /// Takes in what was told, unless it is about one that is over.
     pub(super) fn hear(&self, (feed, how): News, state: &watch::Sender<State>) {
-        let is = |own: Option<&Arc<Feed>>| own.is_some_and(|own| Arc::ptr_eq(own, &feed));
-        if is(self.screen.as_ref().map(|own| &own.feed)) {
-            tell(state, Show::Screen, how);
-        } else if is(self.camera.as_ref().map(|own| &own.feed)) {
-            tell(state, Show::Camera, how);
+        if let Some(own) = &self.screen
+            && Arc::ptr_eq(&own.feed, &feed)
+        {
+            tell(state, Show::Screen, Some(own.wanted.turn), how);
+        } else if let Some(own) = &self.camera
+            && Arc::ptr_eq(&own.feed, &feed)
+        {
+            tell(state, Show::Camera, Some(own.wanted.turn), how);
         }
     }
 
@@ -340,14 +345,16 @@ const fn now(wanted: bool) -> Showing {
     }
 }
 
-fn tell(state: &watch::Sender<State>, show: Show, how: Showing) {
+/// `turn` is what this is about, if anything is shown.
+fn tell(state: &watch::Sender<State>, show: Show, turn: Option<u32>, how: Showing) {
     state.send_if_modified(|state| {
         let place = match show {
-            Show::Screen => &mut state.screen,
-            Show::Camera => &mut state.camera,
+            Show::Screen => (&mut state.screen_turn, &mut state.screen),
+            Show::Camera => (&mut state.camera_turn, &mut state.camera),
         };
-        let changed = *place != how;
-        *place = how;
+        let now = (turn.unwrap_or(*place.0), how);
+        let changed = (*place.0, *place.1) != now;
+        (*place.0, *place.1) = now;
         changed
     });
 }

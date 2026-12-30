@@ -329,12 +329,37 @@ fn look(source: Source, style: Style, take: &Arc<Take>) {
 /// begin, which leaves the other way.
 #[cfg(windows)]
 fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
-    let there = list(source.kind);
-    if !there.iter().any(|found| found.id() == source.id) {
-        return Some(NotShown::Gone);
+    let (mut tries, mut began) = (Tries::default(), false);
+    loop {
+        if !list(source.kind)
+            .iter()
+            .any(|found| found.id() == source.id)
+        {
+            return Some(NotShown::Gone);
+        }
+        let is_window = source.kind == Kind::Window;
+        let capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate());
+        began |= capturer.is_some();
+        if !began {
+            return None;
+        }
+        if let Some(capturer) = capturer
+            && let Some(why) = watch(capturer, style, take)
+        {
+            return Some(why);
+        }
+        // The graphics card began anew, or the screen has another size: what is shared is still
+        // there, and whoever watches must not lose it for that.
+        if !tries.again(Instant::now()) {
+            return Some(NotShown::Gone);
+        }
+        thread::sleep(PAUSE * 10);
     }
-    let is_window = source.kind == Kind::Window;
-    let mut capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate())?;
+}
+
+/// Gives what `capturer` sees; `None` when it broke down.
+#[cfg(windows)]
+fn watch(mut capturer: GpuCapturer, style: Style, take: &Take) -> Option<NotShown> {
     let step = Duration::from_secs(1) / style.rate();
     let wait = u32::try_from(AGAIN.as_millis()).unwrap_or(u32::MAX);
     let begun = Instant::now();
@@ -346,7 +371,7 @@ fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
             take.feed.give_at(buffer.clone(), picture.timestamp_us);
             last = Some((buffer, picture.timestamp_us, Instant::now()));
         } else if capturer.is_over() {
-            return Some(NotShown::Gone);
+            return None;
         } else if let Some((buffer, at, since)) = &last {
             let later = i64::try_from(since.elapsed().as_micros()).unwrap_or(0);
             take.feed.give_at(buffer.clone(), at + later);
@@ -356,6 +381,24 @@ fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
         thread::sleep(pace.rest(Instant::now()));
     }
     Some(NotShown::Gone)
+}
+
+/// How often something that broke down begins again: a few times in a short while.
+#[cfg(windows)]
+#[derive(Default)]
+struct Tries(Vec<Instant>);
+
+#[cfg(windows)]
+impl Tries {
+    const MOST: usize = 5;
+    const WHILE: Duration = Duration::from_secs(30);
+
+    fn again(&mut self, now: Instant) -> bool {
+        self.0
+            .retain(|&at| now.saturating_duration_since(at) < Self::WHILE);
+        self.0.push(now);
+        self.0.len() <= Self::MOST
+    }
 }
 
 /// Spreads pictures evenly: a screen can have many more than are sent.

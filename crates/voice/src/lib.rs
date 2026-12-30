@@ -70,12 +70,17 @@ pub struct Share {
     pub style: Style,
     /// Whether what it plays is heard as well.
     pub sound: bool,
+    /// Another number for each time something is shared: what ended before says nothing about it,
+    /// also when it is the same screen again.
+    pub turn: u32,
 }
 
 /// A camera by its id; `None` takes the first one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Camera {
     pub device: Option<String>,
+    /// Another number for each time one is turned on.
+    pub turn: u32,
 }
 
 /// The loudest a person can be made, in percent.
@@ -125,9 +130,11 @@ pub struct State {
     pub shown: BTreeSet<Film>,
     /// Whose shared screens have sound.
     pub loud_screens: BTreeSet<UserId>,
-    /// How it stands with what this person shows.
+    /// How it stands with what this person shows, and with the turns this is about.
     pub screen: Showing,
+    pub screen_turn: u32,
     pub camera: Showing,
+    pub camera_turn: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

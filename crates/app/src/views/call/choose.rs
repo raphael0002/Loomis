@@ -7,7 +7,7 @@ use gpui_kit::{
     SharedString, Stateful, Subscription, Task, Toggled, Window, div, img, prelude::*,
     transparent_black,
 };
-use voice::{Camera, Device, Film, Kind, NotShown, Offer, Pictures, Preview, Share, Source, Style};
+use voice::{Device, Film, Kind, NotShown, Offer, Pictures, Preview, Share, Source, Style};
 
 use super::{
     super::{Workspace, list, people::kit},
@@ -237,6 +237,7 @@ impl Workspace {
             source,
             style: self.calls.how.style,
             sound: self.calls.sound.shares && self.calls.how.loud,
+            turn: 0,
         };
         self.close_choice(window, cx);
         if self.calls.share.is_some() {
@@ -282,7 +283,7 @@ impl Workspace {
         let device = self.prefs.calls().camera.clone();
         let me = self.engine.model().me();
         self.calls.warm = Some(self.film_preview(me, device.clone(), cx));
-        self.turn_camera_on(Camera { device }, cx);
+        self.turn_camera_on(device, cx);
         cx.notify();
     }
 
@@ -361,7 +362,7 @@ impl Workspace {
         if always {
             self.change_calls(|calls| calls.camera_at_once = true, cx);
         }
-        self.turn_camera_on(Camera { device }, cx);
+        self.turn_camera_on(device, cx);
         cx.notify();
     }
 
