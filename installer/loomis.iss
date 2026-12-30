@@ -61,6 +61,8 @@ DisableFinishedPage=yes
 ; Done below, in the normal way, so that nothing is lost.
 CloseApplications=no
 SetupIconFile=..\crates\app\assets\app.ico
+; Has Windows read the icons again; without it the taskbar keeps the old logo.
+ChangesAssociations=yes
 UninstallDisplayIcon={app}\Loomis.exe
 Compression=lzma2/max
 SolidCompression=yes
@@ -82,12 +84,15 @@ UninstallAppFullTitle=%1
 ; What an installer that was ended halfway left: nothing else ever removes it.
 [InstallDelete]
 Type: files; Name: "{app}\is-*.tmp"
+; Its place until 0.3.0. Windows goes on showing the picture it once read at a path, so a new logo
+; gets a new one.
+Type: files; Name: "{app}\app.ico"
 
 [UninstallDelete]
 Type: files; Name: "{app}\is-*.tmp"
 
 [Files]
-Source: "..\crates\app\assets\app.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\crates\app\assets\app.ico"; DestDir: "{app}"; DestName: "loomis.ico"; Flags: ignoreversion
 Source: "{#Notices}"; DestDir: "{app}"; DestName: "Third-party notices.md"; Flags: ignoreversion
 ; The uninstaller has no pictures of its own.
 Source: "art\start-light-200.png"; DestDir: "{app}\art"; DestName: "light.png"; Flags: ignoreversion
@@ -96,13 +101,13 @@ Source: "art\start-dark-200.png"; DestDir: "{app}\art"; DestName: "dark.png"; Fl
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "Loomis.exe"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"
-Name: "{autodesktop}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"; Check: WantsIcon
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"; IconFilename: "{app}\loomis.ico"
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\Loomis.exe"; Parameters: "{#OpenWith}"; IconFilename: "{app}\loomis.ico"; Check: WantsIcon
 
 ; The name and icon Windows shows on a notification (views/inbox.rs).
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Notifier}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#Name}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Notifier}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\app.ico"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Notifier}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\loomis.ico"
 
 ; Links in emails open the app (crates/app/src/links.rs).
 Root: HKCU; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueData: "URL:{#Name}"; Flags: uninsdeletekey

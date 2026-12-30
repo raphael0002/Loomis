@@ -39,7 +39,7 @@ pub(crate) fn introduce(data: &Path) {
         if exe.with_file_name("unins000.exe").exists() {
             return Ok(INSTALLED);
         }
-        let icon = data.join("notification.ico");
+        let icon = data.join("loomis.ico");
         if fs::read(&icon).ok().as_deref() != Some(ICON) {
             fs::write(&icon, ICON)?;
         }
