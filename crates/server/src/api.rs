@@ -419,16 +419,13 @@ pub(crate) async fn list_issues(
                 empty = false;
                 serde_json::to_writer(&mut text, issue).map_err(io::Error::other)?;
             }
-            let next = match last {
-                Some((key, number)) => {
-                    let which = Which::After(&key, number);
-                    let next = read_issues(&state, workspace, &user, which).await;
-                    Some(next.map_err(|_| io::Error::other("the list broke off"))?)
-                }
-                None => {
-                    text.extend(if empty { &b"[]"[..] } else { b"]" });
-                    None
-                }
+            let next = if let Some((key, number)) = last {
+                let which = Which::After(&key, number);
+                let next = read_issues(&state, workspace, &user, which).await;
+                Some(next.map_err(|_| io::Error::other("the list broke off"))?)
+            } else {
+                text.extend(if empty { &b"[]"[..] } else { b"]" });
+                None
             };
             Ok::<_, io::Error>(Some((Bytes::from(text), (next, empty))))
         }

@@ -270,7 +270,7 @@ enum Then {
 
 /// Whether it was the first code, and whether it was a spare one. An error for a wrong code.
 async fn check(pool: &PgPool, by: By, typed: &str, then: Then) -> Result<(bool, bool), AuthError> {
-    let user = by.user.as_uuid();
+    let whose = by.user.as_uuid();
     let mut tx = pool.begin().await?;
     // Locked until the end, so that of two tries at once each counts, and a code works once.
     let found = sqlx::query!(
@@ -279,7 +279,7 @@ async fn check(pool: &PgPool, by: By, typed: &str, then: Then) -> Result<(bool, 
                   END AS "wrong!",
                   COALESCE(EXTRACT(EPOCH FROM now() - wrong_at)::bigint / 60, 0) AS "since!"
            FROM second_steps WHERE user_id = $1 FOR UPDATE"#,
-        user
+        whose
     )
     .fetch_optional(&mut *tx)
     .await?
@@ -299,7 +299,7 @@ async fn check(pool: &PgPool, by: By, typed: &str, then: Then) -> Result<(bool, 
         let wrong = found.wrong.saturating_add(1);
         sqlx::query!(
             "UPDATE second_steps SET wrong = $2, wrong_at = now() WHERE user_id = $1",
-            user,
+            whose,
             wrong
         )
         .execute(&mut *tx)
@@ -324,7 +324,7 @@ async fn check(pool: &PgPool, by: By, typed: &str, then: Then) -> Result<(bool, 
             "UPDATE second_steps SET confirmed_at = COALESCE(confirmed_at, now()), wrong = 0, \
              used_step = GREATEST(used_step, $2), spare = array_remove(spare, $3) \
              WHERE user_id = $1",
-            user,
+            whose,
             step.and_then(|step| i64::try_from(step).ok())
                 .unwrap_or(found.used_step),
             hash

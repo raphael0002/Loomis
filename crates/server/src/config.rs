@@ -126,24 +126,6 @@ impl Config {
                 Firebase::from_key(&key).ok_or(ConfigError::Invalid("FIREBASE_SERVICE_ACCOUNT"))
             })
             .transpose()?;
-        let livekit = [
-            "LIVEKIT_URL",
-            "LIVEKIT_API_URL",
-            "LIVEKIT_KEY",
-            "LIVEKIT_SECRET",
-        ]
-        .map(get);
-        let livekit = match livekit {
-            [Some(url), Some(api), Some(key), Some(secret)] => Some(
-                LiveKit::new(&url, &api, key, secret)
-                    .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))?,
-            ),
-            [None, None, None, None] => None,
-            _ => {
-                tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
-                None
-            }
-        };
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -166,7 +148,7 @@ impl Config {
             microsoft: microsoft.map(here),
             github: github.map(here),
             firebase,
-            livekit,
+            livekit: livekit(get)?,
             files_dir: get("LOOMIS_FILES_DIR").map(PathBuf::from),
             file_limits: SpaceLimits {
                 workspace: gigabytes("LOOMIS_WORKSPACE_GB")?,
@@ -174,6 +156,25 @@ impl Config {
             },
             secret_key: get("LOOMIS_SECRET_KEY"),
         })
+    }
+}
+
+fn livekit(get: impl Fn(&str) -> Option<String>) -> Result<Option<LiveKit>, ConfigError> {
+    let settings = [
+        "LIVEKIT_URL",
+        "LIVEKIT_API_URL",
+        "LIVEKIT_KEY",
+        "LIVEKIT_SECRET",
+    ];
+    match settings.map(get) {
+        [Some(url), Some(api), Some(key), Some(secret)] => LiveKit::new(&url, &api, key, secret)
+            .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))
+            .map(Some),
+        [None, None, None, None] => Ok(None),
+        _ => {
+            tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
+            Ok(None)
+        }
     }
 }
 

@@ -278,6 +278,18 @@ struct Write {
     around: Around,
 }
 
+/// What keeps a workspace civil.
+macro_rules! moderation_op {
+    () => {
+        Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::WipeMessages { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. }
+    };
+}
+
 /// The writes to chat.
 macro_rules! chat_op {
     () => {
@@ -447,12 +459,7 @@ impl Write {
             | Op::UnscheduleMessage { .. }
             | Op::RemindOfMessage { .. }
             | Op::SortChannels { .. } => self.later_op(op).await,
-            Op::TimeOut { .. }
-            | Op::BanFromChannel { .. }
-            | Op::BanFromWorkspace { .. }
-            | Op::WipeMessages { .. }
-            | Op::SetChannelManager { .. }
-            | Op::SetCallPlaces { .. } => self.moderation_op(op).await,
+            moderation_op!() => self.moderation_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
