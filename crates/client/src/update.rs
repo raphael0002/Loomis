@@ -223,8 +223,8 @@ impl Updates {
             .and_then(|text| text.parse().ok()))
     }
 
-    /// The server `version` needs, and its installer; `None` when it is not signed, or this build
-    /// trusts nobody.
+    /// The server `version` needs, and its installer; `None` when this build trusts nobody. A build
+    /// that does is not sent to a release without a signature: anyone could have made that.
     async fn signed(&self, version: Version) -> Result<Option<(Version, Installer)>, UpdateError> {
         if self.keys.is_empty() {
             return Ok(None);
@@ -235,7 +235,7 @@ impl Updates {
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Err(UpdateError::Signature(version));
         }
         let text = short(answered(response)?).await?.unwrap_or_default();
         let signed = signed(&text, &self.keys)
