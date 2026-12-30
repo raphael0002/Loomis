@@ -47,9 +47,10 @@ plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info
 plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
-# "-" is no identity: Apple silicon runs only signed code, and this is the signature without an
-# Apple Developer account.
-codesign --force --sign - "$app"
+# Apple silicon runs only signed code. LOOMIS_SIGN_AS names a certificate of our own: with the same
+# one in every version, the Keychain knows an update as the same app and gives it the saved sign-in
+# without asking for a password. "-" is no identity. Neither is an Apple Developer account's.
+codesign --force --sign "${LOOMIS_SIGN_AS:--}" "$app"
 codesign --verify --strict "$app"
 
 python3 -m venv --clear "$tools"
