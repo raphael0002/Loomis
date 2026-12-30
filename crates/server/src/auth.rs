@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{NAME_MAX, PictureId, UserId, WorkspaceId};
 use protocol::{
-    Change, ClosedWorkspace, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest,
-    StatementRequest, Tokens,
+    Change, ClosedWorkspace, MEANT, Me, MyWorkspace, Provider, Row, SessionRow, SignInRequest,
+    StatementRequest, Tokens, meant_for,
 };
 use reqwest::Url;
 use serde::Deserialize;
@@ -56,6 +56,9 @@ pub struct OidcProvider {
     pub emails_api: String,
     /// Google only: its account sheet in our Android app.
     pub sheet: Option<AccountSheet>,
+    /// Where apps reach this server, as in `https://loomis.example.com`. A sign-in that was meant
+    /// for another server is refused; None cannot tell.
+    pub origin: Option<String>,
 }
 
 /// Microsoft's tenant of personal accounts; they own their email, work accounts must prove it.
@@ -78,6 +81,7 @@ impl OidcProvider {
             user_api: String::new(),
             emails_api: String::new(),
             sheet: None,
+            origin: None,
         }
     }
 
@@ -86,6 +90,19 @@ impl OidcProvider {
     pub(crate) fn valid_tenant(tenant: &str) -> bool {
         matches!(tenant, "common" | "organizations" | "consumers")
             || Uuid::parse_str(tenant).is_ok()
+    }
+
+    /// Checks that an app made `secret`, see [`meant_for`], to sign in to this server.
+    fn check_meant(&self, secret: &str, seed: &str, number: &str) -> Result<(), AuthError> {
+        let Some(origin) = &self.origin else {
+            return Ok(());
+        };
+        let meant = Sha256::digest(meant_for(seed, origin, number));
+        if secret.strip_prefix(MEANT) == Some(&URL_SAFE_NO_PAD.encode(meant)) {
+            return Ok(());
+        }
+        tracing::warn!(%origin, "a sign-in meant for another address than LOOMIS_PUBLIC_URL");
+        Err(AuthError::OtherAddress)
     }
 
     /// Whether a token from tenant `tid` may sign in here.
@@ -115,6 +132,7 @@ impl OidcProvider {
             user_api: String::new(),
             emails_api: String::new(),
             sheet: None,
+            origin: None,
         }
     }
 
@@ -136,6 +154,7 @@ impl OidcProvider {
             user_api: "https://api.github.com/user".into(),
             emails_api: "https://api.github.com/user/emails".into(),
             sheet: None,
+            origin: None,
         }
     }
 
@@ -165,6 +184,7 @@ impl OidcProvider {
             user_api: String::new(),
             emails_api: String::new(),
             sheet: None,
+            origin: None,
         })
     }
 }
@@ -181,6 +201,8 @@ pub(crate) enum AuthError {
     CodeRejected,
     #[error("the provider is unreachable or misbehaving")]
     Provider,
+    #[error("the sign-in is meant for another address")]
+    OtherAddress,
     #[error("no invited account for this email")]
     NotInvited,
     #[error("not a member of this workspace")]
@@ -424,6 +446,11 @@ pub(crate) async fn sign_in(
     if !(43..=128).contains(&verifier.len()) || !verifier.bytes().all(unreserved) {
         return Err(AuthError::BadRequest("code_verifier"));
     }
+    if verifier.starts_with(MEANT) {
+        let seed = request.seed.as_deref();
+        let seed = seed.ok_or(AuthError::BadRequest("seed"))?;
+        provider.check_meant(verifier, seed, "")?;
+    }
     check_device(&request.device_name)?;
     let identity = if provider.kind == Provider::GitHub {
         github_identity(
@@ -488,13 +515,12 @@ pub(crate) async fn sign_in_with_statement(
     hub: &Hub,
     http: &reqwest::Client,
     signer: &Signer,
-    sheet: &AccountSheet,
+    google: &OidcProvider,
     request: &StatementRequest,
     from: &Origin,
 ) -> Result<Tokens, AuthError> {
     check_device(&request.device_name)?;
-    let statement = &request.id_token;
-    let identity = sheet.identity(http, signer, statement).await?;
+    let identity = google.stated(http, signer, request).await?;
     admit(
         pool,
         hub,

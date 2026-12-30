@@ -9,9 +9,10 @@ use std::{
 use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use axum::http::{HeaderMap, header::CACHE_CONTROL};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use protocol::{Made, StatementRequest};
 use serde::Deserialize;
 
-use super::{Audience, AuthError, Identity, claims, identity, new_token, unix_now};
+use super::{Audience, AuthError, Claims, Identity, OidcProvider, claims, identity, new_token, unix_now};
 use crate::files::Signer;
 
 const KEYS: &str = "https://www.googleapis.com/oauth2/v3/certs";
@@ -58,6 +59,34 @@ struct Header {
     kid: String,
 }
 
+impl OidcProvider {
+    /// The account in a statement that is genuine, for this server, from our app, and new.
+    pub(super) async fn stated(
+        &self,
+        http: &reqwest::Client,
+        signer: &Signer,
+        request: &StatementRequest,
+    ) -> Result<Identity, AuthError> {
+        let sheet = self.sheet.as_ref().ok_or(AuthError::NotConfigured)?;
+        let claims = sheet.claims(http, &request.id_token).await?;
+        let nonce = claims.nonce.clone();
+        let number = match &request.made {
+            Some(Made { seed, number }) => {
+                self.check_meant(&nonce, seed, number)?;
+                number
+            }
+            None => &nonce,
+        };
+        // Only now: Google may have taken its time with the keys, and used numbers are forgotten.
+        let now = unix_now();
+        let verified = claims.email_verified == Some(true);
+        let identity = identity(claims, verified, now)?;
+        // Last, so that only a statement that signs someone in uses its number up.
+        sheet.spend(signer, number, now)?;
+        Ok(identity)
+    }
+}
+
 impl AccountSheet {
     pub fn new(client_id: String, android_client_id: String) -> Self {
         Self {
@@ -78,13 +107,8 @@ impl AccountSheet {
         }
     }
 
-    /// The account in a statement that is genuine, for this server, from our app, and new.
-    pub(super) async fn identity(
-        &self,
-        http: &reqwest::Client,
-        signer: &Signer,
-        statement: &str,
-    ) -> Result<Identity, AuthError> {
+    /// What a statement says that Google made for our app.
+    async fn claims(&self, http: &reqwest::Client, statement: &str) -> Result<Claims, AuthError> {
         use AuthError::InvalidIdToken;
         let (content, signature) = statement
             .rsplit_once('.')
@@ -104,8 +128,6 @@ impl AccountSheet {
             )
             .map_err(|_| InvalidIdToken("signature"))?;
 
-        // Only now: Google may have taken its time with the keys, and used numbers are forgotten.
-        let now = unix_now();
         let claims = claims(payload)?;
         if !ISSUERS.contains(&claims.iss.as_str()) {
             return Err(InvalidIdToken("issuer"));
@@ -116,12 +138,7 @@ impl AccountSheet {
         if claims.azp.as_deref() != Some(&self.android_client_id) {
             return Err(InvalidIdToken("authorized party"));
         }
-        let number = claims.nonce.clone();
-        let verified = claims.email_verified == Some(true);
-        let identity = identity(claims, verified, now)?;
-        // Last, so that only a statement that signs someone in uses its number up.
-        self.spend(signer, &number, now)?;
-        Ok(identity)
+        Ok(claims)
     }
 
     async fn key(

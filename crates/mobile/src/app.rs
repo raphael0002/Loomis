@@ -11,8 +11,8 @@ use std::{
 
 use client::{
     Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, GitHub, HOSTED_SERVER,
-    InsightsOf, LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, UploadError, Way, address,
-    asks_now, cache_path, forget, keep_fresh, keep_put_off, put_off,
+    InsightsOf, LastSession, OUTBOX_MAX, Sheet, TokenStore, Trouble, Updates, UploadError, Way,
+    address, asks_now, cache_path, forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
@@ -20,8 +20,8 @@ use domain::{
     WorkspaceId, can_run_workspace, workspace_look,
 };
 use protocol::{
-    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
-    MyWorkspace, Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
+    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Made, Me, MessageScope,
+    ModerateCall, MyWorkspace, Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -1410,14 +1410,17 @@ impl Desk {
             };
             let sheet = match provider {
                 Provider::Google => ask_google(&site.auth, &host).await,
-                Provider::Microsoft | Provider::GitHub => Ok(GoogleSheet::Unavailable),
+                Provider::Microsoft | Provider::GitHub => Ok((GoogleSheet::Unavailable, None)),
             };
             let signed = match sheet {
-                Ok(GoogleSheet::Statement(id_token)) => {
-                    site.auth.sign_in_with_statement(id_token, &device).await
+                Ok((GoogleSheet::Statement(id_token), Some(made))) => {
+                    let signed = site.auth.sign_in_with_statement(id_token, made, &device);
+                    signed.await
                 }
-                Ok(GoogleSheet::Unavailable) => site.auth.sign_in(provider, &device, open).await,
-                Ok(GoogleSheet::Closed) => {
+                Ok((GoogleSheet::Unavailable | GoogleSheet::Statement(_), _)) => {
+                    site.auth.sign_in(provider, &device, open).await
+                }
+                Ok((GoogleSheet::Closed, _)) => {
                     let _ = mail.send(Mail::SignedIn(round, id, Err(CANCELED.into())));
                     return;
                 }
@@ -1904,14 +1907,22 @@ fn choice(space: &MyWorkspace) -> WorkspaceChoice {
 }
 
 /// Shows Google's account sheet, if both the server and this phone can.
-async fn ask_google(auth: &Auth, host: &Arc<dyn Host>) -> Result<GoogleSheet, AuthError> {
-    let Some((client_id, nonce)) = auth.google_sheet().await? else {
-        return Ok(GoogleSheet::Unavailable);
+async fn ask_google(
+    auth: &Auth,
+    host: &Arc<dyn Host>,
+) -> Result<(GoogleSheet, Option<Made>), AuthError> {
+    let Some(Sheet {
+        client_id,
+        nonce,
+        made,
+    }) = auth.google_sheet().await?
+    else {
+        return Ok((GoogleSheet::Unavailable, None));
     };
     let host = Arc::clone(host);
     // It waits for the person, so not on a thread the rest needs.
     let shown = tokio::task::spawn_blocking(move || host.google_sheet(&client_id, &nonce));
-    Ok(shown.await.unwrap_or(GoogleSheet::Unavailable))
+    Ok((shown.await.unwrap_or(GoogleSheet::Unavailable), Some(made)))
 }
 
 fn sign_in_error(error: &AuthError) -> String {

@@ -44,6 +44,19 @@ pub struct AuthConfig {
     /// from an older server: the browser it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_client_id: Option<String>,
+    /// Whether it checks that a statement of Google's was made for it, see [`meant_for`].
+    #[serde(default)]
+    pub bound: bool,
+}
+
+/// How the secrets of a sign-in begin that say which server it is for. [`meant_for`] tells the rest.
+pub const MEANT: &str = "loomis-2.";
+
+/// The text whose SHA-256, in base64url, follows [`MEANT`]: a random `seed`, the origin of the server
+/// that the app talks to, and that server's `number`, if there is one. A server sees from it that
+/// somebody else was given a sign-in and hands it on.
+pub fn meant_for(seed: &str, origin: &str, number: &str) -> String {
+    format!("{seed}\n{origin}\n{number}")
 }
 
 /// `POST /auth/google/number`: what the next statement of Google's has to hold. Good for five
@@ -58,6 +71,16 @@ pub struct SignInNumber {
 pub struct StatementRequest {
     pub id_token: String,
     pub device_name: String,
+    /// What the statement's nonce was made of. None from an app that let it hold the number itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+}
+
+/// The parts of a nonce, see [`meant_for`].
+#[derive(Serialize, Deserialize)]
+pub struct Made {
+    pub seed: String,
+    pub number: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +91,9 @@ pub struct SignInRequest {
     pub redirect_uri: String,
     pub nonce: String,
     pub device_name: String,
+    /// What the verifier was made of, see [`meant_for`]. None from an app before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
 }
 
 /// Longest token of a phone's app a server keeps.

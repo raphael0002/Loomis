@@ -20,7 +20,7 @@ mod session;
 mod token_store;
 mod update;
 
-pub use auth::{Auth, AuthError, random_secret};
+pub use auth::{Auth, AuthError, Sheet, random_secret};
 pub use cache::{Cache, CacheError};
 pub use clock::{now_ms, time_zones};
 pub use device::Draft;

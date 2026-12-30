@@ -19,9 +19,9 @@ mod row;
 pub use auth::{
     ApiTokenRow, AttachTo, AttachmentLink, AuditCount, AuditEntry, AuditKind, AuditPage,
     AuditQuery, AuthConfig, ClosedWorkspace, EmailChoices, ImportDone, ImportRequest, InviteLink,
-    InviteLinkChange, MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX,
+    InviteLinkChange, MEANT, Made, MadeApiToken, Me, MyWorkspace, NewApiToken, NewWorkspace, PUSH_TOKEN_MAX,
     Provider, PushDevice, RefreshRequest, SessionRow, SignInNumber, SignInRequest,
-    StatementRequest, Tokens,
+    StatementRequest, Tokens, meant_for,
 };
 pub use chat::{
     ChannelGroup, ChannelLayout, ChannelLayoutRow, ChannelMemberRow, ChannelNotifyRow,

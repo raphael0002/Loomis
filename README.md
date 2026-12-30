@@ -228,7 +228,7 @@ docker exec loomis loomis-server bootstrap you@example.com my-company "My Compan
 | Setting | Needed | For |
 |---|---|---|
 | `DATABASE_URL` | yes | The PostgreSQL database |
-| `LOOMIS_PUBLIC_URL` | for email | The address in invitations and emails |
+| `LOOMIS_PUBLIC_URL` | yes, once people connect to it | The address the apps connect to, such as `https://loomis.example.com`. Emails link to it, and a sign-in meant for another server is refused |
 | `LOOMIS_LISTEN` | no | Address and port; the container uses `0.0.0.0:8080` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | one of the three | Sign-in with Google (a client of type *Desktop app*) |
 | `GOOGLE_APP_CLIENT_ID`, `GOOGLE_ANDROID_CLIENT_ID` | no | Google's own account sheet in the Android app: a client of type *Web application* and one of type *Android*. Without them the phone signs in through the browser |

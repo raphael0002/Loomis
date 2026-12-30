@@ -2,6 +2,8 @@
 //! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
 use std::{net::SocketAddr, path::PathBuf};
 
+use reqwest::Url;
+
 use crate::{
     auth::{AccountSheet, OidcProvider},
     push::Firebase,
@@ -53,6 +55,16 @@ impl Config {
         let get = |key: &str| lookup(key).filter(|value| !value.is_empty());
         if get("RESEND_API_KEY").is_some() && get("LOOMIS_PUBLIC_URL").is_none() {
             tracing::warn!("LOOMIS_PUBLIC_URL is not set: invite links in mail will not open");
+        }
+        let origin = get("LOOMIS_PUBLIC_URL")
+            .and_then(|url| Url::parse(&url).ok())
+            .filter(|url| matches!(url.scheme(), "https" | "http"))
+            .map(|url| url.origin().ascii_serialization());
+        if origin.is_none() {
+            tracing::warn!(
+                "LOOMIS_PUBLIC_URL is not an address such as https://loomis.example.com: \
+                 sign-ins that another server passes on are not told apart"
+            );
         }
         let database_url = get("DATABASE_URL").ok_or(ConfigError::Missing("DATABASE_URL"))?;
         let listen: SocketAddr = get("LOOMIS_LISTEN")
@@ -128,12 +140,16 @@ impl Config {
             Some(_) => return Err(ConfigError::Invalid("DEV_OIDC_URL")),
             None => google,
         };
+        let here = |provider| OidcProvider {
+            origin: origin.clone(),
+            ..provider
+        };
         Ok(Self {
             database_url,
             listen,
-            google,
-            microsoft,
-            github,
+            google: google.map(here),
+            microsoft: microsoft.map(here),
+            github: github.map(here),
             firebase,
             livekit,
             files_dir: get("LOOMIS_FILES_DIR").map(PathBuf::from),

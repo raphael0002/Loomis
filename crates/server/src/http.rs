@@ -464,6 +464,7 @@ async fn auth_config(
         available: state.providers.iter().map(|p| p.kind).collect(),
         redirect: chosen.redirect.clone(),
         app_client_id: chosen.sheet.as_ref().map(|sheet| sheet.client_id.clone()),
+        bound: true,
     }))
 }
 
@@ -483,7 +484,7 @@ async fn google_sign_in(
     from: Origin,
     Json(request): Json<StatementRequest>,
 ) -> Result<Json<Tokens>, AuthError> {
-    let sheet = sheet(&state)?;
+    let google = provider(&state, Some(Provider::Google))?;
     let AppState {
         pool,
         hub,
@@ -491,7 +492,7 @@ async fn google_sign_in(
         signer,
         ..
     } = &state;
-    let signed = auth::sign_in_with_statement(pool, hub, http, signer, sheet, &request, &from);
+    let signed = auth::sign_in_with_statement(pool, hub, http, signer, google, &request, &from);
     Ok(Json(signed.await?))
 }
 
@@ -848,6 +849,7 @@ impl IntoResponse for AuthError {
             }
             Self::NotInvited | Self::NotMember => StatusCode::FORBIDDEN,
             Self::Provider => StatusCode::BAD_GATEWAY,
+            Self::OtherAddress => StatusCode::MISDIRECTED_REQUEST,
             Self::Random | Self::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         // Callers learn the class of failure, never which check failed: details go to the log.
