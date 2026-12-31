@@ -582,8 +582,9 @@ pub(super) fn place(
                 .child(render(this, window, cx))
                 .into_any_element()
         };
+        // Without an id: one would rename every control inside once the fold ends, and a press
+        // begun before that would never become a click.
         let column = div()
-            .id("sidebar-fold")
             .debug_selector(|| "sidebar-fold".to_owned())
             .w(px(width))
             .h_full()
