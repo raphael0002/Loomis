@@ -25,7 +25,7 @@ use gpui_kit::{
     },
     div, point,
     prelude::*,
-    relative, size, svg, uniform_list,
+    relative, size, svg, transparent_black, uniform_list,
 };
 use protocol::{IssueRow, Op};
 
@@ -359,8 +359,8 @@ pub(super) struct Board {
     pub(super) page: ScrollHandle,
     wheel: Wheel,
     held: Option<Held>,
-    /// The column under the pointer: only that one shows its scroll bar.
-    pointed: Option<GroupKey>,
+    /// The place of the column under the pointer: only that one shows its scroll bar.
+    pointed: Option<usize>,
     cards: HashMap<IssueId, FocusHandle>,
     active: Option<IssueId>,
     /// First card on the board: the Tab stop while none is active.
@@ -1279,7 +1279,9 @@ fn body(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     if !cx.has_active_drag() {
         this.board.end_drag();
     }
-    let columns: Vec<_> = (0..this.board.columns.len())
+    let count = this.board.columns.len();
+    this.board.pointed.take_if(|at| *at >= count);
+    let columns: Vec<_> = (0..count)
         .map(|index| column(this, index, &p, cx))
         .collect();
     // The header's 16 px bottom and these 2 px make the design's 18 px gap (`Main.dc.html:44`).
@@ -1324,7 +1326,7 @@ fn column(
     let name = column.name.clone();
     let page = tokens::page(p.mode);
     let over = board.gap(index).is_some();
-    let (key, pointed) = (column.key, board.pointed == Some(column.key));
+    let pointed = board.pointed == Some(index);
     let scroll = board.scrolls.get(&column.key).cloned().unwrap_or_default();
     let body = div()
         .id(("column-body", index))
@@ -1353,14 +1355,16 @@ fn column(
         .child(
             Scrollbar::vertical(&scroll)
                 .id(("column-bar", index))
-                .mode(if pointed {
-                    ScrollbarMode::Always
-                } else {
-                    ScrollbarMode::Scrolling
-                })
+                .mode(ScrollbarMode::Always)
                 .styles(|bar| {
-                    bar.track(|track| track.width(px(6.)))
-                        .thumb(|thumb| thumb.width(px(4.)).inset(px(1.)).radius(px(2.)))
+                    bar.track(|track| track.width(px(6.))).thumb(|thumb| {
+                        let thumb = thumb.width(px(4.)).inset(px(1.)).radius(px(2.));
+                        if pointed {
+                            thumb
+                        } else {
+                            thumb.bg(transparent_black())
+                        }
+                    })
                 }),
         )
     };
@@ -1369,8 +1373,8 @@ fn column(
         .id(("column", index))
         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
             if *on {
-                this.board.pointed = Some(key);
-            } else if this.board.pointed == Some(key) {
+                this.board.pointed = Some(index);
+            } else if this.board.pointed == Some(index) {
                 this.board.pointed = None;
             }
             cx.notify();
