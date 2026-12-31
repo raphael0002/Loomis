@@ -13,8 +13,8 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyboardButton,
-    KeyboardClickEvent, ListAlignment, ListState, Pixels, Point, Role, SharedString, Stateful,
-    Subscription, Task, Window,
+    KeyboardClickEvent, ListAlignment, ListOffset, ListState, Pixels, Point, Role, SharedString,
+    Stateful, Subscription, Task, Window,
     component::{
         Sizable as _,
         input::{InputEvent, InputState},
@@ -390,6 +390,7 @@ impl Workspace {
                 {
                     inbox.query = search.read(cx).value().trim().to_lowercase();
                     inbox.previewed = None;
+                    inbox.scroll.scroll_to(ListOffset::default());
                     cx.notify();
                 }
             });
@@ -529,8 +530,9 @@ impl Workspace {
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if let Some(inbox) = &mut self.inbox {
             inbox.filter = filter;
-            // The preview starts over at the filter's first notification.
+            // The list and the preview start over at the filter's first notification.
             inbox.previewed = None;
+            inbox.scroll.scroll_to(ListOffset::default());
         }
         cx.notify();
     }
@@ -1304,7 +1306,17 @@ fn list_pane(
         .map(Item::id)
         .ne(items.iter().map(Item::id))
     {
-        inbox.scroll.reset(items.len());
+        let top = inbox.scroll.logical_scroll_top();
+        inbox.scroll.reset_with_uniform_height(items.len(), px(ROW));
+        // Further down, the notification at the top stays there when others come or go.
+        if top.item_ix > 0 {
+            let held = inbox.items.get(top.item_ix).and_then(Item::id);
+            let at = held.and_then(|id| items.iter().position(|item| item.id() == Some(id)));
+            inbox.scroll.scroll_to(ListOffset {
+                item_ix: at.unwrap_or(top.item_ix.min(items.len().saturating_sub(1))),
+                offset_in_item: top.offset_in_item,
+            });
+        }
     }
     let empty = items.is_empty();
     inbox.items = items;
