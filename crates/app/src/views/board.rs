@@ -40,8 +40,8 @@ use super::{
 };
 use crate::{components::priority, icons::Icon, motion, theme, ui, ui::tokens};
 
-/// A card is 197.25 px: 12 + 14.3 (the ID row, Geist Mono at its normal 1.3) + 6 + two title lines
-/// (13.5 × 1.35) + 6 + two description lines (12.5 × 1.5) + 6 + 4 + 22 (the due row) + 10, then a
+/// A card is 197.25 px: 12 + 18 (the ID row with the priority's tag) + 6 + two title lines
+/// (13.5 × 1.35) + 6 + two description lines (12.5 × 1.5) + 6 + 22 (the due row) + 10, then a
 /// 41 px footer and its 1 px edges (`Main.dc.html:120-136`). A slot adds the 6 px gap below.
 // ponytail: fixed height keeps columns virtualised; the design's cards hug one-line titles (GAPS BC2).
 const CARD: f32 = 197.25;
@@ -1044,7 +1044,7 @@ impl Board {
         }))
         .on_drag(dragged, |card, _, _, cx| cx.new(|_| card.clone()))
         .map(|card| super::list::with_issue_menu(card, id, &focus, |this, id| this.board.active = Some(id), cx))
-        .children(priority::wash("card-wash", card.urgency, 11., p.mode))
+        .children(priority::glow("card-glow", card.urgency, 11., p.mode))
         .child(card_body(card, row, p))
         .child(card_footer(card, row, p))
         .into_any_element()
@@ -1510,7 +1510,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                         .font_family(theme::MONO)
                         .font_features(theme::tabular())
                         .text_size(px(11.))
-                        .text_color(page.mu)
+                        .text_color(page.tx3)
                         .child(card.number.clone()),
                 )
                 .children(card.project.clone().map(|tag| {
@@ -1521,12 +1521,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                 }))
                 .when(card.archived, |line| line.child(planning::archived_tag(p)))
                 .child(div().flex_1())
-                .children(priority::tag(
-                    ("priority", row),
-                    card.priority,
-                    card.urgency,
-                    p.mode,
-                )),
+                .children(priority::tag(("priority", row), card.priority, p.mode)),
         )
         .child(
             div()
@@ -1545,15 +1540,14 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
                     .text_ellipsis()
                     .text_size(px(12.5))
                     .line_height(relative(1.5))
-                    .text_color(page.mu)
+                    .text_color(page.tx3)
                     .child(text),
             )
         })
-        .child(div().flex_1())
         .child(
             div()
                 .flex_none()
-                .mt(px(4.))
+                .mt_auto()
                 .h(px(22.))
                 .flex()
                 .items_center()
@@ -1616,6 +1610,7 @@ fn plan_mark(
         .items_center()
         .gap(px(4.))
         .text_color(ink)
+                .flex_none()
         .child(ui::icon(icon, 13., ink))
         .child(div().min_w_0().truncate().child(name))
 }

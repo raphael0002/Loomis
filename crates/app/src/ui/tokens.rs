@@ -102,7 +102,7 @@ pub(crate) const fn priorities(mode: Mode) -> [(Rgba, Rgba); 4] {
     match mode {
         Mode::Light => [
             (argb(0xDC2626FF), argb(0xB91C1CFF)),
-            (argb(0xEA580CFF), argb(0xB93C0AFF)),
+            (argb(0xEA580CFF), argb(0x9A3412FF)),
             (argb(0xCA8A04FF), argb(0x854D0EFF)),
             (argb(0x2563EBFF), argb(0x1D4ED8FF)),
         ],
@@ -114,6 +114,9 @@ pub(crate) const fn priorities(mode: Mode) -> [(Rgba, Rgba); 4] {
         ],
     }
 }
+/// The filled tag of an urgent task and what stands on it, the same in both themes.
+pub(crate) const URGENT: Rgba = argb(0xDC2626FF);
+pub(crate) const ON_URGENT: Rgba = argb(0xFFFFFFFF);
 /// Marks the design draws the same in both themes: meter parts (done, in review, in
 /// progress), health dots and the milestone tick.
 pub(crate) const MARK_DONE: Rgba = argb(0x22C55EFF);
