@@ -114,6 +114,8 @@ internal suspend fun AwaitPointerEventScope.awaitSideways(down: PointerInputChan
         if (gone.getDistance() < viewConfiguration.touchSlop) continue
         if (!sideways(gone)) return false
         change.consume()
+        // This event comes again in its later passes, used up. A drag that met it there would end at once.
+        awaitPointerEvent(PointerEventPass.Final)
         return true
     }
 }
