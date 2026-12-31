@@ -18,12 +18,12 @@ use gpui_kit::{
     Along, AnimationExt, AnyElement, Axis, Bounds, CursorStyle, Div, DragMoveEvent, FocusHandle,
     FontWeight, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     OngoingScroll, Pixels, Point, Rgba, Role, ScrollEvent, ScrollHandle, ScrollStrategy,
-    SharedString, Size, Stateful, UniformListScrollHandle, Window, canvas,
+    SharedString, Size, Stateful, TouchPhase, UniformListScrollHandle, Window, canvas,
     component::{
         scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode, ScrollbarThumbStyle},
         tooltip::Tooltip,
     },
-    div, point,
+    div, fill, point,
     prelude::*,
     relative, size, svg, transparent_black, uniform_list,
 };
@@ -298,7 +298,35 @@ const PAUSE: Duration = Duration::from_millis(250);
 struct Wheel {
     /// Keeps slanted fingers to one direction.
     lock: OngoingScroll,
-    held: Option<(Mover, Axis, Instant)>,
+    held: Option<Hold>,
+}
+
+/// What a scroll moves until it ends.
+#[derive(Clone, Copy)]
+struct Hold {
+    mover: Mover,
+    along: Axis,
+    /// Where the pointer was when it took this.
+    at: Point<Pixels>,
+    last: Instant,
+}
+
+impl Hold {
+    /// Whether the scroll that `event` is part of keeps what it moves. Where a column could go on
+    /// (`next`), a page or a board has to let go of it once the pointer is taken elsewhere or it
+    /// has no `room` left; it never hands on to the other.
+    fn lasts(
+        &self,
+        event: &ScrollEvent,
+        along: Axis,
+        now: Instant,
+        (next, room): (bool, bool),
+    ) -> bool {
+        let fresh = self.along == along && now.duration_since(self.last) < PAUSE;
+        let away = event.position - self.at;
+        let here = away.x.abs().max(away.y.abs()) < px(AWAY);
+        fresh && (matches!(self.mover, Mover::Column(_)) || !next || here && room)
+    }
 }
 
 /// What a scroll along `axis` moves. `column` is the column under the pointer when it has more
@@ -330,6 +358,9 @@ struct Held {
     /// What it moves and where that was, once the mouse went far enough to tell.
     moves: Option<(ScrollHandle, Axis, Point<Pixels>)>,
 }
+
+/// How far the pointer goes until a scroll is one at another place; a hand on a wheel shakes.
+const AWAY: f32 = 24.;
 
 /// How far the mouse goes before the board follows. A card starts to be dragged sooner, and is.
 const SLACK: f32 = 4.;
@@ -435,6 +466,10 @@ impl Board {
             Axis::Vertical
         };
         let by = delta.along(axis);
+        if event.touch_phase == TouchPhase::Started {
+            // New fingers may come without a step; a page or a board does not keep them.
+            (self.wheel.held).take_if(|held| !matches!(held.mover, Mover::Column(_)));
+        }
         if by == Pixels::ZERO {
             return false;
         }
@@ -443,14 +478,19 @@ impl Board {
         let under = column
             .as_ref()
             .map(|(key, scroll)| (*key, room(scroll, Axis::Vertical)));
-        let held = (self.wheel.held)
-            .filter(|(_, along, last)| *along == axis && now.duration_since(*last) < PAUSE)
-            .map(|(held, ..)| held);
+        let held = self.wheel.held.filter(|held| {
+            let room = match held.mover {
+                Mover::Board => room(&self.across, Axis::Horizontal),
+                Mover::Column(_) | Mover::Page => room(&self.page, Axis::Vertical),
+            };
+            let next = under.is_some_and(|(_, room)| room);
+            held.lasts(event, axis, now, (next, room))
+        });
         // A Mac's fingers go any way they like; a wheel only turns up and down, and would take
         // the board to where nobody sent it.
         let board = cfg!(target_os = "macos") && room(&self.across, Axis::Horizontal);
-        let mover = mover(axis, under, board, held);
-        let goes_on = held == Some(mover);
+        let mover = mover(axis, under, board, held.map(|held| held.mover));
+        let goes_on = held.filter(|held| held.mover == mover);
         let along = axis;
         let (handle, axis) = match (mover, &column) {
             (Mover::Column(_), Some((_, scroll))) => (scroll, Axis::Vertical),
@@ -462,7 +502,12 @@ impl Board {
             handle.set_offset(to);
         }
         // What cannot move is not held on to: the way back is for what can.
-        self.wheel.held = (goes_on || to.is_some()).then_some((mover, along, now));
+        self.wheel.held = (goes_on.is_some() || to.is_some()).then(|| Hold {
+            mover,
+            along,
+            at: goes_on.map_or(event.position, |held| held.at),
+            last: now,
+        });
         to.is_some()
     }
 
@@ -1205,19 +1250,34 @@ pub(super) fn under(
         .size_full()
         .track_scroll(&this.board.page)
         .child(body(this, cx));
-    let bar = Scrollbar::horizontal(&Columns(this.board.across.clone()))
+    let across = this.board.across.clone();
+    let bar = Scrollbar::horizontal(&Columns(across.clone()))
         .id("board-sideways")
-        // Of the page, not of the columns it moves.
+        // Of the bar, not of the columns it moves.
         .viewport_from_layout()
         .mode(ScrollbarMode::Always)
         .styles(|bar| {
             bar.track(|track| track.width(px(BAR)))
-                .track_hover(|track| track.bg(colors.col.into()))
-                .track_active(|track| track.bg(colors.col.into()))
+                .track_hover(|track| track.bg(transparent_black()))
+                .track_active(|track| track.bg(transparent_black()))
                 .thumb(|thumb| slim(thumb, BAR_THUMB))
                 .thumb_hover(|thumb| slim(thumb, BAR_HELD))
                 .thumb_active(|thumb| slim(thumb, BAR_HELD))
         });
+    // What the thumb runs in, while there is somewhere to go.
+    let groove = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            if across.max_offset().x >= gpui_kit::px(1.) {
+                window.paint_quad(fill(bounds, colors.b1).corner_radii(px(BAR_THUMB / 2.)));
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .right_0()
+    .bottom(px((BAR - BAR_THUMB) / 2.))
+    .h(px(BAR_THUMB));
     div()
         .id("board-page")
         .relative()
@@ -1228,13 +1288,31 @@ pub(super) fn under(
         .flex()
         .flex_col()
         .child(page)
-        // As wide as the columns.
-        .child(div().absolute().inset_0().mx(px(EDGES)).child(bar))
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(BAR))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .debug_selector(|| "board-bar".to_owned())
+                        .relative()
+                        .w(px(BAR_LONG))
+                        .h_full()
+                        .child(groove)
+                        .child(bar),
+                ),
+        )
 }
 
-/// The bar under the board: the strip that takes the mouse, and what is seen of it, alone and
-/// under the pointer.
+/// The bar under the board: the strip that takes the mouse and how long it is, and what is seen
+/// of it, alone and under the pointer.
 const BAR: f32 = 14.;
+const BAR_LONG: f32 = 220.;
 const BAR_THUMB: f32 = 4.;
 const BAR_HELD: f32 = 6.;
 
@@ -1249,9 +1327,16 @@ fn slim(thumb: ScrollbarThumbStyle, wide: f32) -> ScrollbarThumbStyle {
 /// Left and right of the columns.
 const EDGES: f32 = 28.;
 
-/// The board's sideways scroll for a bar that is as wide as what is seen of the columns.
+/// The board's sideways scroll for a bar that is shorter than the board: everything is as much
+/// smaller as the bar is.
 #[derive(Clone)]
 struct Columns(ScrollHandle);
+
+impl Columns {
+    fn scale(&self) -> f32 {
+        px(BAR_LONG) / self.0.bounds().size.width.max(px(BAR_LONG))
+    }
+}
 
 impl ScrollbarHandle for Columns {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
@@ -1259,16 +1344,17 @@ impl ScrollbarHandle for Columns {
     }
 
     fn offset(&self) -> Point<Pixels> {
-        ScrollbarHandle::offset(&self.0)
+        ScrollbarHandle::offset(&self.0) * self.scale()
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
-        ScrollbarHandle::set_offset(&self.0, offset);
+        let full = point(offset.x / self.scale(), ScrollbarHandle::offset(&self.0).y);
+        ScrollbarHandle::set_offset(&self.0, full);
     }
 
     fn content_size(&self) -> Size<Pixels> {
         let all = self.0.content_size();
-        size(all.width - px(EDGES * 2.), all.height)
+        size(all.width * self.scale(), all.height)
     }
 }
 
@@ -1525,6 +1611,7 @@ fn card_body(card: &Card, row: usize, p: &theme::Palette) -> Div {
         )
         .child(
             div()
+                .flex_none()
                 .line_clamp(2)
                 .text_ellipsis()
                 .text_size(px(13.5))
@@ -1610,7 +1697,6 @@ fn plan_mark(
         .items_center()
         .gap(px(4.))
         .text_color(ink)
-                .flex_none()
         .child(ui::icon(icon, 13., ink))
         .child(div().min_w_0().truncate().child(name))
 }
