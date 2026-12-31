@@ -60,9 +60,10 @@ const CURSOR_MAX_DAYS: i32 = 7;
 /// The same in bytes: all of it is held until it is sent.
 const SNAPSHOT_GAP_BYTES: i64 = 16 * 1024 * 1024;
 /// How many are brought up to date at once by the whole server while it reads their rows, and by
-/// one person until they have them. The others wait.
+/// one person until they have them. The others wait: after a restart everyone is back at once, so
+/// few turns make a long queue, and all of the pool's connections would leave none for writes.
 // ponytail: a count, not a sum of bytes; count bytes once one workspace outgrows some 100 MB.
-const READERS: usize = 4;
+const READERS: usize = 12;
 const READERS_PER_USER: usize = 3;
 /// Change log rows older than this are pruned nightly, but each project keeps its oldest (the
 /// floor `lost_or_found_history` reads). Past `CURSOR_MAX_DAYS`, a client is snapshotted anyway.
