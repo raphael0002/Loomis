@@ -1190,11 +1190,12 @@ impl SyncTask {
     }
 
     async fn run(&mut self) {
-        let mut attempt = 0;
+        let (mut attempt, mut refused) = (0, false);
         loop {
             // Once retries back off, stay Offline until one gets through: a refused connect
-            // can take seconds, and the state should not flicker on every attempt.
-            if attempt == 0 {
+            // can take seconds, and the state should not flicker on every attempt. A renewed
+            // token alone rarely opens a closed door either.
+            if attempt == 0 && !refused {
                 self.shared.connection(Connection::Connecting, None);
             }
             let tried = self.token.clone();
@@ -1212,6 +1213,7 @@ impl SyncTask {
                 Ended::Closed(code) => after_close(code),
                 Ended::Refused(trouble) => Next::Wait(trouble),
             };
+            refused = matches!(next, Next::Wait(_));
             let carry_on = match next {
                 // Retry at once, with a little jitter so a restarting server is not stampeded.
                 Next::Now => self.wait(Some(backoff(0, random()))).await,
