@@ -68,6 +68,11 @@ class CallService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Whoever closes the app wants its call, microphone and camera closed too. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (rootIntent?.component?.className == MainActivity::class.java.name) app.calling.leave()
+    }
+
     private fun stop() {
         app.screen.end()
         app.screen.runs.value = false
