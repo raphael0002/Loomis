@@ -711,12 +711,14 @@ impl Connection {
         let evicted = Arc::clone(&self.slot.evicted);
         loop {
             let end = tokio::select! {
-                incoming = socket.recv() => match incoming {
-                    Some(Ok(message)) => {
-                        heard = Instant::now();
-                        self.receive(socket, &channel, message).await?
-                    }
-                    Some(Err(_)) | None => Some(End::Gone),
+                // What others changed goes out before the next message is taken: someone who comes
+                // back with a full queue would fall behind them, and see none of it finish.
+                biased;
+                () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
+                session = revoked.recv() => match session {
+                    Ok(session) if session != self.session => None,
+                    Err(RecvError::Lagged(_)) if self.session_live().await? => None,
+                    Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
                 },
                 _ = heartbeat.tick() => self.beat(socket, heard).await?,
                 batch = live.recv() => match batch {
@@ -726,11 +728,6 @@ impl Connection {
                     },
                     Err(RecvError::Lagged(_)) => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
                     Err(RecvError::Closed) => Some(End::Gone),
-                },
-                session = revoked.recv() => match session {
-                    Ok(session) if session != self.session => None,
-                    Err(RecvError::Lagged(_)) if self.session_live().await? => None,
-                    Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
                 },
                 seen = moves.recv() => match seen {
                     Ok(news) => {
@@ -744,7 +741,13 @@ impl Connection {
                     }
                     Err(RecvError::Closed) => Some(End::Gone),
                 },
-                () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(message)) => {
+                        heard = Instant::now();
+                        self.receive(socket, &channel, message).await?
+                    }
+                    Some(Err(_)) | None => Some(End::Gone),
+                },
             };
             if let Some(end) = end {
                 return Ok(end);
