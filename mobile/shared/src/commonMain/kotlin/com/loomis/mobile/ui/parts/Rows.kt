@@ -141,18 +141,33 @@ fun TaskRow(
     }
 }
 
-/** A [bar] down the left edge in the colour of the task's priority, and a wash from there while it presses. */
+/** A bar down the left edge in the colour of the task's priority, and a wash from there while it presses. */
 @Composable
-internal fun Modifier.urgent(task: Task, done: Boolean, bar: Boolean = true): Modifier {
+internal fun Modifier.urgent(task: Task, done: Boolean): Modifier {
     if (done || task.priority == Priority.None) return this
     val color = LoomisTheme.colors.priority(task.priority)
     val wash by animateFloatAsState(if (task.pressing) 0.13f else 0f, if (LocalReducedMotion.current) snap() else tween(300))
     return drawBehind {
         if (wash > 0f) drawRect(Brush.horizontalGradient(listOf(color.copy(alpha = wash), color.copy(alpha = 0f)), endX = size.width * 0.6f))
-        if (!bar) return@drawBehind
         val (wide, gap) = 4.dp.toPx() to 11.dp.toPx()
         // Half of it lies outside: its right side alone is round.
         drawRoundRect(color, Offset(-wide, gap), Size(wide * 2, size.height - gap * 2), CornerRadius(wide))
+    }
+}
+
+/** A card's light from above in its priority's colour: the more it matters the stronger, and stronger once it presses. */
+@Composable
+internal fun Modifier.glow(task: Task, done: Boolean): Modifier {
+    val strength = when (task.priority) {
+        Priority.Urgent -> 0.2f
+        Priority.High -> if (task.pressing) 0.15f else 0.09f
+        Priority.Medium -> if (task.pressing) 0.1f else 0f
+        Priority.Low, Priority.None -> 0f
+    }
+    val color = LoomisTheme.colors.priority(task.priority)
+    val light by animateFloatAsState(if (done) 0f else strength, if (LocalReducedMotion.current) snap() else tween(300))
+    return drawBehind {
+        if (light > 0f) drawRect(Brush.verticalGradient(listOf(color.copy(alpha = light), color.copy(alpha = 0f)), endY = size.height * 0.6f))
     }
 }
 

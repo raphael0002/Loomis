@@ -83,7 +83,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
-import com.loomis.mobile.ui.parts.PriorityBars
+import com.loomis.mobile.ui.parts.PriorityTag
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Shelf
@@ -95,12 +95,11 @@ import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.dueWord
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
-import com.loomis.mobile.ui.parts.label
+import com.loomis.mobile.ui.parts.glow
 import com.loomis.mobile.ui.parts.landing
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.shakes
 import com.loomis.mobile.ui.parts.tap
-import com.loomis.mobile.ui.parts.urgent
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -410,16 +409,16 @@ private fun TaskCard(task: Task, today: Int, next: State?, modifier: Modifier, o
     val colors = LoomisTheme.colors
     val done = task.state.category == StatusCategory.Done
     val (due, tint) = task.dueWord(today, done)
-    val edge = if (task.pressing && !done) colors.priority(task.priority).copy(alpha = 0.5f) else colors.line
+    val edge = if (task.pressing && !done) colors.priority(task.priority).copy(alpha = 0.32f) else colors.line
     Column(
-        modifier.fillMaxWidth().clip(Corners.Control).background(colors.card).urgent(task, done, bar = false).border(1.dp, edge, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+        modifier.fillMaxWidth().clip(Corners.Control).background(colors.card).glow(task, done).border(1.dp, edge, Corners.Control).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.fillMaxWidth().tap(onOpen, label = "Open")) {
-            Row {
-                Text(task.key, Modifier.weight(1f), colors.quiet, fontFamily = mono, style = type(12.5f))
-                if (!done && task.priority != Priority.None) PriorityBars(task.priority, Modifier.padding(end = 7.dp).semantics { contentDescription = "${task.priority.label} priority" })
-                Text(due, color = tint, style = type(12.5f, Medium))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(task.key, Modifier.weight(1f), colors.text2, fontFamily = mono, style = type(12.5f))
+                if (!done && task.priority != Priority.None) PriorityTag(task.priority, Modifier.padding(end = 7.dp))
+                Text(due, color = if (tint == colors.quiet) colors.text2 else tint, style = type(12.5f, Medium))
             }
             Text(task.title, Modifier.padding(top = 3.dp), style = type(16f, Medium, -0.01f, 1.3f), maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
