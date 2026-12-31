@@ -1310,8 +1310,13 @@ fn list_pane(
         inbox.scroll.reset_with_uniform_height(items.len(), px(ROW));
         // Further down, the notification at the top stays there when others come or go.
         if top.item_ix > 0 {
-            let kept = inbox.items.get(top.item_ix).and_then(Item::id);
-            let at = kept.and_then(|id| items.iter().position(|item| item.id() == Some(id)));
+            // A day's heading has no id: the first notification under it stands in for it.
+            let mut below = inbox.items.iter().skip(top.item_ix).enumerate();
+            let kept = below.find_map(|(by, item)| Some((by, item.id()?)));
+            let at = kept.and_then(|(by, id)| {
+                let now = items.iter().position(|item| item.id() == Some(id))?;
+                Some(now.saturating_sub(by))
+            });
             inbox.scroll.scroll_to(ListOffset {
                 item_ix: at.unwrap_or(top.item_ix.min(items.len().saturating_sub(1))),
                 offset_in_item: top.offset_in_item,
