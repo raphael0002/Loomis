@@ -1310,8 +1310,8 @@ fn list_pane(
         inbox.scroll.reset_with_uniform_height(items.len(), px(ROW));
         // Further down, the notification at the top stays there when others come or go.
         if top.item_ix > 0 {
-            let held = inbox.items.get(top.item_ix).and_then(Item::id);
-            let at = held.and_then(|id| items.iter().position(|item| item.id() == Some(id)));
+            let kept = inbox.items.get(top.item_ix).and_then(Item::id);
+            let at = kept.and_then(|id| items.iter().position(|item| item.id() == Some(id)));
             inbox.scroll.scroll_to(ListOffset {
                 item_ix: at.unwrap_or(top.item_ix.min(items.len().saturating_sub(1))),
                 offset_in_item: top.offset_in_item,
