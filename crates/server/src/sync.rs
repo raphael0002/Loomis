@@ -744,8 +744,11 @@ impl Connection {
                 },
                 incoming = socket.recv() => match incoming {
                     Some(Ok(message)) => {
+                        let end = self.receive(socket, &channel, message).await?;
+                        // The time an answer took, a whole picture on a slow line say, is not
+                        // silence of theirs.
                         heard = Instant::now();
-                        self.receive(socket, &channel, message).await?
+                        end
                     }
                     Some(Err(_)) | None => Some(End::Gone),
                 },
