@@ -372,9 +372,9 @@ impl Sent for Share {
     }
 
     /// Where the graphics card packs, it is H.264, which every device unpacks: it has the time for
-    /// every pixel of every picture. A small size goes beside it for small tiles and for whoever has
-    /// a weak connection. Otherwise text is packed by AV1, which keeps letters sharp and has the
-    /// time for it at this rate; whoever has a weak connection gets fewer pictures of it, not
+    /// every pixel of every picture. Half the size goes beside it for small tiles and for whoever
+    /// has a weak connection. Otherwise text is packed by AV1, which keeps letters sharp and has
+    /// the time for it at this rate; whoever has a weak connection gets fewer pictures of it, not
     /// smaller ones. Video is VP8 then, the fastest.
     fn options(&self) -> TrackPublishOptions {
         let rate = self.style.rate();
@@ -474,10 +474,12 @@ impl Sending {
         self.feed.send_to(source.clone());
         let source = RtcVideoSource::Native(source);
         let track = LocalVideoTrack::create_video_track(&self.name, source);
+        let mut options = self.options.clone();
+        for small in options.simulcast_layers.iter_mut().flatten() {
+            half(small, (width, height));
+        }
         // Not given up half way: the call server would keep something that nobody sends.
-        let sent = self
-            .to
-            .publish_track(LocalTrack::Video(track), self.options.clone());
+        let sent = self.to.publish_track(LocalTrack::Video(track), options);
         if Box::pin(sent).await.is_err() {
             self.feed.stop();
             return self.tell(Showing::Failed(NotShown::Unsent));
@@ -492,6 +494,12 @@ impl Sending {
         }
         take_out(&self.to, &self.name).await;
     }
+}
+
+/// Makes the small size beside a film exactly half of it. Any other share cuts off the edges of
+/// every size, until all of them have whole pixels.
+fn half(small: &mut VideoPreset, (width, height): (u32, u32)) {
+    (small.width, small.height) = (width / 2, height / 2);
 }
 
 /// Takes what was sent as `name` out of the call.

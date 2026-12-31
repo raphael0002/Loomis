@@ -77,12 +77,26 @@ bool HasProperty(const wchar_t* name) {
       L"Windows.Graphics.Capture.GraphicsCaptureSession", name);
 }
 
+std::atomic<bool> stuck = false;
+
 }  // namespace
+
+bool Gpu::IsStuck() {
+  return stuck;
+}
 
 std::shared_ptr<Gpu> Gpu::Get() {
   static std::mutex mutex;
   static std::shared_ptr<Gpu> gpu;
   std::lock_guard<std::mutex> lock(mutex);
+  if (gpu && gpu->device()->GetDeviceRemovedReason() == DXGI_ERROR_DEVICE_HUNG) {
+    RTC_LOG(LS_ERROR) << "The graphics card got stuck and is left alone.";
+    stuck = true;
+    gpu = nullptr;
+  }
+  if (stuck) {
+    return nullptr;
+  }
   if (!gpu || gpu->lost()) {
     auto opened = std::make_shared<Gpu>();
     gpu = opened->Open() ? opened : nullptr;
@@ -196,7 +210,6 @@ bool GpuScaler::Prepare(int from_width,
 }
 
 ComPtr<ID3D11Texture2D> GpuScaler::Scale(ID3D11Texture2D* from,
-                                         UINT index,
                                          const RECT& part,
                                          int width,
                                          int height) {
@@ -211,7 +224,6 @@ ComPtr<ID3D11Texture2D> GpuScaler::Scale(ID3D11Texture2D* from,
   }
   D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in_desc = {};
   in_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-  in_desc.Texture2D.ArraySlice = index;
   D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC out_desc = {};
   out_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
   ComPtr<ID3D11VideoProcessorInputView> in;
@@ -237,6 +249,21 @@ ComPtr<ID3D11Texture2D> GpuScaler::Scale(ID3D11Texture2D* from,
   if (FAILED(context->VideoProcessorBlt(processor_.Get(), out.Get(), 0, 1,
                                         &stream))) {
     return nullptr;
+  }
+  return to;
+}
+
+ComPtr<ID3D11Texture2D> GpuScaler::Cut(ID3D11Texture2D* from,
+                                       const RECT& part) {
+  auto to = Take(part.right - part.left, part.bottom - part.top);
+  if (to) {
+    const D3D11_BOX box = {static_cast<UINT>(part.left),
+                           static_cast<UINT>(part.top),
+                           0,
+                           static_cast<UINT>(part.right),
+                           static_cast<UINT>(part.bottom),
+                           1};
+    gpu_->context()->CopySubresourceRegion(to.Get(), 0, 0, 0, 0, from, 0, &box);
   }
   return to;
 }
@@ -291,7 +318,8 @@ webrtc::scoped_refptr<webrtc::VideoFrameBuffer> GpuFrameBuffer::CropAndScale(
     int crop_height,
     int scaled_width,
     int scaled_height) {
-  if (scaled_width % 2 == 0 && scaled_height % 2 == 0) {
+  if (scaled_width % 2 == 0 && scaled_height % 2 == 0 && crop_width % 2 == 0 &&
+      crop_height % 2 == 0) {
     // Pictures are made smaller one after the other on the same thread.
     thread_local std::shared_ptr<Gpu> known;
     thread_local std::unique_ptr<GpuScaler> scaler;
@@ -299,10 +327,21 @@ webrtc::scoped_refptr<webrtc::VideoFrameBuffer> GpuFrameBuffer::CropAndScale(
       known = gpu_;
       scaler = std::make_unique<GpuScaler>(gpu_);
     }
-    const RECT part = {offset_x, offset_y, offset_x + crop_width,
-                       offset_y + crop_height};
-    if (auto texture = scaler->Scale(texture_.Get(), 0, part, scaled_width,
-                                     scaled_height)) {
+    // Cut out by a copy: a card of NVIDIA gets stuck when its video processor
+    // is to take a part from the middle of an NV12 texture.
+    auto texture = texture_;
+    if (crop_width != width_ || crop_height != height_) {
+      const LONG left = offset_x & ~1;
+      const LONG top = offset_y & ~1;
+      texture = scaler->Cut(texture.Get(),
+                            {left, top, left + crop_width, top + crop_height});
+    }
+    if (texture && (crop_width != scaled_width || crop_height != scaled_height)) {
+      const RECT whole = {0, 0, crop_width, crop_height};
+      texture =
+          scaler->Scale(texture.Get(), whole, scaled_width, scaled_height);
+    }
+    if (texture) {
       return webrtc::make_ref_counted<GpuFrameBuffer>(
           gpu_, std::move(texture), scaled_width, scaled_height);
     }
@@ -408,7 +447,7 @@ std::unique_ptr<VideoFrameBuffer> GpuCapturer::next_frame(uint32_t wait_ms) {
       const SIZE to = Fit(width, height, it.most_width, it.most_height);
       const RECT part = {0, 0, width, height};
       if (auto packed =
-              it.scaler.Scale(texture.get(), 0, part, to.cx, to.cy)) {
+              it.scaler.Scale(texture.get(), part, to.cx, to.cy)) {
         given = std::make_unique<VideoFrameBuffer>(
             webrtc::make_ref_counted<GpuFrameBuffer>(it.gpu, std::move(packed),
                                                      to.cx, to.cy));
@@ -449,7 +488,7 @@ bool is_gpu_capture_supported() {
     }
     return can && GpuVideoEncoderFactory::IsSupported();
   }();
-  return supported;
+  return supported && !Gpu::IsStuck();
 }
 
 std::unique_ptr<GpuCapturer> new_gpu_capturer(bool is_window,

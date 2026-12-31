@@ -326,10 +326,10 @@ fn look(source: Source, style: Style, take: &Arc<Take>) {
 }
 
 /// Follows a screen or window on the graphics card, until it is over; `None` when that does not
-/// begin, which leaves the other way.
+/// begin, or not again, which leaves the other way.
 #[cfg(windows)]
 fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
-    let (mut tries, mut began) = (Tries::default(), false);
+    let mut tries = Tries::default();
     loop {
         if !list(source.kind)
             .iter()
@@ -338,14 +338,8 @@ fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
             return Some(NotShown::Gone);
         }
         let is_window = source.kind == Kind::Window;
-        let capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate());
-        began |= capturer.is_some();
-        if !began {
-            return None;
-        }
-        if let Some(capturer) = capturer
-            && let Some(why) = watch(capturer, style, take)
-        {
+        let capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate())?;
+        if let Some(why) = watch(capturer, style, take) {
             return Some(why);
         }
         // The graphics card began anew, or the screen has another size: what is shared is still
