@@ -112,6 +112,10 @@ impl Write {
             return Err(reject(RejectCode::Invalid));
         }
         let project = first.project;
+        let (actor, visibility) = self.in_project(project).await?;
+        if !can(&actor, Action::PlanTimeline, &visibility_only(visibility)) {
+            return Err(reject(RejectCode::Forbidden));
+        }
         if on {
             let plan = self.schedule(project, true).await?;
             if plan.loops(PlanItem::Issue(blocker), PlanItem::Issue(waits)) {
@@ -475,6 +479,21 @@ impl Write {
         if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
             return Err(reject(RejectCode::Forbidden));
         }
+        let sort_key = if sort_key.needs_rebalance() {
+            let known = sqlx::query_scalar!(
+                "SELECT sort_key FROM milestones WHERE project_id = $1",
+                project.as_uuid()
+            )
+            .fetch_all(&mut *self.tx)
+            .await?;
+            let known = known
+                .into_iter()
+                .filter_map(|key| SortKey::try_from(key).ok());
+            let last = known.filter(|key| !key.needs_rebalance()).max();
+            SortKey::after(last.as_ref())
+        } else {
+            sort_key
+        };
         let record = sqlx::query_as!(
             MilestoneRecord,
             r#"INSERT INTO milestones (id, workspace_id, project_id, name, target_date, sort_key,
@@ -737,9 +756,8 @@ impl Write {
         ))
     }
 
-    /// Deletes an archived issue and everything hanging off it. Sub-issues stay, without a parent.
-    /// `change_log` is append-only, so its old entries stay; the `Purged` row after them makes
-    /// every replay end without the issue.
+    /// Deletes an archived issue and everything hanging off it, also what the log says of them. The
+    /// `Purged` row makes every device end without the issue. Sub-issues stay, without a parent.
     pub(super) async fn purge_issue(&mut self, id: IssueId) -> Result<(), MutationError> {
         if !can_purge(&self.actor) {
             return Err(reject(RejectCode::Forbidden));
@@ -788,6 +806,23 @@ impl Write {
             gone.key, gone.number, gone.title
         );
         self.audit(Kind::Work, &what).await?;
+        let parts = sqlx::query!(
+            r#"SELECT 'comment' AS "entity!", id AS "id!" FROM comments WHERE issue_id = $1
+               UNION ALL SELECT 'attachment', id FROM attachments WHERE issue_id = $1
+               UNION ALL SELECT 'time_entry', id FROM time_entries WHERE issue_id = $1
+               UNION ALL SELECT 'git_link', id FROM git_links WHERE issue_id = $1"#,
+            id.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for entity in ["comment", "attachment", "time_entry", "git_link"] {
+            let ids: Vec<Uuid> = (parts.iter())
+                .filter(|part| part.entity == entity)
+                .map(|part| part.id)
+                .collect();
+            self.forget(project, entity, &ids).await?;
+        }
+        self.forget(project, "issue", &[id.as_uuid()]).await?;
         self.delete_issue(id).await?;
         let row = Row::Purged(PurgedRow { issue: id, project });
         self.log(project, row, id.as_uuid(), "insert").await?;
@@ -846,6 +881,10 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         sqlx::query!("DELETE FROM milestone_links WHERE issue_id = $1", issue)
+            .execute(&mut *self.tx)
+            .await?;
+        // The same row of an export may then be imported again.
+        sqlx::query!("DELETE FROM imported_issues WHERE issue_id = $1", issue)
             .execute(&mut *self.tx)
             .await?;
         sqlx::query!("DELETE FROM issues WHERE id = $1", issue)

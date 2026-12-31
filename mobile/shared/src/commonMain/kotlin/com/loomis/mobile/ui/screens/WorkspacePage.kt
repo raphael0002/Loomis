@@ -104,7 +104,7 @@ internal fun WorkspacePage() {
         }
         item("more") {
             Panel("Safety and connections", Modifier.padding(top = if (shown == null) 0.dp else 24.dp)) {
-                if (Offer.Security in offers) SheetRow("Security", "Ways to sign in, and signing out when idle", mark = { Tile(Icons.Shield) }) { go.security() }
+                if (Offer.Security in offers) SheetRow("Security", "Who gets in, how, and for how long", mark = { Tile(Icons.Shield) }) { go.security() }
                 if (Offer.Audit in offers) SheetRow("Audit log", "Who did what, when and from where", mark = { Tile(Icons.Clock) }) { go.auditLog() }
                 if (Offer.Connections in offers) SheetRow("Connections", "Task updates in Slack and Microsoft Teams", mark = { Tile(Icons.Link) }) { go.connections() }
             }

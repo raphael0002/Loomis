@@ -77,7 +77,7 @@ impl Model {
             id,
             template: template.id,
             state,
-            sort_key: SortKey::between(last, None).ok()?,
+            sort_key: SortKey::after(last),
         };
         Some((id, op))
     }

@@ -1,0 +1,162 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.project_id, r.every_days, r.next_on - DATE '1970-01-01' AS \"next_on!\",\n               t.title, t.name, t.id AS template, t.issue_type, t.priority, t.labels,\n               t.estimate, t.created_by, p.archived_at IS NOT NULL AS \"archived!\"\n           FROM recurring_issues r JOIN issue_templates t ON t.id = r.template_id\n               JOIN projects p ON p.id = r.project_id\n           WHERE r.archived_at IS NULL AND t.archived_at IS NULL\n             AND r.next_on <= DATE '1970-01-01' + $1::integer\n           ORDER BY r.next_on, r.id\n           FOR UPDATE OF r",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "every_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "recurring_issues",
+            "name": "every_days"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "next_on!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "template",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "issue_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "issue_type"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "priority",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "labels",
+        "type_info": "UuidArray",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "labels"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "estimate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "estimate"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "issue_templates",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "archived!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "ed748b91e8389f2c551fbc88fd24584e3392db1c584cc4e9e8bdbdac33a2b8d8"
+}

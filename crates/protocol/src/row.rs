@@ -802,6 +802,15 @@ pub struct WorkspaceRow {
     pub idle_days: Option<u16>,
     /// The sign-in methods that open it; never empty.
     pub providers: Vec<Provider>,
+    /// The only domains whose addresses get in; none for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub email_domains: Vec<String>,
+    /// Days after which everybody signs in again; `None` for never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_days: Option<u16>,
+    /// Whether it asks for a six-digit code besides the sign-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_step: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<PictureId>,
     /// The number of its look, which is shown when it has no picture.

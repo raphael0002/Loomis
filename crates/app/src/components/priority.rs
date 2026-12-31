@@ -36,88 +36,122 @@ pub(crate) fn bar_colours(priority: Priority, mode: Mode) -> Option<[Rgba; 3]> {
 }
 
 /// Signal bars: 3 px wide, 4, 7 and 10 px tall, 1.5 px apart, bottoms aligned.
-pub(crate) fn bars(
-    id: impl Into<ElementId>,
-    priority: Priority,
-    mode: Mode,
-) -> Option<Stateful<Div>> {
-    let ((name, ..), colours) = (look(priority, mode)?, bar_colours(priority, mode)?);
-    Some(
-        div()
-            .id(id)
-            .role(Role::Image)
-            .aria_label(format!("{name} priority"))
-            .flex_none()
-            .flex()
-            .items_end()
-            .gap(px(1.5))
-            .h(px(10.))
-            .children(
-                colours
-                    .into_iter()
-                    .zip([4., 7., 10.])
-                    .map(|(colour, height)| {
-                        div().w(px(3.)).h(px(height)).rounded(px(1.)).bg(colour)
-                    }),
-            ),
-    )
+fn bars(id: impl Into<ElementId>, name: &str, colours: [Rgba; 3]) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Image)
+        .aria_label(format!("{name} priority"))
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(px(1.5))
+        .h(px(10.))
+        .children(
+            colours
+                .into_iter()
+                .zip([4., 7., 10.])
+                .map(|(colour, height)| div().w(px(3.)).h(px(height)).rounded(px(1.)).bg(colour)),
+        )
 }
 
-/// The bars of a card, with the priority's name beside them while the task presses.
-pub(crate) fn tag(
-    id: impl Into<ElementId>,
-    priority: Priority,
-    urgency: Option<Urgency>,
-    mode: Mode,
-) -> Option<Div> {
-    let ((name, mark, words), bars) = (look(priority, mode)?, bars(id, priority, mode)?);
-    let pressing = urgency.is_some_and(|urgency| urgency.pressing);
-    let tag = div().flex_none().flex().items_center().child(bars);
-    Some(tag.when(pressing, |tag| {
-        tag.h(px(18.))
+/// A card's priority: its bars and its name on a tint of its colour. Urgent alone is filled, so
+/// it is what the eye finds first.
+pub(crate) fn tag(id: impl Into<ElementId>, priority: Priority, mode: Mode) -> Option<Div> {
+    let ((name, mark, words), colours) = (look(priority, mode)?, bar_colours(priority, mode)?);
+    let (fill, words, colours) = if priority == Priority::Urgent {
+        let on = tokens::ON_URGENT;
+        (tokens::URGENT, on, [on; 3])
+    } else {
+        (mark.opacity(0.12), words, colours)
+    };
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(18.))
             .px(px(7.))
             .gap(px(5.))
             .rounded_full()
-            .bg(mark.opacity(0.12))
+            .bg(fill)
             .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(words)
-            .child(name)
-    }))
+            .child(bars(id, name, colours))
+            .child(name),
+    )
 }
 
 /// The frame of a card whose task presses, at rest and under the pointer.
 pub(crate) fn frame(urgency: Option<Urgency>, mode: Mode) -> Option<(Rgba, Rgba)> {
     let urgency = urgency.filter(|urgency| urgency.pressing)?;
     let (_, mark, _) = look(urgency.level, mode)?;
-    Some((mark.opacity(0.45), mark.opacity(0.8)))
+    Some((mark.opacity(0.32), mark.opacity(0.6)))
 }
 
-/// The bar down a task's left edge in its priority's colour. While the task presses a wash of the
-/// colour runs in from there, and comes and goes softly as that changes. It lies under what the
-/// row or card shows, whose corners are `round`.
-pub(crate) fn edge(
+/// The bar down a row's left edge in its priority's colour, and the `wash` from there.
+pub(crate) fn edge(id: impl Into<ElementId>, urgency: Option<Urgency>, mode: Mode) -> Option<Div> {
+    let (_, mark, _) = look(urgency?.level, mode)?;
+    let bar = div()
+        .debug_selector(|| "priority-bar".to_owned())
+        .absolute()
+        .left_0()
+        .top(px(9.))
+        .bottom(px(9.))
+        .w(px(3.))
+        .rounded_r(px(3.))
+        .bg(mark);
+    let strength = if urgency?.pressing { 0.11 } else { 0. };
+    Some(wash(id, urgency, 0., (90., strength), mode)?.child(bar))
+}
+
+/// How strongly a card glows in its priority's colour: the more it matters the stronger, and
+/// stronger still once it presses. Medium glows only then, and low never does.
+fn strength(urgency: Urgency) -> f32 {
+    match (urgency.level, urgency.pressing) {
+        (Priority::Urgent, _) => 0.2,
+        (Priority::High, true) => 0.15,
+        (Priority::High, false) => 0.09,
+        (Priority::Medium, true) => 0.1,
+        (Priority::Medium, false) | (Priority::Low | Priority::None, _) => 0.,
+    }
+}
+
+/// A card's light from above in its priority's colour, gone before its lower part begins.
+pub(crate) fn glow(
     id: impl Into<ElementId>,
     urgency: Option<Urgency>,
     round: f32,
     mode: Mode,
 ) -> Option<Div> {
+    wash(id, urgency, round, (180., strength(urgency?)), mode)
+}
+
+/// A wash of a priority's colour that runs in at `angle`, as strong as `strength` where it begins,
+/// and comes and goes softly as that changes. It lies under what the row or card shows, whose
+/// corners are `round`.
+fn wash(
+    id: impl Into<ElementId>,
+    urgency: Option<Urgency>,
+    round: f32,
+    (angle, strength): (f32, f32),
+    mode: Mode,
+) -> Option<Div> {
     let Urgency { level, pressing } = urgency?;
     let (name, mark, _) = look(level, mode)?;
-    let target = if pressing { 1. } else { 0. };
     let spring = SpringAnimation::new(motion::EXPAND_SPRING)
-        .to(target)
-        .from(target)
-        .with_epsilon(0.01);
+        .to(strength)
+        .from(strength)
+        .with_epsilon(0.002);
     let wash =
         div()
             .absolute()
             .inset_0()
             .rounded(px(round))
-            .with_spring(id, spring, move |wash, t| {
-                let from = linear_color_stop(mark.opacity(0.11 * t.clamp(0., 1.)), 0.);
+            .with_spring(id, spring, move |wash, now| {
+                let from = linear_color_stop(mark.opacity(now.clamp(0., 1.)), 0.);
                 wash.bg(linear_gradient(
-                    90.,
+                    angle,
                     from,
                     linear_color_stop(mark.opacity(0.), 0.6),
                 ))
@@ -128,17 +162,7 @@ pub(crate) fn edge(
             .debug_selector(move || format!("edge-{name}-{state}"))
             .absolute()
             .inset_0()
-            .child(wash)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(9.))
-                    .bottom(px(9.))
-                    .w(px(3.))
-                    .rounded_r(px(3.))
-                    .bg(mark),
-            ),
+            .child(wash),
     )
 }
 

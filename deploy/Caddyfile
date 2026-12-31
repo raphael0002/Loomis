@@ -1,5 +1,11 @@
 # LOOMIS_DOMAIN comes from /etc/loomis/caddy.env. A public name gets a Let's Encrypt
 # certificate; until the real subdomain exists, a local name with `tls internal` stands in.
+{
+	# Without this any account on the machine could change what Caddy serves. It is restarted for a
+	# new configuration, never reloaded.
+	admin off
+}
+
 {$LOOMIS_DOMAIN} {
 	{$LOOMIS_TLS:}
 

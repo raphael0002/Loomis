@@ -200,12 +200,14 @@ class Actions(val loomis: Loomis, private val scope: CoroutineScope, private val
         sheets.lastOrNull()?.let { it.refusal = text } ?: say(text)
     }
 
-    fun toggleDone(task: Task, wasDone: Boolean) {
+    /** Of a row that was swiped out its tick is not [seen], so the list need not wait for it. */
+    fun toggleDone(task: Task, wasDone: Boolean, seen: Boolean = true) {
         if (finishing.containsKey(task.id)) return
         if (wasDone) haptics.toggle(false) else haptics.confirm()
         finishing[task.id] = !wasDone
-        send(Call.ToggleDone(task.id), if (wasDone) "${task.key} is open again" else "Done. Nice work", task.id)
-        scope.launch {
+        val over: () -> Unit = { if (!seen) finishing.remove(task.id) }
+        send(Call.ToggleDone(task.id), if (wasDone) "${task.key} is open again" else "Done. Nice work", task.id, failed = over) { over() }
+        if (seen) scope.launch {
             delay(TICK_MS)
             finishing.remove(task.id)
         }

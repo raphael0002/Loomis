@@ -16,7 +16,7 @@ use jni::{
     sys::jlong,
 };
 
-use crate::{App, GoogleSheet, Host};
+use crate::{App, GoogleSheet, Host, NoAnswer};
 
 static APP: OnceLock<App> = OnceLock::new();
 
@@ -88,7 +88,7 @@ impl Host for Kotlin {
         }
     }
 
-    fn secret(&self, key: &str) -> Option<String> {
+    fn secret(&self, key: &str) -> std::result::Result<Option<String>, NoAnswer> {
         self.with(|env, host| {
             let key = env.new_string(key)?;
             let args = [JValue::Object(&key)];
@@ -96,7 +96,7 @@ impl Host for Kotlin {
             let found = env.call_method(host, jni_str!("secret"), sig, &args)?.l()?;
             optional_text(env, found)
         })
-        .flatten()
+        .ok_or(NoAnswer)
     }
 
     fn keep(&self, key: &str, value: Option<&str>) -> bool {

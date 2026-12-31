@@ -253,11 +253,15 @@ private fun Showing.cleared() = Showing(group = group, order = order)
 
 private fun Actions.show(project: String, showing: Showing) = send(Call.ShowAs(project, showing))
 
+/** Board or list. */
+@Composable
+internal fun LayoutSwitch(view: TaskView, modifier: Modifier = Modifier, onChoose: (TaskView) -> Unit) =
+    Segments(TaskView.entries.map { it to it.title }, view, onChoose, modifier.width(132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)))
+
 /** Board or list, what the tasks are narrowed to, and on a list how they are grouped and sorted. */
 @Composable
 internal fun ShowBar(showing: Showing?, sheets: Sheets<ListOver>, place: Place) = Row(Modifier.fillMaxWidth().padding(start = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-    val wide = 132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
-    Segments(TaskView.entries.map { it to it.title }, place.view, { place.view = it }, Modifier.width(wide))
+    LayoutSwitch(place.view) { place.view = it }
     if (showing != null) LazyRow(contentPadding = PaddingValues(start = 10.dp, end = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             val today = LocalHere.current.today

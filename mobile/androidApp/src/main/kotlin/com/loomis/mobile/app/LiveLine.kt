@@ -22,7 +22,6 @@ import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
-import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
@@ -228,7 +227,7 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
         rests = on
         val track = camera ?: return
         if (on) track.stopCapture() else track.startCapture()
-        (room.localParticipant.getTrackPublication(Track.Source.CAMERA) as? LocalTrackPublication)?.muted = on
+        room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.muted = on
         follow()
     }
 
@@ -265,18 +264,19 @@ internal class LiveLine(app: Context, private val sharing: ScreenShare) : Line {
         audioTrackPublications.forEach { (_, track) -> (track as? RemoteAudioTrack)?.setVolume(volume) }
     }
 
-    /** LiveKit crashes when a room is closed while it still agrees with the server on the connection. */
-    override fun leave() {
-        room.setMicrophoneMute(true)
+    override fun hush() {
+        speak(false)
         loudness { 0 }
         Show.entries.forEach(::hide)
         watch(emptySet(), emptySet())
-        scope.launch {
-            withTimeoutOrNull(JOIN_MS) { connecting?.join() }
-            delay(SETTLE_MS)
-            room.release()
-            scope.cancel()
-        }
+    }
+
+    /** LiveKit crashes when a room is closed while it still agrees with the server on the connection. */
+    override suspend fun leave() {
+        withTimeoutOrNull(JOIN_MS) { connecting?.join() }
+        delay(SETTLE_MS)
+        room.release()
+        scope.cancel()
     }
 
     private companion object {

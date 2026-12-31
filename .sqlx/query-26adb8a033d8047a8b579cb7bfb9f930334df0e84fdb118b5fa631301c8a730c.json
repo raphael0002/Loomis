@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE api_tokens t SET revoked_at = now() WHERE workspace_id = $1 AND revoked_at IS NULL AND NOT EXISTS ( SELECT 1 FROM sessions s WHERE s.id = t.session_id AND s.second_step_at IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26adb8a033d8047a8b579cb7bfb9f930334df0e84fdb118b5fa631301c8a730c"
+}

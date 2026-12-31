@@ -1,0 +1,133 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, w.id AS workspace, s.provider, u.email, w.providers, w.email_domains,\n                  w.session_days, w.second_step, s.second_step_at IS NOT NULL AS \"passed!\",\n                  extract(epoch FROM now() - s.created_at)::bigint AS \"age!\",\n                  s.created_at <= greatest(w.signed_out_at, m.signed_out_at) AS \"signed_out\"\n           FROM sessions s\n           JOIN users u ON u.id = s.user_id\n           JOIN memberships m ON m.user_id = s.user_id\n           JOIN workspaces w ON w.id = m.workspace_id\n           WHERE s.id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "workspace",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "providers",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "providers"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "email_domains",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "email_domains"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "session_days",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "session_days"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "second_step",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "second_step"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "passed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "age!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "signed_out",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5cbb4e002d0f845b7d7d2c4a0bc2c5c3cfcda628fa782e9ddade6f8c7b723b45"
+}

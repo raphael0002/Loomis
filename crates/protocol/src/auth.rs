@@ -44,6 +44,19 @@ pub struct AuthConfig {
     /// from an older server: the browser it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_client_id: Option<String>,
+    /// Whether it checks that a statement of Google's was made for it, see [`meant_for`].
+    #[serde(default)]
+    pub bound: bool,
+}
+
+/// How the secrets of a sign-in begin that say which server it is for. [`meant_for`] tells the rest.
+pub const MEANT: &str = "loomis-2.";
+
+/// The text whose SHA-256, in base64url, follows [`MEANT`]: a random `seed`, the origin of the server
+/// that the app talks to, and that server's `number`, if there is one. A server sees from it that
+/// somebody else was given a sign-in and hands it on.
+pub fn meant_for(seed: &str, origin: &str, number: &str) -> String {
+    format!("{seed}\n{origin}\n{number}")
 }
 
 /// `POST /auth/google/number`: what the next statement of Google's has to hold. Good for five
@@ -58,6 +71,16 @@ pub struct SignInNumber {
 pub struct StatementRequest {
     pub id_token: String,
     pub device_name: String,
+    /// What the statement's nonce was made of. None from an app that let it hold the number itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+}
+
+/// The parts of a nonce, see [`meant_for`].
+#[derive(Serialize, Deserialize)]
+pub struct Made {
+    pub seed: String,
+    pub number: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +91,9 @@ pub struct SignInRequest {
     pub redirect_uri: String,
     pub nonce: String,
     pub device_name: String,
+    /// What the verifier was made of, see [`meant_for`]. None from an app before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
 }
 
 /// Longest token of a phone's app a server keeps.
@@ -129,6 +155,93 @@ pub struct MyWorkspace {
     /// The number of its look, which is shown when it has no picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<u8>,
+    /// What it takes to open it, when this sign-in does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Needs>,
+}
+
+/// What somebody has to do before a workspace of theirs opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Needs {
+    /// Use an address of the workspace's company.
+    OtherAddress,
+    /// Sign in with a method the workspace allows.
+    OtherMethod,
+    SignInAgain,
+    SecondStep,
+}
+
+/// The header of a refused `/sync` that names what the workspace needs.
+pub const NEEDS: &str = "loomis-needs";
+
+impl Needs {
+    pub const ALL: [Self; 4] = [
+        Self::OtherAddress,
+        Self::OtherMethod,
+        Self::SignInAgain,
+        Self::SecondStep,
+    ];
+
+    /// As the header names it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OtherAddress => "other_address",
+            Self::OtherMethod => "other_method",
+            Self::SignInAgain => "sign_in_again",
+            Self::SecondStep => "second_step",
+        }
+    }
+
+    /// For the person it keeps out.
+    pub const fn said(self) -> &'static str {
+        match self {
+            Self::OtherAddress => {
+                "This workspace takes only its own email addresses. Sign in with one of those."
+            }
+            Self::OtherMethod => {
+                "This workspace no longer takes the way you signed in. Sign in another way."
+            }
+            Self::SignInAgain => "This workspace asks you to sign in again.",
+            Self::SecondStep => {
+                "This workspace asks for a second step. Confirm it with your code app."
+            }
+        }
+    }
+}
+
+/// `GET /auth/second-step`: the caller's six-digit codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondStep {
+    /// Whether this server can keep them.
+    pub offered: bool,
+    pub on: bool,
+    /// Whether this sign-in passed it.
+    pub passed: bool,
+    /// How many spare codes are left.
+    pub spare: u8,
+}
+
+/// `POST /auth/second-step`: what an app that makes codes is given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondStepSecret {
+    /// To type into the app.
+    pub secret: Secret,
+    /// The same as a link, which such an app opens.
+    pub link: Secret,
+}
+
+/// `PUT /auth/second-step` checks a code, `DELETE` turns the second step off with one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondStepCode {
+    pub code: Secret,
+}
+
+/// The answer to a right code: the spare codes after the first, which are never shown again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondStepCodes {
+    #[serde(default)]
+    pub spare: Vec<Secret>,
 }
 
 /// What `POST /attachments` stores a file on: an issue, the project itself as a document, one of
@@ -363,6 +476,9 @@ pub struct ApiTokenRow {
     /// Milliseconds since 1970; `None` until it is used.
     pub last_used_ms: Option<i64>,
     pub revoked: bool,
+    /// When it ends by itself; tokens from before that was so have no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<i64>,
 }
 
 /// `POST /api/v1/workspaces/{id}/projects/{id}/import`.

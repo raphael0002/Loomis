@@ -1,14 +1,13 @@
 //! Importing issues from an export: each row becomes a normal issue through the same rules as
 //! the app's writes, and a key table makes a re-import make nothing twice.
 use domain::{
-    Action, ImportFormat, ImportedIssue, IssueId, IssueType, LabelId, ProjectId, SortKey, Target,
-    can, estimate, issue_labels, landing_state,
+    Action, ImportFormat, ImportedIssue, IssueId, IssueType, LabelId, ProjectId, Target, can,
+    estimate, issue_labels, landing_state,
 };
 use protocol::{Change, IssuePatch, RejectCode, Set};
 use uuid::Uuid;
 
 use super::{MutationError, NewIssue, Write, reject};
-use crate::db::DbError;
 
 /// What an import did: issues made, rows already imported before, and the changes to stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,19 +76,8 @@ impl Write {
                 .map(|state| domain::WorkflowStateId::from_uuid(state.id))
                 .ok_or(reject(RejectCode::Invalid))?;
             let assignee = self.assignee_for(row.assignee.as_deref()).await?;
-            let last = sqlx::query_scalar!(
-                "SELECT max(sort_key) FROM issues WHERE state_id = $1",
-                state.as_uuid()
-            )
-            .fetch_one(&mut *self.tx)
-            .await?;
-            let last = last
-                .map(SortKey::try_from)
-                .transpose()
-                .map_err(|_| DbError::Stored("issue sort key"))?;
-            let sort_key = SortKey::between(last.as_ref(), None)
-                .map_err(|_| DbError::Stored("issue sort key"))?;
             let id = IssueId::from_uuid(Uuid::now_v7());
+            let sort_key = self.last(state, id).await?;
             self.create_issue(NewIssue {
                 id,
                 project,

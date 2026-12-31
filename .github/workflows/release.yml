@@ -35,6 +35,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: bash installer/update-settings.sh
 
   windows:
@@ -47,6 +49,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - name: The tag names the version in Cargo.toml
         run: |
@@ -178,6 +182,8 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: The tag names the version in Cargo.toml
         run: |
@@ -320,6 +326,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -358,17 +366,52 @@ jobs:
             exit 1
           fi
           "$tools/aapt2" dump badging "$apk" | grep "versionName='${GITHUB_REF_NAME#v}'"
+      # Cargo.lock does not name these. Without the list the app is released all the same.
+      - name: The Android libraries inside
+        continue-on-error: true
+        run: |
+          (cd mobile && sh gradlew --no-daemon -q :androidApp:dependencies --configuration releaseRuntimeClasspath) \
+            > "$RUNNER_TEMP/libraries.txt"
+          mv "$RUNNER_TEMP/libraries.txt" "Loomis-${GITHUB_REF_NAME#v}-android-libraries.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: loomis-android
-          path: Loomis-*.apk
+          path: |
+            Loomis-*.apk
+            Loomis-*-android-libraries.txt
           if-no-files-found: error
           retention-days: 7
 
-  # One of these missing does not keep the other from the release.
+  contents:
+    name: List of contents (SBOM)
+    needs: settings
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List what Cargo.lock brings in
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/syft.tar.gz" \
+            https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz
+          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft
+          version=${GITHUB_REF_NAME#v}
+          list="Loomis-$version-sbom.cdx.json"
+          "$RUNNER_TEMP/syft" scan dir:. --source-name Loomis --source-version "$version" -o "cyclonedx-json=$list"
+          jq -e '[.components[] | select(.name == "gpui-kit")] | length > 0' "$list"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-contents
+          path: Loomis-*-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # One of these missing does not keep the others from the release.
   publish:
     name: Publish the Mac and Android apps
-    needs: [release, macos, android]
+    needs: [release, macos, android, contents]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -381,15 +424,41 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MACOS: ${{ needs.macos.result }}
           ANDROID: ${{ needs.android.result }}
+          CONTENTS: ${{ needs.contents.result }}
         run: |
           [ "$MACOS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-macos
           [ "$ANDROID" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-android
+          [ "$CONTENTS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-contents
           gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt
           shopt -s nullglob
-          files=(*.dmg *.apk)
+          files=(*.dmg *.apk *-android-libraries.txt *-sbom.cdx.json)
           [ ${#files[@]} -gt 0 ] || exit 0
           for file in "${files[@]}"; do
             sed -i "/ \*\?$file\$/d" SHA256SUMS.txt
           done
           sha256sum -- "${files[@]}" >> SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" --clobber -- "${files[@]}" SHA256SUMS.txt
+
+  # Proof that these files came from this workflow and commit, for `gh attestation verify`. Last, so
+  # that a fault here leaves the release as it is.
+  attest:
+    name: Attest where the files were built
+    needs: [release, macos, android, contents, publish]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: The files that were built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir built \
+            --name loomis-windows --name loomis-update --name loomis-macos --name loomis-android --name loomis-contents
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: built/*/*

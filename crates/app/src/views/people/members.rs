@@ -3,7 +3,7 @@
 use domain::{
     FinanceDenied, Held, InvitationId, Level, MembershipStatus, Permission, ProjectId, ProjectRole,
     RoleId, UserId, can_change_role, can_invite, can_invite_as, can_lead, can_manage_member,
-    can_set_lead, can_set_project_role, finance_denied,
+    can_reset_second_step, can_set_lead, can_set_project_role, finance_denied,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, Role, SharedString, Stateful,
@@ -113,6 +113,7 @@ enum Act {
     SeeWork(UserId),
     CopyEmail(UserId),
     SignOut(UserId),
+    ResetStep(UserId),
     Moderate(Step, UserId),
     EndTimeOut(UserId),
     LetIn(UserId),
@@ -575,6 +576,14 @@ impl Workspace {
             .is_some_and(|(actor, member)| can_manage_member(&actor, &model.held(member), user))
     }
 
+    /// Only where the workspace asks for one, and nobody their own: that takes a code.
+    fn may_reset_step(&self, user: UserId) -> bool {
+        let model = self.engine.model();
+        let asked = model.workspace().is_some_and(|row| row.second_step);
+        (model.actor(None))
+            .is_some_and(|actor| can_reset_second_step(&actor, user == model.me(), asked, false))
+    }
+
     fn is_suspended(&self, user: UserId) -> bool {
         let model = self.engine.model();
         model
@@ -663,16 +672,34 @@ impl Workspace {
             Act::SignOut(user) => {
                 let name = self.person_name(user);
                 let question = Question {
-                    title: format!("Sign {name} out everywhere?"),
-                    text: "Every device they use has to sign in again. Scripts that use their \
-                           API tokens stop working for good."
+                    title: format!("Sign {name} out?"),
+                    text: "Every device they use has to sign in to this workspace again. Scripts \
+                           that use their API tokens for it stop working for good."
                         .to_owned(),
                     verb: "Sign out",
                     icon: Icon::LogOut,
                 };
                 let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                     if this.send(vec![Op::SignOutMember { user }], cx) {
-                        this.show_toast(format!("{name} is signed out everywhere"), cx);
+                        this.show_toast(format!("{name} is signed out"), cx);
+                    }
+                };
+                confirm::ask(question, yes, window, cx);
+            }
+            Act::ResetStep(user) => {
+                let name = self.person_name(user);
+                let question = Question {
+                    title: format!("Reset the second step of {name}?"),
+                    text: "For a lost phone. It signs them out everywhere and ends their API \
+                           keys. Be sure that it is really them who ask: their next sign-in alone \
+                           lets them set up a new one."
+                        .to_owned(),
+                    verb: "Reset",
+                    icon: Icon::Lock,
+                };
+                let yes = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    if this.send(vec![Op::ResetSecondStep { user }], cx) {
+                        this.show_toast(format!("{name} can set it up again"), cx);
                     }
                 };
                 confirm::ask(question, yes, window, cx);
@@ -769,7 +796,10 @@ impl Workspace {
             more.push(offer(Step::TimeOut));
         }
         if manages {
-            more.push((Act::SignOut(user), "Sign out everywhere", Icon::LogOut));
+            more.push((Act::SignOut(user), "Sign out", Icon::LogOut));
+            if self.may_reset_step(user) {
+                more.push((Act::ResetStep(user), "Reset second step", Icon::Lock));
+            }
             more.push(offer(Step::Suspend));
         }
         if powers.ban_workspace {

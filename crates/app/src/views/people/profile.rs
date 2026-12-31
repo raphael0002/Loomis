@@ -11,7 +11,7 @@ use gpui_kit::{
     component::input::{Input, InputEvent, InputState},
     prelude::*,
 };
-use protocol::{MemberRow, Op};
+use protocol::{MemberRow, Op, SecondStep};
 
 use super::{
     super::{
@@ -260,7 +260,14 @@ pub(super) fn render(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>)
     let hours = kit::paged(p, |page| {
         kit::part("Working hours", hours(this, &me, page, cx))
     });
-    Some(kit::section("Profile", line, None, p).child(kit::columns([about], [hours])))
+    let second = this.people.as_ref()?.second_step.here().copied();
+    let second = second.filter(|step| step.offered).map(|step| {
+        kit::paged(p, |page| {
+            kit::part("Signing in", second_step(step, page, cx))
+        })
+    });
+    let left = [Some(about), second].into_iter().flatten();
+    Some(kit::section("Profile", line, None, p).child(kit::columns(left, [hours])))
 }
 
 fn about(profile: &Profile, me: &MemberRow, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
@@ -286,6 +293,23 @@ fn about(profile: &Profile, me: &MemberRow, page: &PageColors, cx: &mut Context<
         .child(name.child(field(&profile.name, "Name")))
         .child(title.child(field(&profile.title, "Job title")))
         .child(email.child(kit::plain(me.email.clone(), page)))
+}
+
+fn second_step(step: SecondStep, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+    let line = match (step.on, step.spare) {
+        (false, _) => "A six-digit code from your phone, beside your sign-in".to_owned(),
+        (true, 0) => "On, with no spare codes left. Turn it off and on to get new ones".to_owned(),
+        (true, 1) => "On, with 1 spare code left".to_owned(),
+        (true, spare) => format!("On, with {spare} spare codes left"),
+    };
+    let button = if step.on && step.passed {
+        let press = Workspace::turn_second_step_off;
+        kit::button("second-step", "Turn off your second step", page, press, cx).child("Turn off")
+    } else {
+        let name = if step.on { "Enter code" } else { "Set up" };
+        kit::button("second-step", name, page, Workspace::open_second_step, cx).child(name)
+    };
+    kit::card(page).child(kit::setting("Second step", line, true, page).child(button))
 }
 
 fn hours(this: &Workspace, me: &MemberRow, page: &PageColors, cx: &mut Context<Workspace>) -> Div {

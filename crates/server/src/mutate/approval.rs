@@ -2,7 +2,9 @@
 //! The rules come from `domain::time`; this checks them against stored rows and writes.
 use std::collections::HashMap;
 
-use domain::{APPROVAL_NOTE_MAX, Approval, Day, UserId, can_approve_week, week_start};
+use domain::{
+    APPROVAL_NOTE_MAX, Approval, Day, UserId, can_approve_week, can_track_time, week_start,
+};
 use protocol::{Op, RejectCode, Row, WeekApprovalRow};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -82,7 +84,11 @@ impl Write {
                 week_start,
                 approved,
                 note,
-            } => self.decide_week(user, week_start, approved, &note).await,
+                minutes,
+            } => {
+                self.decide_week(user, week_start, (approved, minutes), &note)
+                    .await
+            }
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -92,6 +98,10 @@ impl Write {
         if note.chars().count() > APPROVAL_NOTE_MAX {
             return Err(reject(RejectCode::Invalid));
         }
+        if !can_track_time(&self.actor) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        self.day_must_be_near(day).await?;
         // Any day names its week; the row is the Monday's.
         let monday = week_start(day);
         let record = sqlx::query_as!(
@@ -120,6 +130,25 @@ impl Write {
             .await
     }
 
+    /// Has the actor's approved week with `day` in it decided again: a timer that ran on after the
+    /// approval added to it.
+    pub(super) async fn approve_again(&mut self, day: Day) -> Result<(), MutationError> {
+        let (owner, monday) = (self.actor.user, week_start(day));
+        let reopened = sqlx::query!(
+            "UPDATE week_approvals SET status = 'submitted', decided_by = NULL, decided_at = NULL, updated_at = now()              WHERE user_id = $1 AND week_start = DATE '1970-01-01' + $2::integer                AND status = 'approved'",
+            owner.as_uuid(),
+            monday.days()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        if reopened.rows_affected() == 0 {
+            return Ok(());
+        }
+        let deciders = notices::deciders(&mut self.tx, owner).await?;
+        self.notify_week(&deciders, "week_submitted", (owner, monday))
+            .await
+    }
+
     /// Only the actor's own week is reached, and only while it waits.
     async fn withdraw_week(&mut self, day: Day) -> Result<(), MutationError> {
         day.checked().map_err(|_| reject(RejectCode::Invalid))?;
@@ -143,7 +172,7 @@ impl Write {
         &mut self,
         user: UserId,
         day: Day,
-        approved: bool,
+        (approved, seen): (bool, Option<u32>),
         note: &str,
     ) -> Result<(), MutationError> {
         day.checked().map_err(|_| reject(RejectCode::Invalid))?;
@@ -155,6 +184,13 @@ impl Write {
             return Err(reject(RejectCode::Forbidden));
         }
         let monday = week_start(day);
+        // They took it back, changed it and sent it again: whoever decides has to look again.
+        if let Some(seen) = seen {
+            let weeks = waiting_minutes(&mut self.tx, Some(user)).await?;
+            if weeks.get(&(user, monday)).is_some_and(|now| *now != seen) {
+                return Err(reject(RejectCode::Conflict));
+            }
+        }
         let status = if approved { "approved" } else { "rejected" };
         let record = sqlx::query_as!(
             ApprovalRecord,

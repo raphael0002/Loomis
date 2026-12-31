@@ -9,14 +9,15 @@ use domain::{
 };
 use protocol::{
     Assignee, Change, IssuePatch, IssueRow, Mutation, Op, ProjectMemberRow, ProjectRow, RejectCode,
-    Row, Set, StateRow, ViewRow,
+    Row, Set, StateRow, ViewRow, encode_row,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
     db::{self, DbError, Tx, ViewRecord},
-    notices,
+    limit::LOGGED,
+    notices, order,
     sync::Hub,
 };
 
@@ -44,6 +45,9 @@ mod workspace;
 pub(crate) use approval::{ApprovalRecord, waiting_minutes};
 pub use import::Imported;
 pub(crate) use planning::NewAttachment;
+
+/// Most one write may change, as stored: every connected app is sent it whole.
+const LOGGED_MAX: usize = 32 * 1024 * 1024;
 
 /// What a mutation produced. A replay carries its original `sync_id` and no changes.
 #[derive(Debug)]
@@ -226,21 +230,20 @@ pub(crate) async fn attach(
     Ok(changes)
 }
 
-/// Imports an export's issues into `project` as `user`, in one transaction: either the whole file
-/// lands or none of it. Rows imported before are kept as they are.
+/// Imports `issues` of an export into `project` as `user`, in one transaction: either all of them
+/// land or none. Rows imported before are kept as they are.
 pub async fn import(
     pool: &PgPool,
     workspace: WorkspaceId,
     user: UserId,
     project: ProjectId,
     format: domain::ImportFormat,
-    text: &str,
+    issues: &[domain::ImportedIssue],
 ) -> Result<Imported, MutationError> {
-    let issues = domain::import(format, text).map_err(|_| reject(RejectCode::Invalid))?;
     let tx = db::begin_write(pool, workspace).await?;
     let mut write = Write::start(tx, workspace, user, None).await?;
     write.quiet = true;
-    let done = write.import_rows(project, format, &issues).await?;
+    let done = write.import_rows(project, format, issues).await?;
     let Write { tx, .. } = write;
     tx.commit().await?;
     Ok(done)
@@ -266,11 +269,25 @@ struct Write {
     changes: Vec<Change>,
     signed_out: Vec<Uuid>,
     renamed: bool,
+    /// How many bytes `changes` take as stored.
+    logged: usize,
     /// The change that already made it so, for a write with nothing to do.
     already: Option<i64>,
     /// An import brings old work in: no webhook or notification for each of its tasks.
     quiet: bool,
     around: Around,
+}
+
+/// What keeps a workspace civil.
+macro_rules! moderation_op {
+    () => {
+        Op::TimeOut { .. }
+            | Op::BanFromChannel { .. }
+            | Op::BanFromWorkspace { .. }
+            | Op::WipeMessages { .. }
+            | Op::SetChannelManager { .. }
+            | Op::SetCallPlaces { .. }
+    };
 }
 
 /// The writes to chat.
@@ -306,6 +323,10 @@ impl Write {
         user: UserId,
         session: Option<Uuid>,
     ) -> Result<Self, MutationError> {
+        if !LOGGED.has(user, 0) {
+            tracing::warn!(%workspace, "someone changes more than one may in an hour");
+            return Err(reject(RejectCode::Invalid));
+        }
         match db::acting(&mut tx, user, session).await? {
             Some((actor, _)) => Ok(Self {
                 tx,
@@ -313,6 +334,7 @@ impl Write {
                 actor,
                 session,
                 changes: Vec::new(),
+                logged: 0,
                 signed_out: Vec::new(),
                 renamed: false,
                 already: None,
@@ -331,6 +353,15 @@ impl Write {
                 idle_days,
                 providers,
             } => self.set_security(idle_days, providers).await,
+            Op::SetEntryRules {
+                email_domains,
+                session_days,
+                second_step,
+            } => {
+                self.set_entry_rules(&email_domains, session_days, second_step)
+                    .await
+            }
+            Op::SignEverybodyOut => self.sign_everybody_out().await,
             _ => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -353,7 +384,8 @@ impl Write {
             | Op::SetProjectRole { .. }
             | Op::SetProfile { .. }
             | Op::SetWeekHours { .. }
-            | Op::SignOutMember { .. } => self.people_op(op).await,
+            | Op::SignOutMember { .. }
+            | Op::ResetSecondStep { .. } => self.people_op(op).await,
             Op::CreateComment { .. }
             | Op::EditComment { .. }
             | Op::ArchiveComment { .. }
@@ -397,9 +429,11 @@ impl Write {
             | Op::ArchiveCycle { .. }
             | Op::UpdateCycle { .. }
             | Op::CompleteCycle { .. } => self.cycle_op(op).await,
-            Op::SetTimeZone { .. } | Op::RenameWorkspace { .. } | Op::SetSecurity { .. } => {
-                self.workspace_op(op).await
-            }
+            Op::SetTimeZone { .. }
+            | Op::RenameWorkspace { .. }
+            | Op::SetSecurity { .. }
+            | Op::SetEntryRules { .. }
+            | Op::SignEverybodyOut => self.workspace_op(op).await,
             Op::Reschedule { .. }
             | Op::LinkTasks { .. }
             | Op::UnlinkTasks { .. }
@@ -425,12 +459,7 @@ impl Write {
             | Op::UnscheduleMessage { .. }
             | Op::RemindOfMessage { .. }
             | Op::SortChannels { .. } => self.later_op(op).await,
-            Op::TimeOut { .. }
-            | Op::BanFromChannel { .. }
-            | Op::BanFromWorkspace { .. }
-            | Op::WipeMessages { .. }
-            | Op::SetChannelManager { .. }
-            | Op::SetCallPlaces { .. } => self.moderation_op(op).await,
+            moderation_op!() => self.moderation_op(op).await,
             Op::Unknown => Err(reject(RejectCode::Invalid)),
         }
     }
@@ -534,6 +563,26 @@ impl Write {
         .await
     }
 
+    /// Lets go of what the log says of some things in a project: a device that was away must not be
+    /// sent what they said before. The oldest row stays, as it tells how far back the log goes.
+    async fn forget(
+        &mut self,
+        project: ProjectId,
+        entity: &str,
+        ids: &[Uuid],
+    ) -> Result<(), MutationError> {
+        sqlx::query!(
+            "DELETE FROM change_log WHERE project_id = $1 AND entity = $2 AND entity_id = ANY($3) \
+             AND sync_id > (SELECT min(sync_id) FROM change_log WHERE project_id = $1)",
+            project.as_uuid(),
+            entity,
+            ids
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
     async fn log(
         &mut self,
         project: ProjectId,
@@ -541,6 +590,12 @@ impl Write {
         entity: Uuid,
         op: &str,
     ) -> Result<(), MutationError> {
+        let bytes = encode_row(&row).map_err(DbError::from)?.len();
+        self.logged += bytes;
+        if self.logged > LOGGED_MAX {
+            return Err(reject(RejectCode::Invalid));
+        }
+        LOGGED.spend(self.actor.user, i64::try_from(bytes).unwrap_or(i64::MAX));
         let sync_id = db::log_change(
             &mut self.tx,
             self.workspace,
@@ -724,6 +779,7 @@ impl Write {
             .state_category(issue.state, issue.project)
             .await?
             .lifecycle();
+        let sort_key = self.fit(issue.state, issue.id, issue.sort_key).await?;
         sqlx::query!(
             r#"WITH numbered AS (
                    UPDATE projects SET issue_counter = issue_counter + 1
@@ -746,7 +802,7 @@ impl Write {
             i16::from(issue.priority.as_u8()),
             issue.assignee.map(UserId::as_uuid),
             actor.user.as_uuid(),
-            issue.sort_key.as_str(),
+            sort_key.as_str(),
             lifecycle.started == Stamp::SetIfEmpty,
             lifecycle.completed == Stamp::SetIfEmpty,
             lifecycle.canceled == Stamp::SetIfEmpty,
@@ -757,6 +813,22 @@ impl Write {
         self.record_activity(None, &row).await?;
         self.log(issue.project, Row::Issue(row), issue.id.as_uuid(), "insert")
             .await
+    }
+
+    /// The key for `id` at the end of `state`.
+    async fn last(&mut self, state: WorkflowStateId, id: IssueId) -> Result<SortKey, DbError> {
+        let changes = &mut self.changes;
+        order::last(&mut self.tx, self.workspace, state, id, changes).await
+    }
+
+    async fn fit(
+        &mut self,
+        state: WorkflowStateId,
+        id: IssueId,
+        sent: SortKey,
+    ) -> Result<SortKey, DbError> {
+        let column = (self.workspace, state);
+        order::fit(&mut self.tx, column, id, sent, &mut self.changes).await
     }
 
     /// Locks the issue and checks the actor may edit it; returns it as it was.
@@ -882,6 +954,7 @@ impl Write {
         let (before, _) = self.editable(id).await?;
         let project = before.project;
         let lifecycle = self.state_category(state, project).await?.lifecycle();
+        let sort_key = self.fit(state, id, sort_key).await?;
         sqlx::query!(
             r#"UPDATE issues SET state_id = $2, sort_key = $3,
                    started_at = CASE $4 WHEN 'set' THEN COALESCE(started_at, now())

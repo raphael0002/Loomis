@@ -1,8 +1,13 @@
 //! A workspace's own settings: its name and who it lets in, for how long; and who may make one.
+mod entry;
 mod look;
 
 use crate::{DomainError, WorkspaceRole, member::one_line};
 
+pub use entry::{
+    Closed, EMAIL_DOMAINS_MAX, EntryRules, SESSION_DAYS, SignIn, address_opens,
+    can_reset_second_step, closed_to, email_domains, valid_session_days,
+};
 pub use look::{Look, WORKSPACE_COLOURS, WORKSPACE_LOOKS, usual_look, workspace_look};
 
 pub const WORKSPACE_NAME_MAX: usize = 100;

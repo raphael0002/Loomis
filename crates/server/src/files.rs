@@ -4,6 +4,7 @@
 //! every open link.
 use std::{
     io::{self, SeekFrom},
+    sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,15 +26,18 @@ use hmac::{Hmac, KeyInit, Mac};
 use protocol::{AttachTo, AttachmentLink, FileCopy, FileDetails, FileState, RejectCode};
 use serde::Deserialize;
 use sha2::Sha256;
+use sqlx::PgPool;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt},
+    sync::Semaphore,
 };
 
 use crate::{
     chat,
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    limit::{PREVIEWS, Shares, UPLOADED},
     mutate::{self, MutationError, NewAttachment},
     view::View,
 };
@@ -55,7 +59,7 @@ pub(crate) use manage::{empty_trash, list, totals};
 pub use reader::help;
 pub(crate) use rules::{change_settings, settings};
 pub(crate) use search::{question, search};
-pub use store::{FileStore, StoreError};
+pub use store::{FileStore, SpaceLimits, StoreError};
 pub(crate) use store::{Held, Received, Sha};
 pub use work::run_due_file_work;
 pub(crate) use work::{Gone, erase, erase_trash, trashed_folders, work};
@@ -66,8 +70,23 @@ use self::{
     store::{Folder, PIECE, hex},
 };
 
-/// How long an upload may send nothing before it is given up.
+/// How long an upload may send nothing before it is given up, and how long it may take: the apps
+/// themselves give up after five minutes.
 const SILENCE: Duration = Duration::from_secs(60);
+const UPLOAD_TIME: Duration = Duration::from_mins(6);
+/// So many files of one person are received at once. Others of theirs wait, unread.
+const UPLOADS_EACH: usize = 2;
+/// Room in memory, in MiB, for files on their way to the database. Those that find none wait.
+const HELD_MIB: usize = 192;
+static HELD: Semaphore = Semaphore::const_new(HELD_MIB);
+/// After so many pages of a PDF that cannot be shown no other is tried for a day.
+const PAGES_REFUSED: usize = 3;
+/// A piece of a file in the database.
+const DB_PIECE: i32 = 128 * 1024;
+
+/// Files are entered one after the other in each workspace.
+static ENTERING: LazyLock<Shares<WorkspaceId>> = LazyLock::new(|| Shares::new(1));
+static UPLOADS: LazyLock<Shares> = LazyLock::new(|| Shares::new(UPLOADS_EACH));
 
 /// Signs download links, and the one-time numbers of a sign-in.
 pub(crate) struct Signer {
@@ -208,12 +227,30 @@ async fn take(
     // Strangers never queue on, or send a file to, a workspace they are not in; and what cannot
     // be stored is refused before it is sent.
     let largest = admit(state, workspace, session, None, declared).await?;
-    let received = receive(state, body, largest).await?;
+    let turns = UPLOADS.of(session.user);
+    let _turn = turns.acquire().await.or_500()?;
+    let _held = if state.files.folder.is_none() {
+        let most = if declared > 0 {
+            declared.min(largest)
+        } else {
+            largest
+        };
+        let mib = u32::try_from(most / (1024 * 1024) + 1).or_500()?;
+        Some(HELD.acquire_many(mib).await.or_500()?)
+    } else {
+        None
+    };
+    let receiving = receive(state, body, largest);
+    let received = tokio::time::timeout(UPLOAD_TIME, receiving)
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
     let name = attachment_name(&query.name);
     let is = file_type(&name, &received.head, header(header::CONTENT_TYPE));
-    // Again, now that it is known what it is, and what others sent meanwhile counts too.
-    // ponytail: uploads that end in the same instant may pass a limit together; count inside the
-    // transaction that enters the file if the limits ever have to be exact.
+    // Again, now that it is known what it is. One after the other, or uploads that end together
+    // would pass a limit together.
+    let entering = ENTERING.of(workspace);
+    let _entering = entering.acquire().await.or_500()?;
+    let size = received.size;
     admit(state, workspace, session, Some(is.kind), received.size).await?;
     let file = NewAttachment {
         id: query.id,
@@ -233,6 +270,7 @@ async fn take(
             if let Some(writer) = writer {
                 writer.publish(changes);
             }
+            UPLOADED.spend(session.user, size);
             if let Some(folder) = &state.files.folder {
                 folder.helper.news.notify_one();
             }
@@ -264,6 +302,8 @@ async fn admit(
         .or_500()?
         .ok_or(StatusCode::FORBIDDEN)?;
     let mut rules = rules::rules(&mut tx).await.or_500()?;
+    let share = state.files.share().await;
+    rules.space_bytes = Some(rules.space_bytes.map_or(share, |own| own.min(share)));
     let used = rules::used(&mut tx, &rules, session.user).await.or_500()?;
     tx.commit().await.or_500()?;
     if kind.is_none() {
@@ -278,9 +318,13 @@ async fn admit(
             FileRefusal::Hour => StatusCode::TOO_MANY_REQUESTS,
         }
     })?;
-    // What was received already is on the disk, and counted by it.
-    if kind.is_none() && !state.files.has_room(size).await {
-        tracing::error!("an upload is refused: less than a tenth of the disk is free");
+    if !UPLOADED.has(session.user, size) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    // What was received already is on the disk of the folder, and counted by it.
+    let counted = kind.is_some() && state.files.folder.is_some();
+    if !counted && !state.files.has_room(&state.pool, size).await.or_500()? {
+        tracing::error!("an upload is refused: too little room is left for files");
         return Err(StatusCode::INSUFFICIENT_STORAGE);
     }
     Ok(rules.largest(server))
@@ -309,7 +353,7 @@ async fn receive(
         // Others fill the disk at the same time, and not every upload says how long it is.
         if incoming.size - checked > ROOM_EVERY {
             checked = incoming.size;
-            if !state.files.has_room(0).await {
+            if !state.files.has_room(&state.pool, 0).await.or_500()? {
                 return Err(StatusCode::INSUFFICIENT_STORAGE);
             }
         }
@@ -505,44 +549,40 @@ pub(crate) async fn copy(
     let place = folder.copies(workspace, &content).join(&name);
     let refused = place.with_extension("none");
     if !tokio::fs::try_exists(&place).await.or_500()? {
-        if store::is_refused(&refused).await {
+        let given_up = kind == FileKind::Pdf && store::refusals(&place).await >= PAGES_REFUSED;
+        if given_up || store::is_refused(&refused).await {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
         // Nothing is read from the database while a helper runs.
         tx.commit().await.or_500()?;
-        // A copy is far smaller than this.
-        if !folder.has_room(16 * 1024 * 1024).await {
+        if !folder.has_room_for_copies().await {
             return Err(StatusCode::INSUFFICIENT_STORAGE);
         }
-        let Ok(turn) = folder.helper.turn().await else {
+        let Some(mine) = PREVIEWS.take(session.user).await else {
             return Ok(not_yet());
         };
-        // Whoever had the turn before may have asked for the same.
-        if !tokio::fs::try_exists(&place).await.or_500()? {
-            if store::is_refused(&refused).await {
-                return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-            }
-            let wish = Wish {
-                kind,
-                quality,
-                copies: vec![copy],
-                words: false,
-            };
-            match folder.make(&turn, workspace, &content, wish).await {
-                Ok(_) => {}
-                Err(error @ (HelperError::Unreadable | HelperError::Broken)) => {
-                    // Remembered for a day, or everyone who opens it would hold up the others.
-                    store::mark(&refused).await.or_500()?;
-                    if kind == FileKind::Picture && matches!(error, HelperError::Unreadable) {
-                        store_failure(&state.pool, workspace, &content)
-                            .await
-                            .or_500()?;
-                    }
-                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-                }
-                Err(HelperError::Busy) => return Ok(not_yet()),
-                Err(error @ HelperError::Io(_)) => return Err(internal(&error)),
-            }
+        let wish = Wish {
+            kind,
+            quality,
+            copies: vec![copy],
+            words: false,
+            limit: helper::COPY_LIMIT,
+        };
+        let (pool, folder, place) = (state.pool.clone(), Arc::clone(folder), place.clone());
+        // Goes on when whoever asked leaves: a file that takes too long must be known for it.
+        let making = tokio::spawn(async move {
+            let _mine = mine;
+            make_copy(
+                &pool,
+                &folder,
+                (workspace, content),
+                wish,
+                (&place, &refused),
+            )
+            .await
+        });
+        if !making.await.or_500()?? {
+            return Ok(not_yet());
         }
         tx = db::begin_read(&state.pool, workspace).await.or_500()?;
     }
@@ -562,6 +602,41 @@ pub(crate) async fn copy(
     send(Source::Disk(made), size, &about, &headers)
         .await
         .or_500()
+}
+
+/// Has the helper make a copy at `place`, unless there is one or `refused` says it cannot be. Whether
+/// it is there now; if not, it may be when asked again.
+async fn make_copy(
+    pool: &PgPool,
+    folder: &Folder,
+    (workspace, content): (WorkspaceId, Sha),
+    wish: Wish,
+    (place, refused): (&std::path::Path, &std::path::Path),
+) -> Result<bool, StatusCode> {
+    let Ok(turn) = folder.helper.turn().await else {
+        return Ok(false);
+    };
+    // Whoever had the turn before may have asked for the same.
+    if tokio::fs::try_exists(place).await.or_500()? {
+        return Ok(true);
+    }
+    if store::is_refused(refused).await {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let kind = wish.kind;
+    match folder.make(&turn, workspace, &content, wish).await {
+        Ok(_) => Ok(true),
+        Err(error @ (HelperError::Unreadable | HelperError::Broken)) => {
+            // Remembered for a day, or everyone who opens it would hold up the others.
+            store::mark(refused).await.or_500()?;
+            if kind == FileKind::Picture && matches!(error, HelperError::Unreadable) {
+                store_failure(pool, workspace, &content).await.or_500()?;
+            }
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        }
+        Err(HelperError::Busy) => Ok(false),
+        Err(error @ HelperError::Io(_)) => Err(internal(&error)),
+    }
 }
 
 /// Says to ask again in a moment.
@@ -619,8 +694,40 @@ pub(crate) async fn details(
     .await
     .or_500()?;
     let number = |stored: Option<i32>| stored.and_then(|number| u32::try_from(number).ok());
+    let kind = FileKind::parse(&about.kind).unwrap_or(FileKind::Other);
+    // Copies that are there at once would tell that somebody else has the same file.
+    let shared = sqlx::query_scalar!(
+        r#"SELECT a.created_at > now() - interval '30 seconds' AND EXISTS (
+               SELECT 1 FROM attachments o
+               WHERE o.content = a.content AND o.id <> a.id AND o.uploader_id <> a.uploader_id
+                 AND o.created_at < a.created_at) AS "shared!"
+           FROM attachments a WHERE a.id = $1"#,
+        id.as_uuid()
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .or_500()?;
+    if shared {
+        let state = |has| {
+            if has {
+                FileState::Waiting
+            } else {
+                FileState::Never
+            }
+        };
+        return Ok(Json(FileDetails {
+            kind,
+            size: found.size,
+            copies: state(has_copies(kind, &found.mime)),
+            words: state(has_words(kind)),
+            width: None,
+            height: None,
+            pages: None,
+            located: false,
+        }));
+    }
     Ok(Json(FileDetails {
-        kind: FileKind::parse(&about.kind).unwrap_or(FileKind::Other),
+        kind,
         size: found.size,
         copies: progress(&about.picture),
         words: progress(&about.words),
@@ -660,20 +767,21 @@ async fn original(
         (Source::Disk(file), found.size, hex(content))
     } else {
         // It is there yet, or still: files moved to the folder stay in the database for now.
-        let bytes = sqlx::query_scalar!(
-            "SELECT bytes FROM attachment_blobs WHERE attachment_id = $1",
+        let size = sqlx::query_scalar!(
+            r#"SELECT octet_length(bytes) AS "size!" FROM attachment_blobs WHERE attachment_id = $1"#,
             found.id.as_uuid()
         )
         .fetch_optional(&mut *tx)
         .await
         .or_500()?;
         tx.commit().await.or_500()?;
-        let Some(bytes) = bytes else {
+        let Some(size) = size else {
             tracing::error!(id = %found.id, "a file is missing from the files folder");
             return Err(StatusCode::NOT_FOUND);
         };
-        let size = u64::try_from(bytes.len()).or_500()?;
-        (Source::Memory(bytes.into()), size, found.id.to_string())
+        let size = u64::try_from(size).or_500()?;
+        let stored = Source::Database(state.pool.clone(), workspace, found.id);
+        (stored, size, found.id.to_string())
     };
     let about = About {
         name: found.name.clone(),
@@ -693,7 +801,7 @@ async fn open(folder: &Folder, workspace: WorkspaceId, content: &Sha) -> io::Res
 }
 
 enum Source {
-    Memory(Bytes),
+    Database(PgPool, WorkspaceId, AttachmentId),
     Disk(File),
 }
 
@@ -799,9 +907,8 @@ async fn send(
         }
     };
     let body = match source {
-        Source::Memory(bytes) => {
-            let at = |place: u64| usize::try_from(place).map_err(io::Error::other);
-            Body::from(bytes.slice(at(from)?..at(end)?))
+        Source::Database(pool, workspace, id) => {
+            Body::from_stream(stored_pieces(pool, (workspace, id), from, end))
         }
         Source::Disk(mut file) => {
             file.seek(SeekFrom::Start(from)).await?;
@@ -819,6 +926,43 @@ async fn send(
         );
     }
     Ok(answer)
+}
+
+/// A file in the database from `from` up to `end`, piece by piece. Each is read when the one before
+/// is sent: a slow reader holds neither the file nor a connection.
+fn stored_pieces(
+    pool: PgPool,
+    (workspace, id): (WorkspaceId, AttachmentId),
+    from: u64,
+    end: u64,
+) -> impl futures_util::Stream<Item = io::Result<Bytes>> {
+    stream::try_unfold((pool, from), move |(pool, from)| async move {
+        if from >= end {
+            return Ok(None);
+        }
+        let left = i32::try_from(end - from).unwrap_or(i32::MAX);
+        let first = i32::try_from(from + 1).map_err(io::Error::other)?;
+        let read = async {
+            let mut tx = db::begin_read(&pool, workspace).await?;
+            let piece = sqlx::query_scalar!(
+                r#"SELECT substring(bytes FROM $2 FOR $3) AS "piece!" FROM attachment_blobs
+                   WHERE attachment_id = $1"#,
+                id.as_uuid(),
+                first,
+                left.min(DB_PIECE)
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, DbError>(piece.unwrap_or_default())
+        };
+        let piece = read.await.map_err(io::Error::other)?;
+        if piece.is_empty() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let next = from + u64::try_from(piece.len()).map_err(io::Error::other)?;
+        Ok(Some((Bytes::from(piece), (pool, next))))
+    })
 }
 
 /// The next `left` bytes of a file, piece by piece.

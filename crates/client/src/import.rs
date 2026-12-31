@@ -2,7 +2,7 @@
 //! read, what is left out of it, and what came of it.
 use std::path::Path;
 
-use domain::{DomainError, Export, ImportFormat};
+use domain::{DomainError, EXPORT_ROWS_MAX, Export, ImportFormat};
 use protocol::ImportDone;
 
 use crate::{AuthError, insights::tasks_text};
@@ -27,6 +27,9 @@ pub fn read_export_file(path: &Path) -> Result<String, &'static str> {
 /// Why an export holds nothing to import.
 pub fn import_problem(format: ImportFormat, read: &Result<Export, DomainError>) -> Option<String> {
     match read {
+        Err(DomainError::ExportTooLarge) => Some(format!(
+            "This file has over {EXPORT_ROWS_MAX} rows. Split it and import the parts one by one."
+        )),
         Err(_) => Some("This is not a complete CSV file: a quoted text never ends.".to_owned()),
         Ok(export) if export.issues.is_empty() => {
             let title = match format {

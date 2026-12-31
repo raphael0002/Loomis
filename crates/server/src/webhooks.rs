@@ -2,8 +2,13 @@
 //! retries. A hook is per project; deliveries wait in a table until they are sent.
 mod reach;
 
-use std::fmt::Write as _;
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    time::{Duration, Instant},
+};
 
+use futures_util::{TryStreamExt, stream};
 use hmac::{Hmac, KeyInit, Mac};
 use protocol::{IssueRow, WebhookKind};
 use serde_json::json;
@@ -14,8 +19,11 @@ use uuid::Uuid;
 use crate::db::{self, DbError};
 pub use reach::HookReach;
 
-/// Deliveries tried in one run, so a dead endpoint cannot hold the job.
+/// Deliveries tried in one run. The next run comes after the due jobs of others.
 const BATCH: i64 = 50;
+/// Hooks sent to at once, and how long one of them has in a run: what it leaves waits for the next.
+const HOOKS_AT_ONCE: usize = 8;
+const HOOK_TIME: Duration = Duration::from_secs(10);
 /// Attempts before a delivery is given up.
 const TRIES_MAX: i32 = 8;
 
@@ -35,6 +43,18 @@ pub(crate) fn signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={hex}")
 }
 
+/// `text` as Markdown that shows it as it is.
+fn plain_markdown(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for letter in text.chars() {
+        if letter.is_ascii_punctuation() && !matches!(letter, '.' | ',' | ':' | '-' | '/') {
+            plain.push('\\');
+        }
+        plain.push(letter);
+    }
+    plain
+}
+
 /// The body a hook of `kind` posts: Slack a text, Teams a ``MessageCard``, anything else the event.
 pub(crate) fn body(
     kind: WebhookKind,
@@ -43,14 +63,19 @@ pub(crate) fn body(
     detail: &serde_json::Value,
 ) -> String {
     match kind {
-        WebhookKind::Slack => json!({ "text": text }).to_string(),
+        // `<!channel>` would call everybody, and `<address|words>` hide an address.
+        WebhookKind::Slack => {
+            let text = text.replace('&', "&amp;");
+            let text = text.replace('<', "&lt;").replace('>', "&gt;");
+            json!({ "text": text }).to_string()
+        }
         WebhookKind::Teams => json!({
             "@type": "MessageCard",
             "@context": "http://schema.org/extensions",
             "summary": text,
             "themeColor": "6366F1",
             "title": event,
-            "text": text,
+            "text": plain_markdown(text),
         })
         .to_string(),
         WebhookKind::Generic | WebhookKind::Unknown => json!({
@@ -124,87 +149,118 @@ pub(crate) async fn queue_issue(
     Ok(())
 }
 
-/// Sends every due delivery of `workspace`, then sets the job's next run: the earliest retry, or
-/// a day of quiet. A failed delivery backs off (2^attempts minutes, an hour at most) and is given
-/// up after `TRIES_MAX`.
+struct Due {
+    id: Uuid,
+    webhook_id: Uuid,
+    payload: String,
+    url: String,
+    secret: String,
+}
+
+/// Sends what is due in `workspace`, a batch at most, then sets the job's next run: now if more is
+/// due, the earliest retry, or a day of quiet. A failed delivery backs off (2^attempts minutes, an
+/// hour at most) and is given up after `TRIES_MAX`.
 pub(crate) async fn deliver(
     pool: &PgPool,
     workspace: domain::WorkspaceId,
     reach: HookReach,
 ) -> Result<(), DbError> {
     let http = reach.client().map_err(|_| DbError::Stored("http client"))?;
-    loop {
-        let mut tx = db::begin_job(pool, workspace).await?;
-        let due = sqlx::query!(
-            r#"SELECT d.id, d.payload::text AS "payload!", w.url, w.secret
-               FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
-               WHERE d.sent_at IS NULL AND d.next_at <= now()
-               ORDER BY d.next_at LIMIT $1
-               FOR UPDATE OF d SKIP LOCKED"#,
-            BATCH
-        )
-        .fetch_all(&mut *tx)
+    let mut tx = db::begin_job(pool, workspace).await?;
+    let due = sqlx::query_as!(
+        Due,
+        r#"SELECT d.id, d.webhook_id, d.payload::text AS "payload!", w.url, w.secret
+           FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+           WHERE d.sent_at IS NULL AND d.next_at <= now() AND w.archived_at IS NULL
+           ORDER BY d.next_at LIMIT $1"#,
+        BATCH
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut hooks: HashMap<Uuid, Vec<Due>> = HashMap::new();
+    for delivery in due {
+        hooks.entry(delivery.webhook_id).or_default().push(delivery);
+    }
+    let http = &http;
+    stream::iter(hooks.into_values().map(Ok::<_, DbError>))
+        .try_for_each_concurrent(HOOKS_AT_ONCE, |due| {
+            send_to_hook(pool, workspace, reach, http, due)
+        })
         .await?;
-        if due.is_empty() {
-            tx.commit().await?;
-            let mut tx = db::begin_files(pool, workspace).await?;
-            crate::jobs::hold(&mut tx, workspace, "webhooks").await?;
-            sqlx::query!(
-                "UPDATE jobs SET run_at = COALESCE(
-                     (SELECT min(next_at) FROM webhook_deliveries WHERE sent_at IS NULL),
-                     now() + interval '1 day')
-                 WHERE workspace_id = $1 AND kind = 'webhooks'",
-                workspace.as_uuid()
-            )
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            return Ok(());
+    let mut tx = db::begin_files(pool, workspace).await?;
+    crate::jobs::hold(&mut tx, workspace, "webhooks").await?;
+    sqlx::query!(
+        "UPDATE jobs SET run_at = greatest(now(), COALESCE(
+             (SELECT min(d.next_at) FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+              WHERE d.sent_at IS NULL AND w.archived_at IS NULL),
+             now() + interval '1 day'))
+         WHERE workspace_id = $1 AND kind = 'webhooks'",
+        workspace.as_uuid()
+    )
+    .execute(&mut *tx)
+    .await?;
+    Ok(tx.commit().await?)
+}
+
+/// Sends the deliveries of one hook in their order, for as long as `HOOK_TIME` lasts.
+async fn send_to_hook(
+    pool: &PgPool,
+    workspace: domain::WorkspaceId,
+    reach: HookReach,
+    http: &reqwest::Client,
+    due: Vec<Due>,
+) -> Result<(), DbError> {
+    let started = Instant::now();
+    for delivery in due {
+        if started.elapsed() > HOOK_TIME {
+            break;
+        }
+        let outcome = if reach.allows(&delivery.url) {
+            let signed = signature(&delivery.secret, delivery.payload.as_bytes());
+            let request = http
+                .post(&delivery.url)
+                .header("content-type", "application/json")
+                .header("x-loomis-signature", signed)
+                .body(delivery.payload);
+            match request.send().await {
+                Ok(response) if response.status().is_success() => Ok(()),
+                Ok(response) => Err(format!("status {}", response.status())),
+                Err(error) => Err(error.without_url().to_string()),
+            }
+        } else {
+            Err("not a public address".to_owned())
+        };
+        let mut tx = db::begin_job(pool, workspace).await?;
+        match outcome {
+            Ok(()) => {
+                sqlx::query!(
+                    "UPDATE webhook_deliveries SET sent_at = now(), attempts = attempts + 1 \
+                     WHERE id = $1",
+                    delivery.id
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+            Err(error) => {
+                sqlx::query!(
+                    r#"UPDATE webhook_deliveries SET attempts = attempts + 1,
+                           next_at = now() + least(power(2, attempts + 1), 60) * interval '1 minute',
+                           last_error = $2,
+                           sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
+                       WHERE id = $1"#,
+                    delivery.id,
+                    error.chars().take(500).collect::<String>(),
+                    TRIES_MAX
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         tx.commit().await?;
-        for delivery in due {
-            let outcome = if reach.allows(&delivery.url) {
-                let signed = signature(&delivery.secret, delivery.payload.as_bytes());
-                let request = http
-                    .post(&delivery.url)
-                    .header("content-type", "application/json")
-                    .header("x-loomis-signature", signed)
-                    .body(delivery.payload);
-                match request.send().await {
-                    Ok(response) if response.status().is_success() => Ok(()),
-                    Ok(response) => Err(format!("status {}", response.status())),
-                    Err(error) => Err(error.without_url().to_string()),
-                }
-            } else {
-                Err("not a public address".to_owned())
-            };
-            let mut tx = db::begin_job(pool, workspace).await?;
-            match outcome {
-                Ok(()) => {
-                    sqlx::query!(
-                        "UPDATE webhook_deliveries SET sent_at = now(), attempts = attempts + 1 \
-                         WHERE id = $1",
-                        delivery.id
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                Err(error) => {
-                    sqlx::query!(
-                        r#"UPDATE webhook_deliveries SET attempts = attempts + 1,
-                               next_at = now() + least(power(2, attempts + 1), 60) * interval '1 minute',
-                               last_error = $2,
-                               sent_at = CASE WHEN attempts + 1 >= $3 THEN now() END
-                           WHERE id = $1"#,
-                        delivery.id,
-                        error.chars().take(500).collect::<String>(),
-                        TRIES_MAX
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-            tx.commit().await?;
-        }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+mod tests;

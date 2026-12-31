@@ -26,6 +26,7 @@ use crate::{
     audit::{self, Kind},
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    limit::{REPORTS, Turn},
     view::View,
 };
 
@@ -99,7 +100,7 @@ async fn report(
     query: PeopleQuery,
     what: &str,
 ) -> Result<(PeopleReport, HashMap<UserId, String>), ApiError> {
-    let (mut tx, view) = open(pool, session, workspace, query, true).await?;
+    let (_turn, mut tx, view) = open(pool, session, workspace, query, true).await?;
     let mut team = Team::load(&mut tx, query.weeks).await?;
     let usual = team.usual(&view);
     team.members.retain(|member| view.sees_work_of(member.user));
@@ -137,7 +138,7 @@ pub(crate) async fn person(
     Query(query): Query<PeopleQuery>,
 ) -> Result<Json<PersonReport>, ApiError> {
     let other = user != session.user;
-    let (mut tx, view) = open(&state.pool, &session, workspace, query, other).await?;
+    let (_turn, mut tx, view) = open(&state.pool, &session, workspace, query, other).await?;
     if !view.sees_work_of(user) {
         return Err(ApiError::Forbidden);
     }
@@ -162,10 +163,11 @@ async fn open(
     workspace: WorkspaceId,
     query: PeopleQuery,
     writes: bool,
-) -> Result<(Tx, View), ApiError> {
+) -> Result<(Turn<'static>, Tx, View), ApiError> {
     if !PEOPLE_WEEKS.contains(&query.weeks) {
         return Err(ApiError::Invalid("weeks"));
     }
+    let turn = REPORTS.take(session.user).await.ok_or(ApiError::Busy)?;
     let mut tx = if writes {
         db::begin_job(pool, workspace).await?
     } else {
@@ -174,7 +176,7 @@ async fn open(
     let view = View::load(&mut tx, session.user, Some(session.id))
         .await?
         .ok_or(ApiError::NotMember)?;
-    Ok((tx, view))
+    Ok((turn, tx, view))
 }
 
 /// Whether a person has open tasks to come, though nothing in the period.

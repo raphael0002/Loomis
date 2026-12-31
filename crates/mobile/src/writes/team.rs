@@ -60,6 +60,10 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
             let may = can_manage_member(&me, &model.held(member(user)?), user);
             (may, Op::SignOutMember { user })
         }
+        Call::ResetSecondStep { user } => (
+            view.resets_step(member(user)?),
+            Op::ResetSecondStep { user },
+        ),
         Call::ResendInvitation { id } => {
             let id = invited(id)?;
             (gives(id), Op::ResendInvitation { id })

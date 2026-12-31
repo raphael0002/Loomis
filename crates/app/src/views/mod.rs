@@ -39,8 +39,10 @@ pub(crate) use planning::moment;
 mod portraits;
 mod project_header;
 mod project_menu;
+mod prompt;
 mod reports;
 mod scroll;
+mod second_step;
 mod shapes;
 mod sidebar;
 mod sprints;
@@ -80,7 +82,7 @@ use gpui_kit::{
     prelude::*,
 };
 use protocol::{
-    InvitationState, IssuePatch, LinkState, MyWorkspace, Op, PlanDates, RejectCode, Set,
+    InvitationState, IssuePatch, LinkState, MyWorkspace, Needs, Op, PlanDates, RejectCode, Set,
 };
 
 use crate::{icons::Icon, motion, spots, theme, tray, ui, ui::pictures, ui::tokens};
@@ -278,6 +280,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         keys::bind("ctrl-enter", crop::SaveCrop, Some("Crop")),
         keys::bind("ctrl-enter", shapes::SaveShape, Some("Shapes")),
         keys::bind("ctrl-enter", new_emoji::SaveEmoji, Some("NewEmoji")),
+        keys::bind("ctrl-enter", prompt::SubmitPrompt, Some("Prompt")),
+        KeyBinding::new("tab", FocusNext, Some("Prompt > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Prompt > Input")),
         KeyBinding::new("tab", FocusNext, Some("NewEmoji > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("NewEmoji > Input")),
         KeyBinding::new("tab", FocusNext, Some("NewWorkspace > Input")),
@@ -337,6 +342,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 pub(crate) enum WorkspaceEvent {
     SignOut,
+    /// The workspace wants another sign-in than this one. What waits for the server stays.
+    SignInAgain(Needs),
     /// The server refused the access token; the shell refreshes it at once.
     NeedsAuth,
     /// The person goes to another of their workspaces.
@@ -359,6 +366,8 @@ pub(crate) struct Workspace {
     selected: Option<ProjectId>,
     sidebar: sidebar::Focus,
     dialog: Option<AnyView>,
+    /// Whether the workspace waited for the second step when last looked at.
+    asks_code: bool,
     /// Every workspace this person is in, once the server has said.
     workspaces: Vec<MyWorkspace>,
     issue_dialog: Option<Entity<new_issue::NewIssue>>,
@@ -581,9 +590,7 @@ impl Workspace {
         Self::keep_focus(window, cx);
         cx.on_release(Self::let_go_of_pictures).detach();
         Self::follow_window(window, cx);
-        if let Some(here) = crate::idle::watch() {
-            Self::follow_here(here, cx);
-        }
+        Self::follow_here(cx);
         // The cache is loaded already: show it now, not on the first network event.
         let selected = (engine.model().projects().filter(|p| !p.archived))
             .map(|p| p.id)
@@ -601,6 +608,7 @@ impl Workspace {
             selected,
             sidebar: sidebar::Focus::new(cx),
             dialog: None,
+            asks_code: false,
             workspaces: Vec::new(),
             issue_dialog: None,
             list: IssueList::new(cx),
@@ -687,7 +695,10 @@ impl Workspace {
     }
 
     /// Tells the server whether this person is at the computer.
-    fn follow_here(mut here: tokio::sync::watch::Receiver<protocol::Here>, cx: &Context<Self>) {
+    fn follow_here(cx: &Context<Self>) {
+        let Some(mut here) = crate::idle::watch() else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
             loop {
                 let now = *here.borrow_and_update();
@@ -842,6 +853,13 @@ impl Workspace {
         if connection == Connection::NeedsAuth && self.connection != Connection::NeedsAuth {
             cx.emit(WorkspaceEvent::NeedsAuth);
         }
+        let code = Some(Trouble::Needs(Needs::SecondStep));
+        if status.trouble == code && !self.asks_code {
+            self.open_second_step(window, cx);
+        }
+        // Trying again says nothing for a moment: only once it is open, a closed door is news.
+        self.asks_code =
+            connection != Connection::Online && (self.asks_code || status.trouble == code);
         if connection == Connection::Online && self.connection != Connection::Online {
             self.retry_missing_art();
             pictures::want_again();
@@ -1249,10 +1267,7 @@ impl Workspace {
         made: &new_issue::Submitted,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(sort_key) = self.end_of(project, made.state) else {
-            self.show_toast("The task could not be placed. Try again.", cx);
-            return false;
-        };
+        let sort_key = self.end_of(project, made.state);
         let id = IssueId::from_uuid(uuid::Uuid::now_v7());
         if self.mutate(
             Op::CreateIssue {
@@ -1305,7 +1320,7 @@ impl Workspace {
         &self,
         project: ProjectId,
         state: domain::WorkflowStateId,
-    ) -> Option<domain::SortKey> {
+    ) -> domain::SortKey {
         let last = self
             .engine
             .model()
@@ -1313,7 +1328,7 @@ impl Workspace {
             .filter(|i| i.project == project && i.state == state)
             .map(|i| i.sort_key.clone())
             .max();
-        domain::SortKey::between(last.as_ref(), None).ok()
+        domain::SortKey::after(last.as_ref())
     }
 
     fn create_issue(&mut self, _: &CreateIssue, window: &mut Window, cx: &mut Context<Self>) {
@@ -1803,10 +1818,13 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::ResendInvitation { .. }
         | Op::CancelInvitation { .. }
         | Op::SignOutMember { .. }
+        | Op::ResetSecondStep { .. }
         | Op::SetProfile { .. }
         | Op::SetWeekHours { .. }
         | Op::RenameWorkspace { .. }
         | Op::SetSecurity { .. }
+        | Op::SetEntryRules { .. }
+        | Op::SignEverybodyOut
         // The server checks these; the app offers them only to people who may use them.
         | Op::CreateLabel { .. }
         | Op::CreateMilestone { .. }
@@ -2032,9 +2050,12 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         | Op::Invite { .. }
         | Op::ResendInvitation { .. }
         | Op::SignOutMember { .. }
+        | Op::ResetSecondStep { .. }
         | Op::SetProfile { .. }
         | Op::RenameWorkspace { .. }
         | Op::SetSecurity { .. }
+        | Op::SetEntryRules { .. }
+        | Op::SignEverybodyOut
         | Op::CreateProject { .. }
         | Op::CreateIssue { .. }
         | Op::CreateComment { .. }
@@ -2208,6 +2229,19 @@ fn refusals(refused: &[client::Rejection], name: impl Fn(&Op) -> Option<String>)
             }
             (Op::PostMessage { text, .. }, _) if !text.is_empty() => {
                 "The server did not forward it. Your note is back in that conversation."
+            }
+            (
+                Op::UpdateTimeEntry {
+                    archived: Some(false),
+                    ..
+                },
+                RejectCode::Invalid,
+            ) => "A day holds at most 24 hours, so that time stays removed.",
+            (Op::SetEntryRules { .. }, RejectCode::Conflict) => {
+                "These rules would keep an owner or yourself out, so they stay as they were."
+            }
+            (Op::ResetSecondStep { .. }, RejectCode::Forbidden) => {
+                "They need it in another workspace too, or it is your own: it stays."
             }
             (Op::SetSecurity { .. }, RejectCode::Invalid) => {
                 "You signed in that way yourself, so it stays on."
@@ -2575,6 +2609,9 @@ fn sync_trouble(status: client::Status, waiting: usize, server: &str) -> Option<
         (Connection::Offline, Some(Trouble::Removed)) => format!(
             "You no longer have access to this workspace. Ask its admin to add you again.{queued}"
         ),
+        (Connection::Offline, Some(Trouble::Needs(needs))) => {
+            format!("{}{queued}", needs.said())
+        }
         (Connection::Offline, Some(Trouble::Unreachable) | None) if waiting == 0 => format!(
             "Offline. Changes you make now are kept and sent when Loomis reconnects. No answer \
              from {server}."
@@ -2594,8 +2631,23 @@ fn banner(this: &Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElem
     let status = *this.engine.watch().borrow();
     let waiting = this.engine.model().waiting();
     let text = sync_trouble(status, waiting, this.engine.server())?;
-    let retry = (status.connection == Connection::Offline).then(|| sync_now("strip-sync-now", cx));
-    Some(strip("offline", text, retry, &p))
+    let way = match status.trouble {
+        _ if status.connection != Connection::Offline => None,
+        Some(Trouble::Needs(Needs::SecondStep)) => {
+            let code = strip_button("strip-code", "Enter your code");
+            Some(
+                code.on_click(cx.listener(|this, _, window, cx| this.open_second_step(window, cx))),
+            )
+        }
+        Some(Trouble::Needs(needs)) => {
+            let again = strip_button("strip-sign-in", "Sign in again");
+            Some(again.on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(WorkspaceEvent::SignInAgain(needs));
+            })))
+        }
+        _ => Some(sync_now("strip-sync-now", cx)),
+    };
+    Some(strip("offline", text, way, &p))
 }
 
 /// Writes kept from the last run that could not be read back; it stays until dismissed.

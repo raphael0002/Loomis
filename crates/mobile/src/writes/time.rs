@@ -23,13 +23,15 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
         note,
     } = call
     {
-        view.waits_for_me(user, monday)
+        let week = view
+            .waits_for_me(user, monday)
             .ok_or("That week no longer waits for you.")?;
         return Ok(vec![Op::DecideWeek {
             user,
             week_start: monday,
             approved: approve,
             note: short_note(&note, APPROVAL_NOTE_MAX)?,
+            minutes: week.minutes,
         }]);
     }
     if !view.tracks() {

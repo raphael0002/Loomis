@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use domain::{
     Action, Actor, ChannelId, ChannelKind, Level, Permission, ProjectId, ProjectRole, Rights,
     RoleId, RoleKind, Room, Target, UserId, Visibility, allowed, can, can_approve_week, can_invite,
-    can_moderate_channel, can_post, can_read_channel, can_see_online, can_time_out,
+    can_moderate_channel, can_post, can_purge, can_read_channel, can_see_online, can_time_out,
     can_view_emails, can_view_members, reaches,
 };
 use protocol::{Change, Row, usual_week};
@@ -97,8 +97,8 @@ impl View {
         self.actor.user
     }
 
-    /// `row` as this member may read it, or `None`: guests get colleagues' rows without email and
-    /// hours, a message from elsewhere does not say where to who does not read there, and a secret
+    /// `row` as this member may read it, or `None`: guests get colleagues' names and roles only, a
+    /// message from elsewhere does not say where to who does not read there, and a secret
     /// poll names nobody else.
     pub(crate) fn shown(&self, mut row: Row) -> Option<Row> {
         if !self.sees(&row) {
@@ -111,6 +111,8 @@ impl View {
             member.email.clear();
             (member.starts, member.ends) = (None, None);
             member.week_minutes = usual_week();
+            (member.lead, member.finance, member.invited) = (None, false, false);
+            member.title.clear();
         }
         if let Row::Message(message) = &mut row
             && let Some(shared) = &mut message.shared
@@ -422,7 +424,12 @@ impl View {
         self.may(project, Action::ViewFinancials)
     }
 
-    fn may(&self, project: ProjectId, action: Action) -> bool {
+    /// Whether they may delete work for good.
+    pub(crate) fn may_purge(&self) -> bool {
+        can_purge(&self.actor)
+    }
+
+    pub(crate) fn may(&self, project: ProjectId, action: Action) -> bool {
         self.projects
             .get(&project)
             .is_some_and(|&(visibility, role)| {

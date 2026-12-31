@@ -27,7 +27,7 @@ impl Workspace {
     /// Approves someone's submitted week, or sends it back.
     fn decide_week(
         &mut self,
-        (user, monday): (UserId, Day),
+        (user, monday, minutes): (UserId, Day, Option<u32>),
         name: &str,
         approved: bool,
         cx: &mut Context<Self>,
@@ -37,6 +37,7 @@ impl Workspace {
             week_start: monday,
             approved,
             note: String::new(),
+            minutes,
         };
         if self.send(vec![op], cx) {
             let first = name.split_whitespace().next().unwrap_or(name);
@@ -185,7 +186,7 @@ fn decision(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let page = tokens::page(p.mode);
-    let week = (person.user, person.monday);
+    let week = (person.user, person.monday, person.minutes);
     let button = |id: &str, name: &'static str, main: bool, focus: &FocusHandle| {
         let id = SharedString::from(format!("{id}-{at}"));
         let selector = id.clone();

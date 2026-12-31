@@ -10,11 +10,8 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, ClipboardItem, Div, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, Pixels, Resource, Rgba, Role, ScrollHandle, SharedString, Toggled, Window,
-    component::{
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        text::TextView,
-    },
+    Pixels, Rgba, Role, ScrollHandle, SharedString, Toggled, Window,
+    component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
     div, point,
     prelude::*,
     relative, size,
@@ -31,7 +28,7 @@ use super::{
     thread::{self, Thread},
     time, unsaved,
 };
-use crate::{icons::Icon, shell, spots, theme, ui, ui::tokens};
+use crate::{icons::Icon, spots, theme, ui, ui::tokens};
 
 pub(super) use client::{priority_label, type_label};
 
@@ -320,9 +317,7 @@ impl Workspace {
         if !self.can_write(cx) {
             return;
         }
-        let Some(sort_key) = self.end_of(project, state) else {
-            return;
-        };
+        let sort_key = self.end_of(project, state);
         let id = IssueId::from_uuid(Uuid::now_v7());
         let made = Op::CreateIssue {
             id,
@@ -1107,7 +1102,7 @@ impl Workspace {
                     .filter(|i| i.state == state && !i.archived)
                     .map(|i| &i.sort_key)
                     .max();
-                let sort_key = SortKey::between(last, None).ok()?;
+                let sort_key = SortKey::after(last);
                 Op::MoveIssue {
                     id,
                     state,
@@ -1682,17 +1677,7 @@ fn description_view(
             .child("Add a description…")
             .into_any_element()
     } else {
-        TextView::markdown("description-text", text)
-            // Never fetch what a description points at: a `\\host\x.png` path would make Windows
-            // connect to that host and offer the user's credentials. Attachments come signed later.
-            .image_source(|_| ImageSource::Resource(Resource::Embedded(SharedString::default())))
-            .selectable(true)
-            .on_link_click(|url, _, _, cx| {
-                if shell::browsable(url) {
-                    cx.open_url(url);
-                }
-            })
-            .into_any_element()
+        ui::markdown("description-text", text).into_any_element()
     };
     let edge = tokens::page(p.mode).b4;
     text_box(

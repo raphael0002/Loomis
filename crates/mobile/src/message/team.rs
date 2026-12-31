@@ -85,6 +85,8 @@ pub struct MemberData {
     pub suspended: bool,
     /// They can be signed out, and let back in.
     pub can_manage: bool,
+    /// Their second step can be taken away, for a lost phone.
+    pub can_reset_step: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

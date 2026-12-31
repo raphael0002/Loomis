@@ -95,6 +95,10 @@ enum class TaskView(val title: String) { Board("Board"), List("List") }
 sealed interface Over {
     data object Email : Over
 
+    /** This person's own second step. To [pass] it, whoever has one types a code. */
+    data class SecondStep(val pass: Boolean) : Over
+    data object SignInAgain : Over
+
     /** This person's picture, or what stands for the [workspace]. */
     data object OwnEmoji : Over
     data class Portrait(val workspace: Boolean) : Over
@@ -167,8 +171,8 @@ interface Go {
     /** The milestones and releases of a project. */
     fun plans(project: String)
 
-    /** The sprints of a project, and what waits for one. */
-    fun sprints(project: String)
+    /** The sprints of a project, or its [backlog]: what waits for one. */
+    fun sprints(project: String, backlog: Boolean = false)
 
     /** What a project may cost and costs, for people who may see money. */
     fun budget(project: String)
@@ -346,6 +350,7 @@ internal fun PageHead(line: Boolean = false, onBack: () -> Unit = LocalGo.curren
 fun OfflineBanner(modifier: Modifier = Modifier) {
     val session = LocalSession.current
     val actions = LocalActions.current
+    val go = LocalGo.current
     val trouble = when (session.link) {
         Link.Offline -> when (session.waiting) {
             0 -> "Offline. Changes you make are kept"
@@ -354,6 +359,8 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
         }
         Link.TooOld -> "This version is too old to sync. Update Loomis"
         Link.Removed -> "You are no longer a member of this workspace"
+        Link.SignIn -> "This workspace asks you to sign in again"
+        Link.SecondStep -> "This workspace asks for a second step"
         Link.Connecting, Link.Online -> null
     }
     var shown by remember { mutableStateOf<String?>(null) }
@@ -372,7 +379,12 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
         ) {
             Icon(Icons.Offline, null, Modifier.size(20.dp), tint = tone.text)
             Text(shown ?: last, Modifier.weight(1f).padding(vertical = 10.dp), tone.text, style = type(14f, Medium))
-            if (session.link == Link.Offline) TextAction("Retry", { actions.send(Call.Retry) }, color = tone.text)
+            when (session.link) {
+                Link.Offline -> TextAction("Retry", { actions.send(Call.Retry) }, color = tone.text)
+                Link.SignIn -> TextAction("Sign in", { go.open(Over.SignInAgain) }, color = tone.text)
+                Link.SecondStep -> TextAction("Continue", { go.open(Over.SecondStep(pass = true)) }, color = tone.text)
+                else -> Unit
+            }
         }
     }
 }

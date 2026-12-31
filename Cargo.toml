@@ -9,7 +9,7 @@ exclude = ["vendor"]
 server-needed = "0.2.0"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "AGPL-3.0-only"
@@ -60,7 +60,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 server = { path = "crates/server" }
 sha2 = "=0.11.3"
-sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "macros", "migrate", "tls-rustls-aws-lc-rs-native-roots"] }
 thiserror = "=2.0.21"
 tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 tokio = "=1.54.1"
@@ -111,6 +111,8 @@ strip = true
 # LiveKit's crates cannot set how loud one person is played. The copies in vendor/ are those of
 # crates.io without what only Linux builds use, plus `set_volume` on an audio track and, on Windows,
 # a screen that is captured and packed on the graphics card (gpu_capturer.rs, windows_gpu*).
+# The camera library's copy shares the camera with other programs, and lets go of it at once.
 [patch.crates-io]
 libwebrtc = { path = "vendor/libwebrtc" }
+nokhwa-bindings-windows = { path = "vendor/nokhwa-bindings-windows" }
 webrtc-sys = { path = "vendor/webrtc-sys" }

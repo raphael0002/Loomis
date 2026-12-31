@@ -66,7 +66,34 @@ data class SecurityData(
     val idleDays: Int? = null,
     /** The days one can choose, besides never. */
     val idleChoices: List<Int>,
+    val sessionDays: Int? = null,
+    val sessionChoices: List<Int> = emptyList(),
+    /** The only domains whose addresses get in; none for all. */
+    val domains: List<String> = emptyList(),
+    /** Whether everybody needs a second step. */
+    val secondStep: Boolean = false,
 )
+
+/** This person's own second step: the six-digit codes of an app. */
+@Serializable
+data class SecondStep(
+    /** Whether the server can keep one. */
+    val offered: Boolean,
+    val on: Boolean,
+    /** Whether this sign-in passed it. */
+    val passed: Boolean,
+    /** How many spare codes are left. */
+    val spare: Int,
+    /** Whether the server knows it, and the other rules that came with it. */
+    val known: Boolean = true,
+)
+
+/** What a code app is given, to type in or as a [link]. No data class: that would write it out in a log. */
+@Serializable
+class SecondStepSecret(val secret: String, val link: String)
+
+@Serializable
+class SecondStepCodes(val spare: List<String> = emptyList())
 
 /** A way to sign in. The [last] one stays on. */
 @Serializable

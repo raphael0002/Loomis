@@ -1,6 +1,9 @@
 //! Timeline maths: a bar's span from an issue's dates, zoom columns, moving and resizing a bar,
 //! and the advisory check between a blocker and the issue it blocks.
-use std::{collections::HashSet, hash::Hash};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +175,10 @@ pub fn violated(blocker: Span, successor: Span) -> bool {
 /// Whether adding `blocker` before `blocked` would close a loop, given the edges `(blocker,
 /// blocked)` already there: true when `blocker` is reachable from `blocked`.
 pub fn would_cycle<K: Copy + Eq + Hash>(edges: &[(K, K)], blocker: K, from: K) -> bool {
+    let mut waiting: HashMap<K, Vec<K>> = HashMap::new();
+    for (before, after) in edges {
+        waiting.entry(*before).or_default().push(*after);
+    }
     let mut seen = HashSet::new();
     let mut stack = vec![from];
     while let Some(at) = stack.pop() {
@@ -181,9 +188,7 @@ pub fn would_cycle<K: Copy + Eq + Hash>(edges: &[(K, K)], blocker: K, from: K) -
         if !seen.insert(at) {
             continue;
         }
-        for (_, next) in edges.iter().filter(|(from, _)| *from == at) {
-            stack.push(*next);
-        }
+        stack.extend(waiting.get(&at).into_iter().flatten());
     }
     false
 }

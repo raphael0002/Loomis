@@ -40,7 +40,7 @@ enum class WeekApproval { Open, Sent, Approved, Returned }
 enum class MeasureKind { Finished, Hours, Spent }
 
 @Serializable
-enum class Link { Connecting, Online, Offline, TooOld, Removed }
+enum class Link { Connecting, Online, Offline, TooOld, Removed, SignIn, SecondStep }
 
 @Serializable
 enum class Provider {
@@ -88,7 +88,13 @@ data class StatusTexts(val longest: Int, val quick: List<QuickText>)
 data class QuickText(val text: String, val minutes: Int? = null)
 
 @Serializable
-data class WorkspaceChoice(val id: String, val name: String, val mark: Mark = Mark())
+data class WorkspaceChoice(
+    val id: String,
+    val name: String,
+    val mark: Mark = Mark(),
+    /** What one has to do before it opens, in words. */
+    val needs: String? = null,
+)
 
 /** What stands for a workspace: its [picture], or the shape numbered [look] until that is here. */
 @Serializable
@@ -236,8 +242,17 @@ data class TasksData(
     val today: Int,
     val groups: List<TaskGroup>,
     val done: List<Task>,
+    /** The columns of a board of these tasks, in workflow order. */
+    val stages: List<Stage> = emptyList(),
     val timer: Timer? = null,
 )
+
+/** What a status is in any project, and the [states] that are this one there. */
+@Serializable
+data class Stage(val name: String, val category: StatusCategory, val states: List<StageState>)
+
+@Serializable
+data class StageState(val project: String, val state: State)
 
 @Serializable
 data class TaskGroup(val group: DueGroup, val tasks: List<Task>)

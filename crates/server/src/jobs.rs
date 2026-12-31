@@ -36,13 +36,18 @@ const MAIL_DAYS: i32 = 30;
 /// How long after a start apps may take to come back online.
 const SETTLED: Duration = Duration::from_secs(120);
 
-/// Runs due jobs for as long as the server runs: three workers, so that a slow webhook or a long
-/// nightly run never holds up an email.
+/// Runs due jobs for as long as the server runs: three workers. What waits for other servers never
+/// has them all: one sends webhooks, two send emails.
 pub(crate) async fn work(pool: PgPool, hub: Arc<Hub>) -> Infallible {
     let started = Instant::now();
     let mailer = crate::mail::Mailer::from_env();
-    let worker = || worker(&pool, &hub, &mailer, started);
-    tokio::join!(worker(), worker(), worker()).0
+    let worker = |leaves| worker(&pool, &hub, &mailer, started, leaves);
+    tokio::join!(
+        worker(&[]),
+        worker(&["webhooks"]),
+        worker(&["webhooks", "mail"])
+    )
+    .0
 }
 
 async fn worker(
@@ -50,13 +55,14 @@ async fn worker(
     hub: &Hub,
     mailer: &crate::mail::Mailer,
     started: Instant,
+    leaves: &[&str],
 ) -> Infallible {
     let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + FIRST, POLL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
         let live = Some((hub, started.elapsed() > SETTLED));
-        if let Err(error) = run(pool, mailer, HookReach::Public, live).await {
+        if let Err(error) = run(pool, mailer, HookReach::Public, live, leaves).await {
             tracing::warn!(%error, "job queue unavailable");
         }
     }
@@ -75,19 +81,20 @@ pub async fn run_due_jobs_with(
     mailer: crate::mail::Mailer,
     reach: HookReach,
 ) -> Result<u32, DbError> {
-    run(pool, &mailer, reach, None).await
+    run(pool, &mailer, reach, None, &[]).await
 }
 
 /// `live` knows who is at a device now, and whether apps had the time to say so since the start;
-/// without it nobody is.
+/// without it nobody is. Jobs of the kinds in `leaves` are left for others.
 async fn run(
     pool: &PgPool,
     mailer: &crate::mail::Mailer,
     reach: HookReach,
     live: Option<(&Hub, bool)>,
+    leaves: &[&str],
 ) -> Result<u32, DbError> {
     let mut ran = 0;
-    while let Some(job) = claim(pool).await? {
+    while let Some(job) = claim(pool, leaves).await? {
         let outcome = match job.kind.as_str() {
             "nightly" => {
                 nightly(
@@ -151,14 +158,16 @@ struct Claimed {
 }
 
 /// Takes the oldest due job, leasing it for five minutes; a worker that dies lets it go then.
-async fn claim(pool: &PgPool) -> Result<Option<Claimed>, DbError> {
+async fn claim(pool: &PgPool, leaves: &[&str]) -> Result<Option<Claimed>, DbError> {
     Ok(sqlx::query_as!(
         Claimed,
         "UPDATE jobs SET locked_until = now() + interval '5 minutes', attempts = attempts + 1 \
          WHERE id = (SELECT id FROM jobs \
                      WHERE run_at <= now() AND (locked_until IS NULL OR locked_until < now()) \
+                       AND kind <> ALL($1) \
                      ORDER BY run_at FOR UPDATE SKIP LOCKED LIMIT 1) \
-         RETURNING id, workspace_id, kind, attempts"
+         RETURNING id, workspace_id, kind, attempts",
+        leaves as &[&str]
     )
     .fetch_optional(pool)
     .await?)
@@ -241,6 +250,15 @@ pub(crate) async fn schedule_nightly(tx: &mut Tx, workspace: WorkspaceId) -> Res
 /// applying twice, and a device offline that long resends nothing it was not refused. GitHub
 /// delivery ids go after `DELIVERY_DAYS`, and deleted messages as `chat::purge` says.
 async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Result<(), DbError> {
+    let turned = turn_day(pool, workspace).await;
+    // What fails there every night does not keep old data for good.
+    tidy(pool, workspace).await?;
+    crate::files::erase_trash(pool, workspace, hub).await?;
+    turned
+}
+
+/// Yesterday's snapshots and today's repeating issues.
+async fn turn_day(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
     let mut tx = db::begin_job(pool, workspace).await?;
     let zone = db::time_zone(&mut tx).await?;
     replay::snapshots(&mut tx, &zone).await?;
@@ -252,6 +270,12 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Re
     .fetch_one(&mut *tx)
     .await?;
     crate::recurring::make_due(&mut tx, workspace, domain::Day::from_days(today)).await?;
+    Ok(tx.commit().await?)
+}
+
+/// Deletes what has been kept long enough.
+async fn tidy(pool: &PgPool, workspace: WorkspaceId) -> Result<(), DbError> {
+    let mut tx = db::begin_job(pool, workspace).await?;
     sqlx::query!(
         "DELETE FROM mutations WHERE created_at < now() - make_interval(days => $1)",
         RECEIPT_DAYS
@@ -273,6 +297,17 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Re
     )
     .execute(&mut *tx)
     .await?;
+    // Each change of a task holds the whole of it, so only the last one is of use.
+    sqlx::query!(
+        "DELETE FROM change_log c WHERE c.entity = 'issue' \
+           AND c.created_at < now() - interval '1 day' \
+           AND EXISTS (SELECT FROM change_log n WHERE n.entity = 'issue' \
+               AND n.entity_id = c.entity_id AND n.project_id = c.project_id \
+               AND n.sync_id > c.sync_id) \
+           AND c.sync_id NOT IN (SELECT min(sync_id) FROM change_log GROUP BY project_id)"
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "DELETE FROM github_deliveries d USING github_repos r \
          WHERE d.repo_id = r.id AND r.workspace_id = $1 \
@@ -284,6 +319,5 @@ async fn nightly(pool: &PgPool, workspace: WorkspaceId, hub: Option<&Hub>) -> Re
     .await?;
     crate::chat::purge(&mut tx).await?;
     crate::calls::purge(&mut tx).await?;
-    tx.commit().await?;
-    crate::files::erase_trash(pool, workspace, hub).await
+    Ok(tx.commit().await?)
 }

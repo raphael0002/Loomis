@@ -74,6 +74,7 @@ fn permit<'a>(
 }
 
 /// The writes that carry out `call`; none when nothing would change.
+#[expect(clippy::too_many_lines, reason = "one line for each call there is")]
 pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
     let model = engine.model();
     let view = View::new(&model);
@@ -157,6 +158,7 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::SetTeamLead { .. }
         | Call::SetFinance { .. }
         | Call::SignOutMember { .. }
+        | Call::ResetSecondStep { .. }
         | Call::Invite { .. }
         | Call::ResendInvitation { .. }
         | Call::CancelInvitation { .. }) => team::ops(&model, &view, call)?,
@@ -310,7 +312,7 @@ fn new_task(
         issue_type: IssueType::Task,
         priority: Priority::None,
         assignee: None,
-        sort_key: end_of(view, state)?,
+        sort_key: end_of(view, state),
     };
     Ok((id, op))
 }
@@ -374,9 +376,9 @@ pub(crate) fn create_project(
 }
 
 /// Where a task goes that joins `state` last.
-fn end_of(view: &View, state: WorkflowStateId) -> Result<SortKey, String> {
+fn end_of(view: &View, state: WorkflowStateId) -> SortKey {
     let last = view.column(state).last().map(|issue| &issue.sort_key);
-    SortKey::between(last, None).map_err(sentence)
+    SortKey::after(last)
 }
 
 /// `error` as a person reads it: a capital first, a full stop last.

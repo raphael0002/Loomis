@@ -66,6 +66,12 @@ impl DesktopCapturerOptions {
         self.sys_handle = self.sys_handle.with_cursor(include);
     }
 
+    /// Loomis: whether the graphics card may help on Windows. A driver, or the capture service of
+    /// Windows, can keep whoever asks it waiting for minutes.
+    pub fn set_gpu(&mut self, allow: bool) {
+        self.sys_handle = self.sys_handle.with_gpu(allow);
+    }
+
     /// Sets whether to allow the ScreenCaptureKit system picker on macOS.
     ///
     /// This is enabled by default.

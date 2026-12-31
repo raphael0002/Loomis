@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT secret, confirmed_at IS NOT NULL AS \"on!\", used_step, spare,\n                  CASE WHEN wrong_at > now() - interval '1 day' THEN wrong ELSE 0::smallint\n                  END AS \"wrong!\",\n                  COALESCE(EXTRACT(EPOCH FROM now() - wrong_at)::bigint / 60, 0) AS \"since!\"\n           FROM second_steps WHERE user_id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "secret",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "second_steps",
+            "name": "secret"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "on!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "used_step",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "second_steps",
+            "name": "used_step"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "spare",
+        "type_info": "ByteaArray",
+        "origin": {
+          "Table": {
+            "table": "second_steps",
+            "name": "spare"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "wrong!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "since!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "7c224fde538cbd990a70a5643c25bcabf7eadde661d529a195f3fcd43db3ab9e"
+}

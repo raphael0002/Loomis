@@ -98,9 +98,8 @@ fn show(status: StatusCode, sign: &str, title: &str, body: &str) -> Response {
     (status, headers, html).into_response()
 }
 
-/// An invitation: one button for somebody who `joins` right here, and for anyone else the way in
-/// through the app on the device they opened it on.
-pub(crate) fn invite(linked: &Linked, joins: bool, headers: &HeaderMap) -> Response {
+/// An invitation and its one button.
+pub(crate) fn invite(linked: &Linked) -> Response {
     let (workspace, email) = (escape(&linked.name), escape(&linked.email));
     let from = linked.inviter.as_deref().map_or_else(
         || format!("You asked to join <strong>{workspace}</strong>."),
@@ -118,13 +117,9 @@ pub(crate) fn invite(linked: &Linked, joins: bool, headers: &HeaderMap) -> Respo
          <div><dt>Role</dt><dd>{role}</dd></div><div><dt>Valid</dt><dd>{days}</dd></div></dl>",
         role = escape(&linked.role),
     );
-    let way = if joins {
-        format!(
-            r#"<form method="post"><button class="press">Join {workspace}</button></form><p class="last">Not expecting this? Close the page and nothing happens.</p>"#
-        )
-    } else {
-        steps(&email, headers)
-    };
+    let way = format!(
+        r#"<form method="post"><button class="press">Join {workspace}</button></form><p class="last">Not expecting this? Close the page and nothing happens.</p>"#
+    );
     page(
         StatusCode::OK,
         &format!("Join {}", linked.name),
@@ -132,8 +127,10 @@ pub(crate) fn invite(linked: &Linked, joins: bool, headers: &HeaderMap) -> Respo
     )
 }
 
-/// How somebody without an account comes in: the app, and a sign-in with the invited address.
-fn steps(email: &str, headers: &HeaderMap) -> String {
+/// How somebody without an account comes in after that: the app of the device they are on, and a
+/// sign-in with `email`, which is known to be theirs now.
+pub(crate) fn proven(email: &str, headers: &HeaderMap) -> Response {
+    let email = escape(email);
     let device = headers
         .get(header::USER_AGENT)
         .and_then(|agent| agent.to_str().ok())
@@ -154,7 +151,8 @@ fn steps(email: &str, headers: &HeaderMap) -> String {
         let url = escape(url.trim_end_matches('/'));
         format!("<br>If it asks for a server: <code>{url}</code>")
     });
-    format!(
+    let steps = format!(
         r#"<ol><li><a href="{DOWNLOADS}">Get Loomis{device}</a>, if you don’t have it yet.</li><li>Open it and sign in as <strong>{email}</strong>. You are in at once.{server}</li></ol><a class="press" href="loomis://open">Open Loomis</a>"#
-    )
+    );
+    done("One step to go", &steps)
 }

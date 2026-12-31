@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH numbered AS (\n               UPDATE projects SET issue_counter = issue_counter + 1\n               WHERE id = $2 RETURNING issue_counter\n           )\n           INSERT INTO issues (id, workspace_id, project_id, number, title, description_md,\n               state_id, type, priority, creator_id, sort_key, estimate_points, recurring_id,\n               recurring_on)\n           SELECT $1, $3, $2, issue_counter, $4,\n               (SELECT description_md FROM issue_templates WHERE id = $5), $6, $7, $8, $9, $10, $11, $12,\n               DATE '1970-01-01' + $13::integer\n           FROM numbered",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int2",
+        "Uuid",
+        "Text",
+        "Int2",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e1bd600710fa882b3a2604e6d384a0a11ac0ea2c3fbf75671c86afc75d3d9551"
+}

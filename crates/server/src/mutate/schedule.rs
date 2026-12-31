@@ -1,6 +1,8 @@
 //! The timeline: moving tasks and milestones with whatever is linked after them, links, locked
 //! dates and the company calendar. `domain::Schedule` holds the rules. A write holds the workspace
 //! lock, so two people linking at once cannot close a loop between them.
+use std::collections::HashSet;
+
 use domain::{
     Action, Calendar, Day, IssueId, Link, MilestoneId, PlanItem, Planned, ProjectId, Schedule,
     Span, can, can_run_workspace, check_work_week, day_off_name, unfinished,
@@ -99,7 +101,8 @@ impl Write {
             .map(|dates| dates.item)
             .or(link.map(|state| state.link.before))
             .ok_or(reject(RejectCode::Invalid))?;
-        if dates.len() > RESTORE_MAX {
+        let mut seen = HashSet::new();
+        if dates.len() > RESTORE_MAX || !dates.iter().all(|dates| seen.insert(dates.item)) {
             return Err(reject(RejectCode::Invalid));
         }
         let project = self.plannable(first).await?;

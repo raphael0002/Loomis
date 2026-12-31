@@ -5,11 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
-import java.security.GeneralSecurityException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -46,6 +47,7 @@ internal class AndroidHost(
 
     override fun googleSheet(clientId: String, nonce: String): String? = sheet(clientId, nonce)
 
+    /** Throws when the phone's safe does not answer: what it holds may well be readable the next time. */
     @Synchronized
     override fun secret(key: String): String? {
         val kept = store.getString(key, null) ?: return null
@@ -55,7 +57,9 @@ internal class AndroidHost(
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
             cipher.updateAAD(key.encodeToByteArray())
             cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES).decodeToString()
-        } catch (error: GeneralSecurityException) {
+        } catch (error: AEADBadTagException) {
+            unreadable(key, error)
+        } catch (error: KeyPermanentlyInvalidatedException) {
             unreadable(key, error)
         } catch (error: IllegalArgumentException) {
             unreadable(key, error)

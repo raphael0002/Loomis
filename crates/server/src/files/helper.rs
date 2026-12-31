@@ -15,7 +15,9 @@ use tokio::{
 /// The argument that makes this program the helper.
 pub(super) const ARGUMENT: &str = "file-helper";
 /// How long one file may take. Reading the text of a long document stops by itself before that.
-const LIMIT: Duration = Duration::from_secs(60);
+pub(super) const LIMIT: Duration = Duration::from_secs(60);
+/// How long a copy may take that somebody waits for: others wait for the same helper.
+pub(super) const COPY_LIMIT: Duration = Duration::from_secs(15);
 /// How long someone waits for their turn before they are told to ask again.
 const TURN: Duration = Duration::from_secs(20);
 /// Most address space, in kilobytes: room for the largest picture allowed and its copies.
@@ -128,6 +130,7 @@ impl Helper {
         &self,
         _turn: &tokio::sync::SemaphorePermit<'_>,
         job: &Job,
+        limit: Duration,
     ) -> Result<Answer, HelperError> {
         let question = serde_json::to_vec(job).map_err(io::Error::other)?;
         let mut child = self
@@ -149,7 +152,7 @@ impl Helper {
             Ok::<_, io::Error>((child.wait().await?, answer))
         };
         // A helper that dies early breaks the pipe: that is about the file, not about this server.
-        let Ok(Ok((ended, answer))) = tokio::time::timeout(LIMIT, talk).await else {
+        let Ok(Ok((ended, answer))) = tokio::time::timeout(limit, talk).await else {
             return Err(HelperError::Broken);
         };
         #[cfg(unix)]

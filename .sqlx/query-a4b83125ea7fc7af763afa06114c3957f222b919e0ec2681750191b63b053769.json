@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET run_at = greatest(now(), COALESCE(\n             (SELECT min(d.next_at) FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id\n              WHERE d.sent_at IS NULL AND w.archived_at IS NULL),\n             now() + interval '1 day'))\n         WHERE workspace_id = $1 AND kind = 'webhooks'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a4b83125ea7fc7af763afa06114c3957f222b919e0ec2681750191b63b053769"
+}

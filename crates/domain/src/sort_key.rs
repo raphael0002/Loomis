@@ -15,7 +15,7 @@ const TOP: u8 = b'z';
 const INTEGER_ZERO: &[u8] = b"a0";
 /// Smallest integer part (`A` + 26 zeros). Nothing can sort below it, so it is not a valid key.
 const SMALLEST_INTEGER: &[u8] = b"A00000000000000000000000000";
-/// Longest key before the server re-keys the list with `spread`.
+/// Longest key before the server gives the ones around it new keys.
 const MAX_LEN: usize = 64;
 /// Longest key accepted from outside. Bounds the work of `between` on untrusted input; far
 /// above `MAX_LEN`, so keys awaiting a rebalance still parse.
@@ -37,9 +37,37 @@ impl SortKey {
             (Some(low), Some(high)) if low >= high => return Err(DomainError::SortKeyOrder),
             (Some(low), Some(high)) => inside(low, high)?,
         };
+        if key.len() > MAX_PARSE_LEN {
+            return Err(DomainError::SortKeyExhausted);
+        }
         String::from_utf8(key)
             .map(Self)
             .map_err(|_| DomainError::InvalidSortKey)
+    }
+
+    /// A key for the end of a list whose last one is `last`. When nothing fits after that, it is
+    /// `last` again: the server makes room there.
+    pub fn after(last: Option<&Self>) -> Self {
+        let next = Self::between(last, None).ok();
+        next.or_else(|| last.cloned())
+            .unwrap_or_else(|| Self(String::from("a0")))
+    }
+
+    /// `n` keys between `low` and `high`, in order, each as short as halving makes it.
+    pub fn fill(
+        low: Option<&Self>,
+        high: Option<&Self>,
+        n: usize,
+    ) -> Result<Vec<Self>, DomainError> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let middle = Self::between(low, high)?;
+        let mut keys = Self::fill(low, Some(&middle), n / 2)?;
+        let rest = Self::fill(Some(&middle), high, n - n / 2 - 1)?;
+        keys.push(middle);
+        keys.extend(rest);
+        Ok(keys)
     }
 
     /// `n` short, evenly growing keys for re-keying a whole list.
@@ -52,8 +80,9 @@ impl SortKey {
         Ok(keys)
     }
 
+    /// Whether little fits beside it: it is long, or as far out as no list reaches by itself.
     pub fn needs_rebalance(&self) -> bool {
-        self.0.len() > MAX_LEN
+        self.0.len() > MAX_LEN || !self.0.starts_with(|head| ('U'..='h').contains(&head))
     }
 
     pub fn as_str(&self) -> &str {

@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -21,9 +21,8 @@ use protocol::{
 use sqlx::PgPool;
 use tokio::{
     sync::{
-        Notify, OnceCell,
+        Notify, OnceCell, Semaphore,
         broadcast::{self, error::RecvError},
-        mpsc,
     },
     time::{Instant, MissedTickBehavior},
 };
@@ -37,20 +36,35 @@ use crate::{
         self, DbError, IssueRecord, NotificationRecord, RecurringRecord, TemplateRecord,
         TimeEntryRecord, Tx, ViewRecord,
     },
-    history, insights, mail, moderation, money,
+    history, insights,
+    limit::REPORTS,
+    mail, moderation, money,
     mutate::{self, MutationError},
     presence::{Board, Limits, Move, Seen, Talk},
-    push::{self, News, PhoneRing},
+    push::{self, PhoneRing, Phones},
     status,
     view::View,
     voice::{self, Access, LiveKit, Place},
 };
 
+/// How long work that everyone's workspaces share waits for the writer of one.
+const WRITER_WAIT: Duration = Duration::from_secs(3);
+
 /// Committed batches a connection may fall behind by before it is told to reconnect.
 const LIVE_BUFFER: usize = 1024;
+/// All that is kept of the newest batches, of every workspace together, for those who are behind.
+const LIVE_BYTES: usize = 32 * 1024 * 1024;
 /// Further behind than this many changes, or than `CURSOR_MAX_AGE`, gets a snapshot.
 const SNAPSHOT_GAP: i64 = 10_000;
 const CURSOR_MAX_DAYS: i32 = 7;
+/// The same in bytes: all of it is held until it is sent.
+const SNAPSHOT_GAP_BYTES: i64 = 16 * 1024 * 1024;
+/// How many are brought up to date at once by the whole server while it reads their rows, and by
+/// one person until they have them. The others wait: after a restart everyone is back at once, so
+/// few turns make a long queue, and all of the pool's connections would leave none for writes.
+// ponytail: a count, not a sum of bytes; count bytes once one workspace outgrows some 100 MB.
+const READERS: usize = 12;
+const READERS_PER_USER: usize = 3;
 /// Change log rows older than this are pruned nightly, but each project keeps its oldest (the
 /// floor `lost_or_found_history` reads). Past `CURSOR_MAX_DAYS`, a client is snapshotted anyway.
 pub(crate) const LOG_KEEP_DAYS: i32 = 30;
@@ -78,18 +92,59 @@ pub(crate) struct Hub {
     // the thousands.
     workspaces: Mutex<HashMap<WorkspaceId, Arc<Channel>>>,
     revoked: broadcast::Sender<Uuid>,
-    sockets: Mutex<HashMap<UserId, VecDeque<OpenSocket>>>,
+    sockets: Mutex<HashMap<UserId, OpenSockets>>,
+    readers: Semaphore,
     next_socket: AtomicU64,
     /// When people set their status last.
     // ponytail: not stored, so after a restart of the server a choice made offline before wins
     // over a newer one from before the restart; a column would tell.
     chosen_ms: Mutex<HashMap<UserId, i64>>,
     /// What is committed, for phones; none when they are not notified.
-    phones: Option<mpsc::Sender<News>>,
+    phones: Option<Phones>,
     /// What carries the calls; none when this server has no voice.
     voice: Option<Arc<LiveKit>>,
     /// Whose calls are to be looked at.
     calls: Arc<Soon>,
+    recent: Arc<Recent>,
+}
+
+/// The newest batches, up to `LIVE_BYTES`. Only this keeps them: a connection that is still to send
+/// one that is gone from here has fallen behind, however many batches that is.
+#[derive(Default)]
+struct Recent(Mutex<(usize, VecDeque<Batch>)>);
+
+struct Batch {
+    bytes: usize,
+    _changes: Arc<[Change]>,
+}
+
+impl Recent {
+    fn keep(&self, changes: Arc<[Change]>) {
+        // What cannot be encoded is not sent, and the socket that tries says so.
+        let sizes = changes
+            .iter()
+            .map(|change| encode_row(&change.row).map_or(0, |row| row.len()));
+        let bytes = sizes.sum();
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (held, batches) = &mut *kept;
+        *held += bytes;
+        batches.push_back(Batch {
+            bytes,
+            _changes: changes,
+        });
+        while (*held > LIVE_BYTES && batches.len() > 1) || batches.len() > LIVE_BUFFER {
+            let Some(oldest) = batches.pop_front() else {
+                break;
+            };
+            *held -= oldest.bytes;
+        }
+    }
+}
+
+/// What one person has open.
+struct OpenSockets {
+    all: VecDeque<OpenSocket>,
+    readers: Arc<Semaphore>,
 }
 
 /// An admitted socket's id and the signal that pushes it out.
@@ -102,6 +157,8 @@ pub(crate) struct Slot {
     user: UserId,
     id: u64,
     evicted: Arc<Notify>,
+    /// Shared with the other sockets of this person.
+    readers: Arc<Semaphore>,
 }
 
 impl Drop for Slot {
@@ -112,8 +169,8 @@ impl Drop for Slot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = sockets.get_mut(&self.user) {
-            open.retain(|(id, _)| *id != self.id);
-            if open.is_empty() {
+            open.all.retain(|(id, _)| *id != self.id);
+            if open.all.is_empty() {
                 sockets.remove(&self.user);
             }
         }
@@ -125,10 +182,13 @@ type SentReport = (Option<ProjectId>, Option<i64>, ServerMessage);
 
 struct Channel {
     workspace: WorkspaceId,
-    phones: Option<mpsc::Sender<News>>,
+    phones: Option<Phones>,
+    /// How many of its batches may wait for the phones.
+    phone_share: Arc<Semaphore>,
     voice: Option<Arc<LiveKit>>,
     calls: Arc<Soon>,
-    changes: broadcast::Sender<Arc<[Change]>>,
+    recent: Arc<Recent>,
+    changes: broadcast::Sender<Weak<[Change]>>,
     write: Arc<tokio::sync::Mutex<()>>,
     presence: Board,
     /// Set once `presence` holds what is stored of people.
@@ -153,14 +213,21 @@ impl Channel {
         }
         if let Some(phones) = &self.phones
             && changes.iter().any(|change| push::may_ring(&change.row))
-            && phones
-                .try_send(News::Changes(self.workspace, Arc::clone(&changes)))
-                .is_err()
+            && !phones.tell(&self.phone_share, self.workspace, &changes)
         {
             tracing::warn!("too much waits for phones; notifications dropped");
         }
         // No receivers means no one to tell.
-        self.changes.send(changes).ok();
+        if self.changes.receiver_count() > 0 {
+            let batch = Arc::downgrade(&changes);
+            self.recent.keep(changes);
+            self.changes.send(batch).ok();
+        }
+    }
+
+    /// Makes every socket here start over, as if it had fallen behind.
+    fn resync(&self) {
+        self.changes.send(Arc::downgrade(&Arc::from([]))).ok();
     }
 }
 
@@ -191,21 +258,23 @@ impl Writer {
 
     /// After a commit that may or may not have landed: every socket here resyncs.
     pub(crate) fn resync(&self) {
-        self.channel.changes.send(Arc::from([])).ok();
+        self.channel.resync();
     }
 }
 
 impl Hub {
-    pub(crate) fn new(phones: Option<mpsc::Sender<News>>, voice: Option<Arc<LiveKit>>) -> Self {
+    pub(crate) fn new(phones: Option<Phones>, voice: Option<Arc<LiveKit>>) -> Self {
         Self {
             workspaces: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(LIVE_BUFFER).0,
             sockets: Mutex::new(HashMap::new()),
+            readers: Semaphore::new(READERS),
             next_socket: AtomicU64::new(0),
             chosen_ms: Mutex::default(),
             phones,
             voice,
             calls: Arc::default(),
+            recent: Arc::default(),
         }
     }
 
@@ -224,10 +293,13 @@ impl Hub {
             Arc::new(Notify::new()),
         );
         let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        let open = sockets.entry(user).or_default();
-        open.push_back((id, Arc::clone(&evicted)));
-        if open.len() > SOCKETS_PER_USER
-            && let Some((_, oldest)) = open.pop_front()
+        let open = sockets.entry(user).or_insert_with(|| OpenSockets {
+            all: VecDeque::new(),
+            readers: Arc::new(Semaphore::new(READERS_PER_USER)),
+        });
+        open.all.push_back((id, Arc::clone(&evicted)));
+        if open.all.len() > SOCKETS_PER_USER
+            && let Some((_, oldest)) = open.all.pop_front()
         {
             oldest.notify_one();
         }
@@ -236,6 +308,7 @@ impl Hub {
             user,
             id,
             evicted,
+            readers: Arc::clone(&open.readers),
         }
     }
 
@@ -248,8 +321,10 @@ impl Hub {
             Arc::new(Channel {
                 workspace,
                 phones: self.phones.clone(),
+                phone_share: Arc::new(Semaphore::new(push::WAITING_EACH)),
                 voice: self.voice.clone(),
                 calls: Arc::clone(&self.calls),
+                recent: Arc::clone(&self.recent),
                 changes: broadcast::channel(LIVE_BUFFER).0,
                 write: Arc::new(tokio::sync::Mutex::new(())),
                 presence: Board::new(),
@@ -265,6 +340,13 @@ impl Hub {
             channel,
             _held: held,
         }
+    }
+
+    /// `writer` for work that everyone's workspaces share: it does not wait long for one of them.
+    pub(crate) async fn writer_soon(&self, workspace: WorkspaceId) -> Result<Writer, DbError> {
+        tokio::time::timeout(WRITER_WAIT, self.writer(workspace))
+            .await
+            .map_err(|_| DbError::Busy)
     }
 
     /// Whose phone stays silent for something new in `workspace`, and who gets no email of it yet.
@@ -410,7 +492,7 @@ impl Hub {
     pub(crate) fn ring_phones(&self, workspace: WorkspaceId, rings: Vec<PhoneRing>) {
         if let Some(phones) = &self.phones
             && !rings.is_empty()
-            && phones.try_send(News::Rings(workspace, rings)).is_err()
+            && !phones.ring(workspace, rings)
         {
             tracing::warn!("too much waits for phones; rings dropped");
         }
@@ -485,6 +567,8 @@ enum SyncError {
     Socket(#[from] axum::Error),
     #[error("peer stopped reading")]
     Stalled,
+    #[error(transparent)]
+    Readers(#[from] tokio::sync::AcquireError),
 }
 
 impl From<sqlx::Error> for SyncError {
@@ -628,23 +712,23 @@ impl Connection {
         let evicted = Arc::clone(&self.slot.evicted);
         loop {
             let end = tokio::select! {
-                incoming = socket.recv() => match incoming {
-                    Some(Ok(message)) => {
-                        heard = Instant::now();
-                        self.receive(socket, &channel, message).await?
-                    }
-                    Some(Err(_)) | None => Some(End::Gone),
-                },
-                _ = heartbeat.tick() => self.beat(socket, heard).await?,
-                batch = live.recv() => match batch {
-                    Ok(batch) => self.forward(socket, &batch).await?,
-                    Err(RecvError::Lagged(_)) => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
-                    Err(RecvError::Closed) => Some(End::Gone),
-                },
+                // What others changed goes out before the next message is taken: someone who comes
+                // back with a full queue would fall behind them, and see none of it finish.
+                biased;
+                () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
                 session = revoked.recv() => match session {
                     Ok(session) if session != self.session => None,
                     Err(RecvError::Lagged(_)) if self.session_live().await? => None,
                     Ok(_) | Err(_) => Some(End::Close(CLOSE_POLICY, "signed out")),
+                },
+                _ = heartbeat.tick() => self.beat(socket, heard).await?,
+                batch = live.recv() => match batch {
+                    Ok(batch) => match batch.upgrade() {
+                        Some(batch) => self.forward(socket, &batch).await?,
+                        None => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
+                    },
+                    Err(RecvError::Lagged(_)) => Some(End::Close(CLOSE_TRY_AGAIN, "fell behind")),
+                    Err(RecvError::Closed) => Some(End::Gone),
                 },
                 seen = moves.recv() => match seen {
                     Ok(news) => {
@@ -658,7 +742,16 @@ impl Connection {
                     }
                     Err(RecvError::Closed) => Some(End::Gone),
                 },
-                () = evicted.notified() => Some(End::Close(CLOSE_TOO_MANY, "too many connections")),
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(message)) => {
+                        let end = self.receive(socket, &channel, message).await?;
+                        // The time an answer took, a whole picture on a slow line say, is not
+                        // silence of theirs.
+                        heard = Instant::now();
+                        end
+                    }
+                    Some(Err(_)) | None => Some(End::Gone),
+                },
             };
             if let Some(end) = end {
                 return Ok(end);
@@ -833,8 +926,16 @@ impl Connection {
                     send(socket, reply).await?;
                     return Ok(None);
                 }
+                let Some(_turn) = REPORTS.take(self.user).await else {
+                    return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "too many reports")));
+                };
                 let mut tx = db::begin_read(&self.pool, self.workspace).await?;
-                let reply = insights::load(&mut tx, &self.view, project).await?;
+                // They may have lost a right while they waited.
+                let view = View::load(&mut tx, self.user, Some(self.session)).await?;
+                let Some(view) = view else {
+                    return Ok(Some(End::Close(CLOSE_TRY_AGAIN, "no longer a member")));
+                };
+                let reply = insights::load(&mut tx, &view, project).await?;
                 tx.commit().await?;
                 self.reported = Some(Instant::now());
                 self.report = Some((project, self.cursor, reply.clone()));
@@ -1212,7 +1313,11 @@ impl Connection {
         if self.cursor.is_none() || seen.user == self.user {
             return Ok(());
         }
-        let viewing = seen.told(|project| self.view.sees_project(project));
+        let viewing = if self.view.sees_online(seen.user) {
+            seen.told(|project| self.view.sees_project(project))
+        } else {
+            None
+        };
         if self.told.get(&seen.user).copied() == viewing {
             return Ok(());
         }
@@ -1325,8 +1430,8 @@ impl Connection {
             }
             Err(MutationError::Db(error)) => {
                 // A failed commit may still have committed; without a publish, other sockets
-                // would skip that change. An empty batch makes every socket here resync.
-                channel.changes.send(Arc::from([])).ok();
+                // would skip that change.
+                channel.resync();
                 Err(error.into())
             }
         }
@@ -1453,6 +1558,26 @@ impl Connection {
         socket: &mut WebSocket,
         cursor: Option<i64>,
     ) -> Result<Option<End>, SyncError> {
+        let evicted = Arc::clone(&self.slot.evicted);
+        tokio::select! {
+            biased;
+            // It may read so slowly that this would take for ever.
+            () = evicted.notified() => {
+                Ok(Some(End::Close(CLOSE_TOO_MANY, "too many connections")))
+            }
+            end = self.bring_up(socket, cursor) => end,
+        }
+    }
+
+    async fn bring_up(
+        &mut self,
+        socket: &mut WebSocket,
+        cursor: Option<i64>,
+    ) -> Result<Option<End>, SyncError> {
+        let readers = Arc::clone(&self.slot.readers);
+        let _mine = readers.acquire().await?;
+        let hub = Arc::clone(&self.hub);
+        let reading = hub.readers.acquire().await?;
         let mut tx = db::begin_read(&self.pool, self.workspace).await?;
         // Same instant as the rows below, so the filter matches them exactly.
         let Some(view) = View::load(&mut tx, self.user, Some(self.session)).await? else {
@@ -1474,6 +1599,7 @@ impl Connection {
         if let Some(mut changes) = changes {
             let untold = chat::untold(&mut tx, self.user).await?;
             tx.commit().await?;
+            drop(reading);
             changes.retain(|(change, _)| match &change.row {
                 Row::ChannelRead(read) => {
                     (untold.get(&(read.channel, read.user))).is_none_or(|&told| read.up_to <= told)
@@ -1484,6 +1610,7 @@ impl Connection {
         } else {
             let rows = snapshot(&mut tx, &self.view).await?;
             tx.commit().await?;
+            drop(reading);
             send_snapshot(socket, rows, head).await?;
         }
         self.cursor = Some(head);
@@ -1508,15 +1635,16 @@ async fn resumable(tx: &mut Tx, cursor: i64, head: i64) -> Result<bool, SyncErro
     if recent != Some(true) {
         return Ok(false);
     }
-    let behind = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "behind!" FROM
-           (SELECT 1 FROM change_log WHERE sync_id > $1 LIMIT $2) gap"#,
+    let behind = sqlx::query!(
+        r#"SELECT count(*) AS "rows!", COALESCE(sum(bytes), 0)::bigint AS "bytes!" FROM
+           (SELECT octet_length(payload) AS bytes FROM change_log
+             WHERE sync_id > $1 LIMIT $2) gap"#,
         cursor,
         SNAPSHOT_GAP + 1
     )
     .fetch_one(&mut **tx)
     .await?;
-    Ok(behind <= SNAPSHOT_GAP)
+    Ok(behind.rows <= SNAPSHOT_GAP && behind.bytes <= SNAPSHOT_GAP_BYTES)
 }
 
 /// Missed changes the member may read, each with its stored (= encoded) size. `None` when one of

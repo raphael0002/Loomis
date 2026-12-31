@@ -1,0 +1,4 @@
+This is nokhwa-bindings-windows 0.4.6 (https://github.com/l1npengtul/nokhwa), Apache License 2.0,
+changed for Loomis: the camera is opened to be shared with other programs, its pictures may change
+their size meanwhile, and it is let go before Media Foundation is shut down. The changed places say
+"Loomis" in src/lib.rs.

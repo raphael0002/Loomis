@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +31,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,13 +43,13 @@ import com.loomis.mobile.ui.model.DueGroup
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.ProjectCard
 import com.loomis.mobile.ui.model.ProjectsData
-import com.loomis.mobile.ui.model.Reach
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.TasksData
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Option
@@ -93,13 +89,16 @@ internal fun TasksScreen(place: Place) {
     val head: LazyListScope.() -> Unit = {
         projects?.takeIf { it.canCreate || it.projects.isNotEmpty() }?.let { data ->
             item("switch") {
-                Switcher(data, card) {
-                    if (it != null) place.project = it
-                    place.mine = it == null
+                Row(Modifier.arrives().fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
+                    Switcher(data, card, Modifier.weight(1f)) {
+                        if (it != null) place.project = it
+                        place.mine = it == null
+                    }
+                    // From one's own tasks it opens on the project that was looked at last.
+                    if (data.projects.isNotEmpty()) PagesButton(data.projects, card?.project?.id ?: place.project)
                 }
             }
         }
-        if (card != null) item("pages") { ProjectPages(card.project.id, card.budget) }
     }
     if (mine) {
         Watch(Screen.Tasks)
@@ -107,9 +106,14 @@ internal fun TasksScreen(place: Place) {
         val tasks = held(data)
         val go = LocalGo.current
         var only by rememberSaveable { mutableStateOf<Only?>(null) }
-        return TabPage("Tasks", loaded = tasks != null && projects != null && session.loaded, list, true) {
+        var dragging by remember { mutableStateOf(false) }
+        // With no tasks there are no columns either.
+        val board = place.own == TaskView.Board && tasks?.stages?.isNotEmpty() == true
+        return TabPage("Tasks", loaded = tasks != null && projects != null && session.loaded, list, place.own, scrolls = !dragging, bottom = if (board) 0.dp else LocalBottomSpace.current) {
             head()
-            if (tasks != null) mine(tasks, only, go) { only = if (only == it) null else it }
+            item("show") { LayoutSwitch(place.own, Modifier.padding(start = 20.dp, bottom = 18.dp)) { place.own = it } }
+            if (tasks == null) return@TabPage
+            if (board) item("board") { MineBoard(tasks, list) { dragging = it } } else mine(tasks, only, go) { only = if (only == it) null else it }
         }
     }
     val fresh = place.view to chosen?.id
@@ -201,13 +205,13 @@ private fun Counts(tasks: TasksData, only: Only?, onOnly: (Only) -> Unit) {
 
 /** Whose tasks show: your own, or those of one project. A press opens the others. */
 @Composable
-private fun Switcher(data: ProjectsData, card: ProjectCard?, onChoose: (String?) -> Unit) {
+private fun Switcher(data: ProjectsData, card: ProjectCard?, modifier: Modifier, onChoose: (String?) -> Unit) {
     val go = LocalGo.current
     val colors = LoomisTheme.colors
     val me = LocalSession.current.me
     val sheets = remember { Sheets<Unit>() }
     Row(
-        Modifier.arrives().padding(start = 20.dp, end = 20.dp, bottom = 12.dp).fillMaxWidth().press({ sheets.show(Unit) }, Corners.Control, label = "Show other tasks")
+        modifier.press({ sheets.show(Unit) }, Corners.Control, label = "Show other tasks")
             .background(colors.soft, Corners.Control).heightIn(min = 64.dp).padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
@@ -232,39 +236,5 @@ private fun Switcher(data: ProjectsData, card: ProjectCard?, onChoose: (String?)
                 }
             }
         })
-    }
-}
-
-/** The other pages of a project, one tap away. */
-@Composable
-private fun ProjectPages(project: String, budget: Boolean) {
-    Watch(Screen.Plans(project))
-    val go = LocalGo.current
-    val open by LocalActions.current.loomis.openPlans.collectAsStateWithLifecycle()
-    val late = open[project]?.run { milestones + releases }?.any { it.reach == Reach.Late } == true
-    LazyRow(Modifier.arrives().fillMaxWidth().padding(bottom = 16.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { PageChip(Icons.Sprint, "Sprints") { go.sprints(project) } }
-        item { PageChip(Icons.Milestone, "Milestones", late) { go.plans(project) } }
-        item { PageChip(Icons.Timeline, "Timeline") { go.timeline(project) } }
-        item { PageChip(Icons.Folder, "Documents") { go.documents(project) } }
-        if (budget) item { PageChip(Icons.Coins, "Budget") { go.budget(project) } }
-        item { PageChip(Icons.Tick, "Triage") { go.triage(project) } }
-        item { PageChip(Icons.Copy, "Templates") { go.templates(project) } }
-        item { PageChip(Icons.GitHub, "GitHub") { go.github(project) } }
-        item { PageChip(Icons.Settings, "Settings") { go.settings(project) } }
-    }
-}
-
-@Composable
-private fun PageChip(icon: ImageVector, name: String, late: Boolean = false, onOpen: () -> Unit) {
-    val colors = LoomisTheme.colors
-    Row(
-        Modifier.press(onOpen, CircleShape).semantics { if (late) stateDescription = "One is late" }
-            .background(if (late) colors.bad.fill else colors.soft, CircleShape).heightIn(min = 48.dp).padding(start = 14.dp, end = 17.dp),
-        Arrangement.spacedBy(8.dp),
-        Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = if (late) colors.bad.text else colors.text2)
-        OneLine(name, style = type(14.5f, Medium), color = if (late) colors.bad.text else colors.text)
     }
 }

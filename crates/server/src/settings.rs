@@ -366,13 +366,12 @@ pub(crate) async fn create_workspace(
     if !can_create_workspace(&db::roles_everywhere(&mut tx, session.user).await?) {
         return Err(ApiError::Forbidden);
     }
-    let mut slug = workspace_slug(name);
+    // The tag, from the id's random end, is there whether or not another workspace has the name:
+    // its absence would tell.
+    let slug = workspace_slug(name);
+    let slug = format!("{slug}-{:06x}", id.as_uuid().as_u128() & 0xff_ffff);
     if !db::create_workspace(&mut tx, id, name, &slug, session.user).await? {
-        // Another workspace has it: a tag from the id's random end sets this one apart.
-        slug = format!("{slug}-{:06x}", id.as_uuid().as_u128() & 0xff_ffff);
-        if !db::create_workspace(&mut tx, id, name, &slug, session.user).await? {
-            return Err(DbError::Conflict.into());
-        }
+        return Err(DbError::Conflict.into());
     }
     sqlx::query!(
         "UPDATE workspaces SET look = $1 WHERE id = $2",
@@ -389,5 +388,6 @@ pub(crate) async fn create_workspace(
         role: WorkspaceRole::Owner,
         picture: None,
         look: new.look,
+        needs: None,
     }))
 }

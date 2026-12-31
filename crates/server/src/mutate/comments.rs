@@ -2,7 +2,7 @@
 //! is decided by `domain::can`, `can_edit_comment` and `can_delete_comment`.
 use domain::{
     Action, Actor, CommentId, IssueId, ProjectId, Reaction, UserId, Visibility, can,
-    can_delete_comment, can_edit_comment, comment_body, mention_handles,
+    can_delete_comment, can_edit_comment, can_restore_comment, comment_body, mention_handles,
 };
 use protocol::{CommentRow, IssueRow, Op, ReactionRow, RejectCode, Row};
 use uuid::Uuid;
@@ -159,6 +159,8 @@ impl Write {
         .await?;
         let row = CommentRow::from(record);
         self.notify_mentions(&row, visibility).await?;
+        self.forget(found.project, "comment", &[id.as_uuid()])
+            .await?;
         self.log(found.project, Row::Comment(row), id.as_uuid(), "update")
             .await
     }
@@ -174,6 +176,22 @@ impl Write {
         if !can_delete_comment(&actor, found.author) {
             return Err(reject(RejectCode::Forbidden));
         }
+        if found.archived && !archived {
+            // Nothing else changes a deleted comment, so its last change is the deletion.
+            let deleter = sqlx::query_scalar!(
+                "SELECT actor_id FROM change_log \
+                 WHERE project_id = $1 AND entity = 'comment' AND entity_id = $2 \
+                 ORDER BY sync_id DESC LIMIT 1",
+                found.project.as_uuid(),
+                id.as_uuid()
+            )
+            .fetch_optional(&mut *self.tx)
+            .await?;
+            let deleter = deleter.flatten().map(UserId::from_uuid);
+            if !can_restore_comment(&actor, found.author, deleter) {
+                return Err(reject(RejectCode::Forbidden));
+            }
+        }
         let record = sqlx::query_as!(
             CommentRecord,
             r#"UPDATE comments SET archived_at = CASE WHEN $2 THEN COALESCE(archived_at, now()) END
@@ -187,6 +205,8 @@ impl Write {
         .fetch_one(&mut *self.tx)
         .await?;
         let row = CommentRow::from(record);
+        self.forget(found.project, "comment", &[id.as_uuid()])
+            .await?;
         self.log(found.project, Row::Comment(row), id.as_uuid(), "update")
             .await?;
         if archived {

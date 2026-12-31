@@ -59,6 +59,11 @@ impl Desk {
                 path,
                 format,
             } => self.import(id, project, &path, &format),
+            Setup::SecondStep => self.second_step(id),
+            Setup::BeginSecondStep => self.begin_second_step(id),
+            Setup::PassSecondStep { code } => self.pass_second_step(id, code),
+            Setup::EndSecondStep { code } => self.end_second_step(id, code),
+            Setup::SignInAgain => return Some(self.sign_in_again()),
             other => return Some(self.set_up(other)),
         };
         asked.err().map(Err)
@@ -213,7 +218,7 @@ fn signed_in_on(row: SessionRow) -> SignedInOn {
     }
 }
 
-fn failed(what: &str, error: &AuthError) -> String {
+pub(super) fn failed(what: &str, error: &AuthError) -> String {
     let why = match error {
         AuthError::Server(401) => "your sign-in had to be renewed. Try again",
         AuthError::Server(403) => "your role does not allow it",

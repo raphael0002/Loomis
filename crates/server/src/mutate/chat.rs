@@ -1,11 +1,11 @@
 //! Chat writes: channels, who is in them, messages and what people do with them. Who may do what
 //! is decided by `domain`.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX, IssueId,
-    MAIL_AFTER_MINUTES, MENTIONS_MAX, MessageId, NotificationId, Notify, PINS_MAX,
-    REACTIONS_PER_MESSAGE_MAX, RingsFrom, Room, Shout, UserId, Writers, can_add_to_channel,
-    can_create_channel, can_delete_message, can_edit_message, can_have_voice, can_manage_channel,
-    can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
+    AttachmentId, ChannelId, ChannelKind, DELETED_MESSAGE_DAYS, FILES_PER_MESSAGE_MAX,
+    FORWARDS_MAX, IssueId, MAIL_AFTER_MINUTES, MENTIONS_MAX, MessageId, NotificationId, Notify,
+    PINS_MAX, REACTIONS_PER_MESSAGE_MAX, RingsFrom, Room, Shout, UserId, Writers,
+    can_add_to_channel, can_create_channel, can_delete_message, can_edit_message, can_have_voice,
+    can_manage_channel, can_mark_message, can_mute, can_open_direct, can_post, can_read_channel,
     can_remove_from_channel, can_reply, can_restore_message, can_shout, channel_name,
     channel_topic, custom_emoji, direct_channel, is_direct, message_emoji, message_text,
 };
@@ -266,6 +266,25 @@ impl Write {
         for &user in people {
             self.log_channel_member(joined(id, user)).await?;
         }
+        self.audit_added(id, people).await
+    }
+
+    /// Writes down whom the actor let into a channel that not everybody reads.
+    async fn audit_added(
+        &mut self,
+        channel: ChannelId,
+        people: &[UserId],
+    ) -> Result<(), MutationError> {
+        let place = self.channel(channel).await?;
+        if !matches!(place.room.kind, ChannelKind::Private | ChannelKind::Client) {
+            return Ok(());
+        }
+        let me = self.actor.user;
+        for &user in people.iter().filter(|user| **user != me) {
+            let (member, _) = self.member(user).await?;
+            let what = format!("Added {} to {}", member.name, place.called());
+            self.audit(Kind::Member, &what).await?;
+        }
         Ok(())
     }
 
@@ -406,6 +425,9 @@ impl Write {
         let Some(up_to) = read else {
             return self.already_so(channel.as_uuid()).await;
         };
+        if user != self.actor.user {
+            self.audit_added(channel, &[user]).await?;
+        }
         self.log_channel_member(joined(channel, user)).await?;
         self.log_read(channel, up_to, user, false).await?;
         self.log_notify(channel, user).await
@@ -695,7 +717,13 @@ impl Write {
             if said.deleter.is_some() {
                 return Err(reject(RejectCode::NotFound));
             }
-            if said.event.is_some() {
+            let passed_on = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "count!" FROM messages WHERE shared_id = $1"#,
+                share.as_uuid()
+            )
+            .fetch_one(&mut *self.tx)
+            .await?;
+            if said.event.is_some() || passed_on >= FORWARDS_MAX {
                 return Err(reject(RejectCode::Invalid));
             }
         }

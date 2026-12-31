@@ -2,8 +2,11 @@
 //! password, the sign-in client secrets, the Firebase key and `LiveKit`'s secret.
 use std::{net::SocketAddr, path::PathBuf};
 
+use reqwest::Url;
+
 use crate::{
     auth::{AccountSheet, OidcProvider},
+    files::SpaceLimits,
     push::Firebase,
     voice::LiveKit,
 };
@@ -31,6 +34,11 @@ pub struct Config {
     /// The folder for what is in files, `LOOMIS_FILES_DIR`; without it they are kept in the
     /// database.
     pub files_dir: Option<PathBuf>,
+    /// How much files may take: `LOOMIS_WORKSPACE_GB` and `LOOMIS_DATABASE_GB`.
+    pub file_limits: SpaceLimits,
+    /// `LOOMIS_SECRET_KEY`: encrypts what makes people's six-digit codes. Without it no workspace
+    /// can ask for a second step.
+    pub secret_key: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +59,27 @@ impl Config {
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         // systemd env files list every key; a blank one means "not set", not "set to nothing".
         let get = |key: &str| lookup(key).filter(|value| !value.is_empty());
+        let gigabytes = |key: &'static str| {
+            let read = |value: String| {
+                (value.parse::<i64>().ok())
+                    .filter(|size| *size > 0)
+                    .and_then(|size| size.checked_mul(1024 * 1024 * 1024))
+                    .ok_or(ConfigError::Invalid(key))
+            };
+            get(key).map(read).transpose()
+        };
         if get("RESEND_API_KEY").is_some() && get("LOOMIS_PUBLIC_URL").is_none() {
             tracing::warn!("LOOMIS_PUBLIC_URL is not set: invite links in mail will not open");
+        }
+        let origin = get("LOOMIS_PUBLIC_URL")
+            .and_then(|url| Url::parse(&url).ok())
+            .filter(|url| matches!(url.scheme(), "https" | "http"))
+            .map(|url| url.origin().ascii_serialization());
+        if origin.is_none() {
+            tracing::warn!(
+                "LOOMIS_PUBLIC_URL is not an address such as https://loomis.example.com: \
+                 sign-ins that another server passes on are not told apart"
+            );
         }
         let database_url = get("DATABASE_URL").ok_or(ConfigError::Missing("DATABASE_URL"))?;
         let listen: SocketAddr = get("LOOMIS_LISTEN")
@@ -99,24 +126,6 @@ impl Config {
                 Firebase::from_key(&key).ok_or(ConfigError::Invalid("FIREBASE_SERVICE_ACCOUNT"))
             })
             .transpose()?;
-        let livekit = [
-            "LIVEKIT_URL",
-            "LIVEKIT_API_URL",
-            "LIVEKIT_KEY",
-            "LIVEKIT_SECRET",
-        ]
-        .map(get);
-        let livekit = match livekit {
-            [Some(url), Some(api), Some(key), Some(secret)] => Some(
-                LiveKit::new(&url, &api, key, secret)
-                    .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))?,
-            ),
-            [None, None, None, None] => None,
-            _ => {
-                tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
-                None
-            }
-        };
         #[cfg(feature = "dev-oidc")]
         let google = match get("DEV_OIDC_URL") {
             Some(url) if google.is_none() && listen.ip().is_loopback() => {
@@ -128,16 +137,44 @@ impl Config {
             Some(_) => return Err(ConfigError::Invalid("DEV_OIDC_URL")),
             None => google,
         };
+        let here = |provider| OidcProvider {
+            origin: origin.clone(),
+            ..provider
+        };
         Ok(Self {
             database_url,
             listen,
-            google,
-            microsoft,
-            github,
+            google: google.map(here),
+            microsoft: microsoft.map(here),
+            github: github.map(here),
             firebase,
-            livekit,
+            livekit: livekit(get)?,
             files_dir: get("LOOMIS_FILES_DIR").map(PathBuf::from),
+            file_limits: SpaceLimits {
+                workspace: gigabytes("LOOMIS_WORKSPACE_GB")?,
+                database: gigabytes("LOOMIS_DATABASE_GB")?,
+            },
+            secret_key: get("LOOMIS_SECRET_KEY"),
         })
+    }
+}
+
+fn livekit(get: impl Fn(&str) -> Option<String>) -> Result<Option<LiveKit>, ConfigError> {
+    let settings = [
+        "LIVEKIT_URL",
+        "LIVEKIT_API_URL",
+        "LIVEKIT_KEY",
+        "LIVEKIT_SECRET",
+    ];
+    match settings.map(get) {
+        [Some(url), Some(api), Some(key), Some(secret)] => LiveKit::new(&url, &api, key, secret)
+            .ok_or(ConfigError::Invalid("LIVEKIT_URL or LIVEKIT_API_URL"))
+            .map(Some),
+        [None, None, None, None] => Ok(None),
+        _ => {
+            tracing::warn!("not every LIVEKIT setting is set: there are no voice channels");
+            Ok(None)
+        }
     }
 }
 

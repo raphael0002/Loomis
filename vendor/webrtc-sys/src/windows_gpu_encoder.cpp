@@ -384,7 +384,7 @@ ComPtr<ID3D11Texture2D> GpuH264Encoder::Texture(
     return there->texture();
   }
   const RECT whole = {0, 0, there->width(), there->height()};
-  return scaler_->Scale(there->texture(), 0, whole, width_, height_);
+  return scaler_->Scale(there->texture(), whole, width_, height_);
 }
 
 int32_t GpuH264Encoder::Encode(const webrtc::VideoFrame& frame,

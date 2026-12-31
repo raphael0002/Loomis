@@ -161,6 +161,8 @@ pub const DEFAULT_STATES: [DefaultState; 6] = [
 
 /// Longest issue title, in characters; the database checks the same limit.
 pub const TITLE_MAX: usize = 500;
+/// The longest description of a task, or of a template for one, in characters.
+pub const DESCRIPTION_MAX: usize = 200_000;
 
 /// `raw` without surrounding space, if it can be an issue title.
 pub fn issue_title(raw: &str) -> Result<&str, DomainError> {

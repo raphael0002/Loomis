@@ -7,10 +7,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain::{AttachmentId, ImportFormat, PictureId, ProjectId, UserId, WorkspaceId};
 use protocol::{
     ApiTokenRow, AttachmentLink, AuditPage, AuditQuery, AuthConfig, EmailChoices, ImportDone,
-    ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MadeApiToken, Me, ModerateCall,
-    MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider, PushDevice,
-    RefreshRequest, SessionRow, ShowInCall, SignInNumber, SignInRequest, StatementRequest, Tokens,
-    VoicePass,
+    ImportRequest, InviteLink, InviteLinkChange, JoinVoice, MEANT, Made, MadeApiToken, Me,
+    ModerateCall, MyWorkspace, NewApiToken, NewWorkspace, PeopleReport, PersonReport, Provider,
+    PushDevice, RefreshRequest, SecondStep, SecondStepCode, SecondStepCodes, SecondStepSecret,
+    SessionRow, ShowInCall, SignInNumber, SignInRequest, StatementRequest, Tokens, VoicePass,
+    meant_for,
 };
 use reqwest::{
     StatusCode, Url,
@@ -49,6 +50,13 @@ const UPLOAD_TRIES: u32 = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: usize = 8 * 1024;
 
+/// What Google's account sheet is asked with, and [`Made`] to go with the statement it gives.
+pub struct Sheet {
+    pub client_id: String,
+    pub nonce: String,
+    pub made: Made,
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
@@ -60,6 +68,12 @@ pub enum AuthError {
     Denied(String),
     #[error("sign-in timed out")]
     Timeout,
+    #[error(
+        "the server is meant to be reached at another address. Ask who runs it for the right one"
+    )]
+    OtherAddress,
+    #[error("the server names a page that is not {0}'s")]
+    WrongPage(&'static str),
     #[error("the server address must be https (plain http only for this machine)")]
     BadUrl,
     #[error("browser or loopback listener: {0}")]
@@ -100,8 +114,7 @@ impl Auth {
     /// replayed to another host.
     pub fn new(server: &str) -> Result<Self, AuthError> {
         let mut server = Url::parse(server).map_err(|_| AuthError::BadUrl)?;
-        let local = matches!(server.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        if !(server.scheme() == "https" || server.scheme() == "http" && local) {
+        if !(server.scheme() == "https" || server.scheme() == "http" && is_local(&server)) {
             return Err(AuthError::BadUrl);
         }
         // `join` replaces the last path segment unless the base ends in a slash.
@@ -163,6 +176,7 @@ impl Auth {
         open_browser: impl FnOnce(&str) -> io::Result<()>,
     ) -> Result<(Tokens, Me), AuthError> {
         let config = self.config(provider).await?;
+        let page = self.page(&config)?;
         // GitHub matches its callback as an exact string, so the server says which one: the
         // client listens on its port and sends it unchanged. Others take any loopback port.
         let (listener, redirect_uri) = if let Some(uri) = &config.redirect {
@@ -179,14 +193,16 @@ impl Auth {
             );
             (listener, uri)
         };
-        let (verifier, state, nonce) = (random_secret()?, random_secret()?, random_secret()?);
+        let (seed, state, nonce) = (random_secret()?, random_secret()?, random_secret()?);
+        let verifier = self.meant(&seed, "");
         let url = authorize_url(
+            page,
             &config,
             &redirect_uri,
             &challenge(&verifier),
             &state,
             &nonce,
-        )?;
+        );
         open_browser(url.as_str())?;
         let (code, tell) =
             wait_for_callback(&listener, &state, CALLBACK_TIMEOUT, ANSWER_WITHIN).await?;
@@ -197,6 +213,7 @@ impl Auth {
             redirect_uri,
             nonce,
             device_name: device_name.into(),
+            seed: Some(seed),
         };
         let signed = self.redeem("auth/sign-in", &request).await;
         // A page that waited too long has answered already.
@@ -204,26 +221,36 @@ impl Auth {
         signed
     }
 
-    /// What Google's account sheet on Android needs to sign in to this server: whom the statement is
-    /// for and the one-time number it has to hold. None when this server cannot take one.
-    pub async fn google_sheet(&self) -> Result<Option<(String, String)>, AuthError> {
+    /// What Google's account sheet on Android needs to sign in to this server. None when this server
+    /// cannot take a statement, or not one that is good for it alone.
+    pub async fn google_sheet(&self) -> Result<Option<Sheet>, AuthError> {
         let config = self.config(Provider::Google).await?;
-        let Some(client_id) = config.app_client_id else {
+        let Some(client_id) = config.app_client_id.filter(|_| config.bound) else {
             return Ok(None);
         };
         let number: SignInNumber = self.post("auth/google/number", &()).await?;
-        Ok(Some((client_id, number.nonce)))
+        let made = Made {
+            seed: random_secret()?,
+            number: number.nonce,
+        };
+        Ok(Some(Sheet {
+            client_id,
+            nonce: self.meant(&made.seed, &made.number),
+            made,
+        }))
     }
 
     /// Signs in with the statement that sheet gave.
     pub async fn sign_in_with_statement(
         &self,
         id_token: String,
+        made: Made,
         device_name: &str,
     ) -> Result<(Tokens, Me), AuthError> {
         let request = StatementRequest {
             id_token,
             device_name: device_name.into(),
+            made: Some(made),
         };
         self.redeem("auth/google", &request).await
     }
@@ -244,6 +271,7 @@ impl Auth {
                 {
                     tokio::time::sleep(REDEEM_PAUSE).await;
                 }
+                Err(AuthError::Server(421)) => return Err(AuthError::OtherAddress),
                 answer => break answer?,
             }
         };
@@ -721,6 +749,40 @@ impl Auth {
         check(request.send().await?).map(drop)
     }
 
+    /// Whether the caller has a second step, and whether this sign-in passed it.
+    pub async fn second_step(&self, access_token: &str) -> Result<SecondStep, AuthError> {
+        let url = self.url("auth/second-step")?;
+        let response = self.http.get(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// What an app that makes codes is given. It counts from the first right code on.
+    pub async fn begin_second_step(
+        &self,
+        access_token: &str,
+    ) -> Result<SecondStepSecret, AuthError> {
+        let url = self.url("auth/second-step")?;
+        let response = self.http.post(url).bearer_auth(access_token).send().await?;
+        Ok(check(response)?.json().await?)
+    }
+
+    /// Passes the second step with `code`; the first right one of all brings the spare codes.
+    pub async fn pass_second_step(
+        &self,
+        access_token: &str,
+        code: &str,
+    ) -> Result<SecondStepCodes, AuthError> {
+        let request = self.http.put(self.url("auth/second-step")?);
+        let request = request.bearer_auth(access_token).json(&typed(code));
+        Ok(check(request.send().await?)?.json().await?)
+    }
+
+    pub async fn end_second_step(&self, access_token: &str, code: &str) -> Result<(), AuthError> {
+        let request = self.http.delete(self.url("auth/second-step")?);
+        let request = request.bearer_auth(access_token).json(&typed(code));
+        check(request.send().await?).map(drop)
+    }
+
     /// The link where people of the company ask to join.
     pub async fn invite_link(
         &self,
@@ -833,6 +895,31 @@ impl Auth {
     pub(crate) fn url(&self, path: &str) -> Result<Url, AuthError> {
         self.server.join(path).map_err(|_| AuthError::BadUrl)
     }
+
+    /// A secret that is of use to this server alone, see [`protocol::meant_for`].
+    fn meant(&self, seed: &str, number: &str) -> String {
+        let origin = self.server.origin().ascii_serialization();
+        MEANT.to_owned() + &challenge(&meant_for(seed, &origin, number))
+    }
+
+    /// The page to sign in on. A server far away says who signs people in, not where: from a page
+    /// of its own it could go on to the real one with a sign-in that is not meant for it.
+    fn page(&self, config: &AuthConfig) -> Result<Url, AuthError> {
+        let mut page = Url::parse(&config.authorize_url).map_err(|_| AuthError::BadUrl)?;
+        page.set_query(None);
+        let host = match config.provider {
+            Provider::Google => "accounts.google.com",
+            Provider::Microsoft => "login.microsoftonline.com",
+            Provider::GitHub => "github.com",
+        };
+        let real =
+            page.scheme() == "https" && page.port().is_none() && page.host_str() == Some(host);
+        if real || is_local(&self.server) {
+            Ok(page)
+        } else {
+            Err(AuthError::WrongPage(config.provider.name()))
+        }
+    }
 }
 
 /// The media type a file name suggests; the server stores it only as a download hint.
@@ -854,6 +941,13 @@ pub(crate) fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// A code as somebody typed it.
+fn typed(code: &str) -> SecondStepCode {
+    SecondStepCode {
+        code: protocol::Secret::new(code.to_owned()),
+    }
+}
+
 fn check(response: reqwest::Response) -> Result<reqwest::Response, AuthError> {
     let status = response.status();
     if status.is_success() {
@@ -870,19 +964,23 @@ pub fn random_secret() -> Result<String, AuthError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+fn is_local(url: &Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
 /// PKCE S256: base64url(SHA-256(verifier)).
 pub(crate) fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 pub(crate) fn authorize_url(
+    mut url: Url,
     config: &AuthConfig,
     redirect_uri: &str,
     challenge: &str,
     state: &str,
     nonce: &str,
-) -> Result<Url, AuthError> {
-    let mut url = Url::parse(&config.authorize_url).map_err(|_| AuthError::BadUrl)?;
+) -> Url {
     let github = config.provider == Provider::GitHub;
     let mut pairs = url.query_pairs_mut();
     pairs
@@ -902,7 +1000,7 @@ pub(crate) fn authorize_url(
             .append_pair("prompt", "select_account");
     }
     drop(pairs);
-    Ok(url)
+    url
 }
 
 /// Waits for the browser to deliver the code. Each connection is served on its own task with a

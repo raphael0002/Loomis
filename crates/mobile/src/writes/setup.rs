@@ -2,9 +2,10 @@
 //! posts there.
 use client::{Model, random_secret, time_zones};
 use domain::{
-    Actor, Currency, JOB_TITLE_MAX, NAME_MAX, WEEK_MINUTES_MAX, WORKSPACE_NAME_MAX, WebhookId,
-    can_keep_only, can_run_workspace, check_work_week, day_off_name, hook_url, job_title,
-    member_name, parse_hours, valid_idle_days, valid_usual_day, workspace_name,
+    Actor, Currency, EMAIL_DOMAINS_MAX, JOB_TITLE_MAX, MembershipStatus, NAME_MAX,
+    WEEK_MINUTES_MAX, WORKSPACE_NAME_MAX, WebhookId, WorkspaceRole, address_opens, can_keep_only,
+    can_run_workspace, check_work_week, day_off_name, email_domains, hook_url, job_title,
+    member_name, parse_hours, valid_idle_days, valid_session_days, valid_usual_day, workspace_name,
 };
 use protocol::{Op, Secret, WorkspaceRow};
 use uuid::Uuid;
@@ -169,6 +170,10 @@ fn run(model: &Model, call: Setup) -> Result<Vec<Op>, String> {
             }
         }
         call @ (Setup::SetSignIn { .. } | Setup::SetIdle { .. }) => security(row, &call)?,
+        call @ (Setup::SetSessionDays { .. }
+        | Setup::SetDomains { .. }
+        | Setup::AskSecondStep { .. }) => entry(model, row, call)?,
+        Setup::SignEverybodyOut => Op::SignEverybodyOut,
         _ => return Err(NOT_ALLOWED.into()),
     };
     Ok(vec![op])
@@ -196,8 +201,70 @@ fn security(row: &WorkspaceRow, call: &Setup) -> Result<Op, String> {
     })
 }
 
+/// The write holds all three rules, so those that stay are read from `row`.
+fn entry(model: &Model, row: &WorkspaceRow, call: Setup) -> Result<Op, String> {
+    let mut domains = row.email_domains.clone();
+    let (mut session_days, mut second_step) = (row.session_days, row.second_step);
+    match call {
+        Setup::SetSessionDays { days } if valid_session_days(days) => session_days = days,
+        Setup::SetDomains { text } => {
+            domains = named_domains(&text)?;
+            let left_out = model.members().filter(|one| {
+                one.status == MembershipStatus::Active
+                    && (one.user == model.me() || one.role == WorkspaceRole::Owner)
+                    && !one.email.is_empty()
+                    && !address_opens(&domains, &one.email)
+            });
+            // Themself first: that is what they can judge.
+            if let Some(one) = left_out.min_by_key(|one| (one.user != model.me(), one.user)) {
+                return Err(if one.user == model.me() {
+                    format!(
+                        "You could not get in yourself: your address is {}.",
+                        one.email
+                    )
+                } else {
+                    format!(
+                        "{} owns this workspace and could not get in: their address is {}.",
+                        one.name, one.email
+                    )
+                });
+            }
+        }
+        Setup::AskSecondStep { on } => second_step = on,
+        _ => return Err(UNEXPECTED.into()),
+    }
+    Ok(Op::SetEntryRules {
+        email_domains: domains,
+        session_days,
+        second_step,
+    })
+}
+
+/// The domains in `text`, split by commas or spaces.
+fn named_domains(text: &str) -> Result<Vec<String>, String> {
+    let named = text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace());
+    let named: Vec<_> = (named.filter(|one| !one.is_empty()))
+        .map(str::to_owned)
+        .collect();
+    email_domains(&named).map_err(|_| {
+        let wrong = named
+            .iter()
+            .find(|one| email_domains(std::slice::from_ref(*one)).is_err());
+        match wrong {
+            Some(one) => format!(
+                "\u{201c}{one}\u{201d} cannot be used. Type a domain that only your company has, \
+                 such as acme.com."
+            ),
+            None => format!("Name at most {EMAIL_DOMAINS_MAX} domains."),
+        }
+    })
+}
+
 /// `name` as a workspace can be called.
 pub(crate) fn checked_name(name: &str) -> Result<&str, String> {
     workspace_name(name)
         .map_err(|_| format!("A workspace name is 1 to {WORKSPACE_NAME_MAX} characters."))
 }
+
+#[cfg(test)]
+mod tests;

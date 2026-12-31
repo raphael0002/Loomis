@@ -27,6 +27,7 @@ pub(crate) enum SourceType {
 pub(crate) struct DesktopCapturerOptions {
     source_type: SourceType,
     include_cursor: bool,
+    allow_gpu: bool,
     #[cfg(target_os = "macos")]
     allow_sck_system_picker: bool,
 }
@@ -36,6 +37,7 @@ impl Default for DesktopCapturerOptions {
         Self {
             source_type: SourceType::Screen,
             include_cursor: false,
+            allow_gpu: true,
             #[cfg(target_os = "macos")]
             allow_sck_system_picker: true,
         }
@@ -49,6 +51,11 @@ impl DesktopCapturerOptions {
 
     pub(crate) fn with_cursor(mut self, include: bool) -> Self {
         self.include_cursor = include;
+        self
+    }
+
+    pub(crate) fn with_gpu(mut self, allow: bool) -> Self {
+        self.allow_gpu = allow;
         self
     }
 
@@ -68,6 +75,7 @@ impl DesktopCapturerOptions {
         let sys_handle = sys_dc::ffi::DesktopCapturerOptions {
             source_type,
             include_cursor: self.include_cursor,
+            allow_gpu: self.allow_gpu,
             allow_sck_system_picker: {
                 #[cfg(target_os = "macos")]
                 {

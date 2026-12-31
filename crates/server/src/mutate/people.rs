@@ -1,13 +1,18 @@
 //! Roles, teams, invitations, suspending members and project roles. Who may do what is decided
 //! by `domain`; each change of access is written to the audit log with it.
+use std::collections::HashSet;
+
 use domain::{
-    Action, Held, INVITE_DAYS, InvitationId, MembershipStatus, Permission, ProjectId, ProjectRole,
-    ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleId, RoleKind, UserId, WEEK_MINUTES_MAX, can,
-    can_change_role, can_invite, can_invite_as, can_manage_member, can_save_role, can_set_lead,
+    Action, Actor, Held, INVITE_DAYS, INVITE_PROJECTS_MAX, InvitationId, MembershipStatus,
+    Permission, ProjectId, ProjectRole, ROLE_NAME_MAX, ROLE_TEXT_MAX, Rights, RoleId, RoleKind,
+    UserId, WEEK_MINUTES_MAX, WebhookId, address_opens, can, can_change_role, can_invite,
+    can_invite_as, can_manage_member, can_reset_second_step, can_save_role, can_set_lead,
     can_set_project_role, can_set_week_hours, duration_text, finance_denied, invite_email,
     job_title, member_name, moderation_reason, project_role_for, valid_usual_day,
 };
-use protocol::{InvitationState, MemberRow, Op, ProjectMemberRow, RejectCode, RoleRow, Row};
+use protocol::{
+    InvitationRow, InvitationState, MemberRow, Op, ProjectMemberRow, RejectCode, RoleRow, Row,
+};
 
 use uuid::Uuid;
 
@@ -15,7 +20,7 @@ use super::{MutationError, Write, reject, visibility_only};
 use crate::{
     audit::{self, Kind},
     db::{self, DbError},
-    invite::{self, Invitation},
+    invite::{self, INVITES_A_DAY, Invitation},
     moderation,
 };
 
@@ -75,6 +80,7 @@ impl Write {
                 reason,
             } => self.suspend(user, archived, &reason).await,
             Op::SignOutMember { user } => self.sign_out_member(user).await,
+            Op::ResetSecondStep { user } => self.reset_second_step(user).await,
             Op::SetProfile {
                 name,
                 title,
@@ -191,7 +197,7 @@ impl Write {
             let user = member.user;
             self.log_in(None, Row::Member(member), user.as_uuid())
                 .await?;
-            self.recheck_invitations(user).await?;
+            self.recheck(user).await?;
         }
         Ok(())
     }
@@ -218,7 +224,7 @@ impl Write {
         if new.kind.guest() {
             self.end_leading(user).await?;
         }
-        self.recheck_invitations(user).await?;
+        self.recheck(user).await?;
         let what = format!(
             "Changed {} from {} to {}",
             member.name, current.name, new.name
@@ -292,20 +298,29 @@ impl Write {
         projects: &[ProjectId],
     ) -> Result<(), MutationError> {
         let email = invite_email(email).map_err(|_| reject(RejectCode::Invalid))?;
+        let projects: HashSet<_> = projects.iter().copied().collect();
+        let projects: Vec<_> = projects.into_iter().collect();
+        if projects.len() > INVITE_PROJECTS_MAX {
+            return Err(reject(RejectCode::Invalid));
+        }
         if !can_invite_as(&self.actor, &held(role)) {
             return Err(reject(RejectCode::Forbidden));
         }
-        for &project in projects {
-            let (actor, visibility) = self.in_project(project).await?;
-            if !can(&actor, Action::ManageProject, &visibility_only(visibility)) {
-                return Err(reject(RejectCode::Forbidden));
-            }
+        for &project in &projects {
+            self.may_manage(project).await?;
+        }
+        let only = db::workspace_row(&mut self.tx).await?.email_domains;
+        if !address_opens(&only, &email) {
+            return Err(reject(RejectCode::Invalid));
+        }
+        if invite::made_today(&mut self.tx).await? >= INVITES_A_DAY {
+            return Err(reject(RejectCode::Invalid));
         }
         let new = Invitation {
             id,
             email: &email,
             role: role.id,
-            projects,
+            projects: &projects,
             by: Some(self.actor.user),
         };
         let changed = invite::create(&mut self.tx, self.workspace, &new).await?;
@@ -317,8 +332,17 @@ impl Write {
         Ok(())
     }
 
-    /// The address of invitation `id`, if nobody accepted it yet and the actor may act on it.
+    /// The address of invitation `id`, if the actor could send it now.
     async fn waiting(&mut self, id: InvitationId) -> Result<String, MutationError> {
+        let found = self.reachable(id).await?;
+        for &project in &found.projects {
+            self.may_manage(project).await?;
+        }
+        Ok(found.email)
+    }
+
+    /// Invitation `id`, if nobody accepted it yet and the actor may act on its role.
+    async fn reachable(&mut self, id: InvitationId) -> Result<InvitationRow, MutationError> {
         let found = db::invitation_rows(&mut self.tx, Some(id))
             .await?
             .pop()
@@ -330,11 +354,14 @@ impl Write {
         if found.state == InvitationState::Accepted {
             return Err(reject(RejectCode::Conflict));
         }
-        Ok(found.email)
+        Ok(found)
     }
 
     async fn resend(&mut self, id: InvitationId) -> Result<(), MutationError> {
         let email = self.waiting(id).await?;
+        if invite::mailed_often(&mut self.tx, &email).await? {
+            return Err(reject(RejectCode::Conflict));
+        }
         let token = invite::new_token()?;
         let renewed = sqlx::query!(
             "UPDATE invitations SET token_hash = $2, \
@@ -357,7 +384,11 @@ impl Write {
     }
 
     async fn cancel(&mut self, id: InvitationId, cancelled: bool) -> Result<(), MutationError> {
-        let email = self.waiting(id).await?;
+        let email = if cancelled {
+            self.reachable(id).await?.email
+        } else {
+            self.waiting(id).await?
+        };
         if !cancelled && moderation::is_banned(&mut self.tx, &email).await? {
             return Err(reject(RejectCode::Conflict));
         }
@@ -426,7 +457,7 @@ impl Write {
         .execute(&mut *self.tx)
         .await?;
         self.end_sessions(user).await?;
-        self.recheck_invitations(user).await
+        self.recheck(user).await
     }
 
     /// Cancels the invitations that wait for `email`.
@@ -444,10 +475,75 @@ impl Write {
         Ok(())
     }
 
+    /// Whether `sender`, who may be out of the project by now, still manages `project`.
+    async fn still_manages(
+        &mut self,
+        sender: &Actor,
+        project: ProjectId,
+    ) -> Result<bool, MutationError> {
+        let found = sqlx::query!(
+            r#"SELECT p.visibility, pm.role AS "role?" FROM projects p
+               LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
+               WHERE p.id = $1"#,
+            project.as_uuid(),
+            sender.user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let sender = Actor {
+            project_role: found.role.as_deref().map(db::project_role).transpose()?,
+            ..*sender
+        };
+        let target = visibility_only(db::visibility(&found.visibility)?);
+        Ok(can(&sender, Action::ViewProject, &target)
+            && can(&sender, Action::ManageProject, &target))
+    }
+
+    /// Ends what `user` set up and could not set up any more: invitations that wait, and hooks that
+    /// tell another service about a project. Who knows the secret of a GitHub connection is written
+    /// down, as ending that would stop the project's work.
+    async fn recheck(&mut self, user: UserId) -> Result<(), MutationError> {
+        self.recheck_invitations(user).await?;
+        let Some((sender, _)) = db::actor(&mut self.tx, user).await? else {
+            return Ok(());
+        };
+        let hooks = sqlx::query!(
+            "SELECT id, project_id FROM webhooks WHERE created_by = $1 AND archived_at IS NULL",
+            user.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for hook in hooks {
+            let project = ProjectId::from_uuid(hook.project_id);
+            if !self.still_manages(&sender, project).await? {
+                self.turn_hook(WebhookId::from_uuid(hook.id), true).await?;
+            }
+        }
+        let repos = sqlx::query!(
+            "SELECT project_id, full_name FROM github_repos WHERE created_by = $1 AND workspace_id = $2 AND archived_at IS NULL",
+            user.as_uuid(),
+            self.workspace.as_uuid()
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        for repo in repos {
+            let project = ProjectId::from_uuid(repo.project_id);
+            if !self.still_manages(&sender, project).await? {
+                let name = self.project_name(project).await?;
+                let what = format!(
+                    "Someone who no longer manages the project {name} knows the secret of its connection to {}: disconnect it and connect it again",
+                    repo.full_name
+                );
+                self.audit(Kind::Work, &what).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Cancels the invitations `user` sent that they could not send any more.
     async fn recheck_invitations(&mut self, user: UserId) -> Result<(), MutationError> {
         let waiting = sqlx::query!(
-            "SELECT id, role_id, email FROM invitations WHERE invited_by = $1 \
+            "SELECT id, role_id, email, projects FROM invitations WHERE invited_by = $1 \
              AND used_at IS NULL AND cancelled_at IS NULL",
             user.as_uuid()
         )
@@ -461,7 +557,14 @@ impl Write {
         };
         for invitation in waiting {
             let role = self.role(RoleId::from_uuid(invitation.role_id)).await?;
-            if can_invite_as(&sender, &held(&role)) {
+            let mut may = can_invite_as(&sender, &held(&role));
+            for project in invitation.projects {
+                may = may
+                    && self
+                        .still_manages(&sender, ProjectId::from_uuid(project))
+                        .await?;
+            }
+            if may {
                 continue;
             }
             let id = InvitationId::from_uuid(invitation.id);
@@ -481,7 +584,7 @@ impl Write {
     async fn sign_out_member(&mut self, user: UserId) -> Result<(), MutationError> {
         let member = self.managed(user).await?;
         self.end_sessions(user).await?;
-        let what = format!("Signed {} out everywhere", member.name);
+        let what = format!("Signed {} out of this workspace", member.name);
         self.audit(Kind::Security, &what).await?;
         self.log_member(user, "update").await
     }
@@ -565,6 +668,26 @@ impl Write {
         )
         .execute(&mut *self.tx)
         .await?;
+        // Their other workspaces are not this one's to close. The clock and not the transaction's
+        // start: a sign-in in between is older than this.
+        sqlx::query!(
+            "UPDATE memberships SET signed_out_at = clock_timestamp() WHERE user_id = $1",
+            user.as_uuid()
+        )
+        .execute(&mut *self.tx)
+        .await?;
+        self.end_lone_sessions(user).await
+    }
+
+    /// Ends the sign-ins of `user` if they open nothing any more: they are in no other workspace.
+    pub(super) async fn end_lone_sessions(&mut self, user: UserId) -> Result<(), MutationError> {
+        if self.is_elsewhere(user, false).await? {
+            return Ok(());
+        }
+        self.end_every_session(user).await
+    }
+
+    async fn end_every_session(&mut self, user: UserId) -> Result<(), MutationError> {
         let ended = sqlx::query_scalar!(
             "UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL \
              RETURNING id",
@@ -574,6 +697,52 @@ impl Write {
         .await?;
         self.signed_out.extend(ended);
         Ok(())
+    }
+
+    /// Whether `user` is an active member of another workspace: of any, or of one that asks for the
+    /// second step.
+    async fn is_elsewhere(
+        &mut self,
+        user: UserId,
+        second_step: bool,
+    ) -> Result<bool, MutationError> {
+        // RLS `self` policies: the member's own workspaces, for this one question.
+        sqlx::query("SELECT set_config('app.user_id', $1, true)")
+            .bind(user.to_string())
+            .execute(&mut *self.tx)
+            .await?;
+        let elsewhere = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+                   WHERE m.user_id = $1 AND m.status = 'active' AND w.id <> $2
+                     AND (w.second_step OR NOT $3)) AS "elsewhere!""#,
+            user.as_uuid(),
+            self.workspace.as_uuid(),
+            second_step
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        sqlx::query("SELECT set_config('app.user_id', '', true)")
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(elsewhere)
+    }
+
+    /// For a member who lost the phone and the spare codes.
+    async fn reset_second_step(&mut self, user: UserId) -> Result<(), MutationError> {
+        let member = self.managed(user).await?;
+        let asked_here = db::workspace_row(&mut self.tx).await?.second_step;
+        let elsewhere = self.is_elsewhere(user, true).await?;
+        let own = user == self.actor.user;
+        if !can_reset_second_step(&self.actor, own, asked_here, elsewhere) {
+            return Err(reject(RejectCode::Forbidden));
+        }
+        crate::second_step::forget(&mut self.tx, user).await?;
+        // Whoever set it up in their place must not do so again: only a new sign-in may.
+        self.end_sessions(user).await?;
+        self.end_every_session(user).await?;
+        let what = format!("Reset the second step of {}", member.name);
+        self.audit(Kind::Security, &what).await?;
+        self.log_member(user, "update").await
     }
 
     pub(super) async fn set_finance_access(
@@ -600,6 +769,9 @@ impl Write {
             format!("Removed finance access from {}", member.name)
         };
         self.audit(Kind::Role, &what).await?;
+        if !on {
+            self.recheck(user).await?;
+        }
         self.log_member(user, "update").await
     }
 
@@ -610,7 +782,7 @@ impl Write {
         role: Option<ProjectRole>,
     ) -> Result<(), MutationError> {
         let (actor, _) = self.in_project(project).await?;
-        let (_, member) = self.member(user).await?;
+        let (person, member) = self.member(user).await?;
         if !can_set_project_role(&actor, member.kind, role) {
             return Err(reject(RejectCode::Forbidden));
         }
@@ -635,8 +807,16 @@ impl Write {
             .execute(&mut *self.tx)
             .await?;
         }
+        let name = self.project_name(project).await?;
+        let what = match role {
+            Some(ProjectRole::Lead) => format!("Made {} a lead of the project {name}", person.name),
+            Some(_) => format!("Gave {} access to the project {name}", person.name),
+            None => format!("Took {} out of the project {name}", person.name),
+        };
+        self.audit(Kind::Member, &what).await?;
         if role != Some(ProjectRole::Lead) {
             self.end_lead(project, user).await?;
+            self.recheck(user).await?;
         }
         self.log_project_role(project, user, role).await
     }

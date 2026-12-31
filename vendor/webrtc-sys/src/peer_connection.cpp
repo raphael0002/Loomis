@@ -224,6 +224,16 @@ void PeerConnection::remove_track(std::shared_ptr<RtpSender> sender) const {
   auto error = peer_connection_->RemoveTrackOrError(sender->rtc_sender());
   if (!error.ok())
     throw BridgeException(serialize_error(to_error(error)));
+  // Loomis: its line would stay in the connection for good, ready to send again,
+  // with what encodes its pictures. LiveKit takes a new one for each track, and a
+  // graphics card has only a few encoders.
+  for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+    if (transceiver->sender() == sender->rtc_sender()) {
+      error = transceiver->StopStandard();
+      if (!error.ok())
+        RTC_LOG(LS_WARNING) << "A line did not stop: " << error.message();
+    }
+  }
 }
 
 void PeerConnection::get_stats(

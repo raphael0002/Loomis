@@ -7,8 +7,13 @@ use keyring_core::{CredentialStore, Entry, Error};
 const SERVICE: &str = "Loomis";
 
 #[derive(Debug, thiserror::Error)]
-#[error("credential store: {0}")]
-pub struct StoreError(#[from] Error);
+#[non_exhaustive]
+pub enum StoreError {
+    #[error("credential store: {0}")]
+    Store(#[from] Error),
+    #[error("the system gave no random numbers")]
+    Random,
+}
 
 pub struct TokenStore {
     entry: Entry,
@@ -32,12 +37,18 @@ impl TokenStore {
     }
 
     pub fn load(&self) -> Result<Option<String>, StoreError> {
+        let token = self.read()?;
+        #[cfg(target_os = "macos")]
+        if let Some(token) = &token {
+            let _ = self.save(token);
+        }
+        Ok(token)
+    }
+
+    /// What is kept, which stays where it is: for a moment `load` has none on macOS.
+    pub(crate) fn read(&self) -> Result<Option<String>, StoreError> {
         match self.entry.get_password() {
-            Ok(token) => {
-                #[cfg(target_os = "macos")]
-                let _ = self.save(&token);
-                Ok(Some(token))
-            }
+            Ok(token) => Ok(Some(token)),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }

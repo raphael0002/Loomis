@@ -76,6 +76,7 @@ private sealed interface MemberOver {
     data class Place(val at: InProject) : MemberOver
     data class Out(val project: ProjectRef) : MemberOver
     data object SignOut : MemberOver
+    data object ResetStep : MemberOver
 }
 
 /** Someone: their role, whose team they are in, and their projects. */
@@ -170,14 +171,15 @@ private fun MemberEnd(data: MemberData, sheets: Sheets<MemberOver>) {
     if (!data.canManage) return
     val actions = LocalActions.current
     val person = data.member.person
-    Column(Modifier.padding(top = 28.dp)) {
+    Column(Modifier.padding(top = 28.dp), Arrangement.spacedBy(10.dp)) {
         if (data.suspended) {
             val banned = data.member.banned
             MainButton(if (banned) "Lift the ban" else "Let them back in", {
                 actions.send(Call.LetIn(person.id, if (banned) Keep.Workspace() else Keep.Suspend), "${person.first} can sign in again")
             })
         } else {
-            WideButton("Sign out everywhere", { sheets.show(MemberOver.SignOut) }, outline = true)
+            WideButton("Sign out of this workspace", { sheets.show(MemberOver.SignOut) }, outline = true)
+            if (data.canResetStep) WideButton("Reset second step", { sheets.show(MemberOver.ResetStep) }, outline = true)
         }
     }
 }
@@ -206,8 +208,11 @@ private fun MemberSheets(data: MemberData, sheets: Sheets<MemberOver>) {
         }, sheets::closed)
         is MemberOver.Place -> RoleSheet(sheet.at.project, Teammate(person, sheet.at.role ?: ProjectRole.Member, sheet.at.canLead), { sheets.show(MemberOver.Out(sheet.at.project)) }, sheets::closed)
         is MemberOver.Out -> LeaveSheet(sheet.project, person, sheets::closed)
-        MemberOver.SignOut -> Confirm("Sign ${person.name} out everywhere?", "Every device they use has to sign in again. Scripts that use their API tokens stop working for good.", "Sign out", {
-            actions.send(Call.SignOutMember(person.id), "${person.first} is signed out everywhere")
+        MemberOver.SignOut -> Confirm("Sign ${person.name} out?", "Every device they use has to sign in again for this workspace. Their API keys stop working for good.", "Sign out", {
+            actions.send(Call.SignOutMember(person.id), "${person.first} is signed out")
+        }, sheets::closed)
+        MemberOver.ResetStep -> Confirm("Reset the second step of ${person.name}?", "For a lost phone and lost spare codes. It signs them out everywhere and ends their API keys. Be sure that it is really them who ask.", "Reset second step", {
+            actions.send(Call.ResetSecondStep(person.id), "${person.first} has to set up a new second step")
         }, sheets::closed)
     }
 }

@@ -7,7 +7,7 @@
 //!
 //! No name on this disk comes from a person.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -16,7 +16,10 @@ use std::{
 };
 
 use axum::body::Bytes;
-use domain::{DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, WorkspaceId, disk_has_room};
+use domain::{
+    DATABASE_FILE_MAX_BYTES, FILE_HEAD, FILE_MAX_BYTES, WorkspaceId, copies_have_room,
+    disk_has_room,
+};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::{
@@ -29,6 +32,8 @@ use super::helper::Helper;
 use crate::db::DbError;
 
 const MARK: &str = "loomis-files.id";
+/// How much the copies of one workspace's files may take.
+const COPIES_MOST: u64 = 2 * 1024 * 1024 * 1024;
 /// How long the free space of the disk is believed.
 const ROOM_KNOWN: Duration = Duration::from_secs(5);
 /// How much of a file is read at once.
@@ -42,7 +47,20 @@ pub(crate) type Sha = [u8; 32];
 pub struct FileStore {
     /// `None` keeps them in the database.
     pub(super) folder: Option<Arc<Folder>>,
+    limits: SpaceLimits,
 }
+
+/// How much files may take, in bytes, whatever a workspace allows itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpaceLimits {
+    /// The files of one workspace, `LOOMIS_WORKSPACE_GB`; without it half of the disk the folder is
+    /// on, or a fifth of `database`.
+    pub workspace: Option<i64>,
+    /// The whole database while it holds the files, `LOOMIS_DATABASE_GB`; without it 50 GB.
+    pub database: Option<i64>,
+}
+
+const DATABASE_BYTES: i64 = 50 * 1024 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -91,6 +109,8 @@ pub(super) struct Folder {
     pub(super) helper: Helper,
     /// What was free last, and until when that is believed; `None` where it cannot be known.
     pub(super) room: Mutex<Option<(Instant, Option<Room>)>>,
+    /// How much the copies of each workspace take, once they were added up.
+    copied: Mutex<HashMap<WorkspaceId, u64>>,
     /// Files that are not whole in the database, found since the server started. They stay there.
     damaged: Mutex<HashSet<Uuid>>,
 }
@@ -98,7 +118,32 @@ pub(super) struct Folder {
 impl FileStore {
     /// Every file stays in the database.
     pub const fn database() -> Self {
-        Self { folder: None }
+        Self {
+            folder: None,
+            limits: SpaceLimits {
+                workspace: None,
+                database: None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn with_limits(mut self, limits: SpaceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// How much the files of one workspace may take.
+    pub(super) async fn share(&self) -> i64 {
+        if let Some(most) = self.limits.workspace {
+            return most;
+        }
+        let Some(folder) = &self.folder else {
+            return self.limits.database.unwrap_or(DATABASE_BYTES) / 5;
+        };
+        (folder.known_room().await).map_or(i64::MAX, |room| {
+            i64::try_from(room.total / 2).unwrap_or(i64::MAX)
+        })
     }
 
     /// The store in `dir`, or in the database without one. Refuses a folder that is not the one
@@ -152,8 +197,13 @@ impl FileStore {
                 root: dir,
                 helper: Helper::new(helper),
                 room: Mutex::new(None),
+                copied: Mutex::default(),
                 damaged: Mutex::default(),
             })),
+            limits: SpaceLimits {
+                workspace: None,
+                database: None,
+            },
         })
     }
 
@@ -166,11 +216,15 @@ impl FileStore {
     }
 
     /// Whether `size` more bytes may be stored.
-    pub(super) async fn has_room(&self, size: i64) -> bool {
-        match &self.folder {
-            Some(folder) => folder.has_room(size).await,
-            None => true,
+    pub(super) async fn has_room(&self, pool: &PgPool, size: i64) -> Result<bool, DbError> {
+        if let Some(folder) = &self.folder {
+            return Ok(folder.has_room(size).await);
         }
+        let taken =
+            sqlx::query_scalar!(r#"SELECT pg_database_size(current_database()) AS "bytes!""#)
+                .fetch_one(pool)
+                .await?;
+        Ok(taken.saturating_add(size) <= self.limits.database.unwrap_or(DATABASE_BYTES))
     }
 
     /// Begins to take a file.
@@ -241,19 +295,84 @@ impl Folder {
 
     /// Whether `size` more bytes leave enough of the disk free. Yes where nobody can say.
     pub(super) async fn has_room(&self, size: i64) -> bool {
+        let size = u64::try_from(size).unwrap_or(0);
+        (self.known_room().await).is_none_or(|room| disk_has_room(room.free, room.total, size))
+    }
+
+    /// Whether another copy may be made. Copies stop long before uploads do.
+    pub(super) async fn has_room_for_copies(&self) -> bool {
+        (self.known_room().await).is_none_or(|room| copies_have_room(room.free, room.total))
+    }
+
+    /// Counts copies just made. When those of a workspace take more than [`COPIES_MOST`], the
+    /// oldest go until half of that is left: whoever asks for one again has it made again.
+    pub(super) async fn count_copies(&self, workspace: WorkspaceId, bytes: u64) {
+        let known = {
+            let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+            copied.get_mut(&workspace).map(|size| {
+                *size += bytes;
+                *size
+            })
+        };
+        if known.is_some_and(|size| size <= COPIES_MOST) {
+            return;
+        }
+        let dir = self.of("copies", workspace);
+        let left = tokio::task::spawn_blocking(move || trim(&dir, COPIES_MOST)).await;
+        match left.map_err(io::Error::other).flatten() {
+            Ok(left) => {
+                let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+                copied.insert(workspace, left);
+            }
+            Err(error) => tracing::warn!(%error, "old copies of files are not removed"),
+        }
+    }
+
+    async fn known_room(&self) -> Option<Room> {
         let known = (self.room.lock().unwrap_or_else(PoisonError::into_inner))
             .filter(|(until, _)| Instant::now() < *until);
-        let room = if let Some((_, room)) = known {
-            room
-        } else {
-            let room = measure(&self.root).await;
-            *self.room.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((Instant::now() + ROOM_KNOWN, room));
-            room
-        };
-        let size = u64::try_from(size).unwrap_or(0);
-        room.is_none_or(|room| disk_has_room(room.free, room.total, size))
+        if let Some((_, room)) = known {
+            return room;
+        }
+        let room = measure(&self.root).await;
+        *self.room.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((Instant::now() + ROOM_KNOWN, room));
+        room
     }
+}
+
+/// Adds up the files under `dir`, and when that is more than `most` removes the oldest until half
+/// of it is left. How much there is then.
+pub(super) fn trim(dir: &Path, most: u64) -> io::Result<u64> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let about = entry.metadata()?;
+            if about.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                files.push((about.modified()?, about.len(), entry.path()));
+            }
+        }
+    }
+    let mut size = files.iter().map(|(_, size, _)| size).sum();
+    if size > most {
+        files.sort();
+        for (_, bytes, file) in files {
+            if size <= most / 2 {
+                break;
+            }
+            std::fs::remove_file(file)?;
+            size -= bytes;
+        }
+    }
+    Ok(size)
 }
 
 /// Asks `df`, as neither Rust nor a library here can: only where there is one, so not on Windows,
@@ -481,6 +600,22 @@ async fn is_empty(dir: &Path) -> io::Result<bool> {
 /// it is tried again after that.
 pub(super) async fn is_refused(path: &Path) -> bool {
     (tokio::fs::metadata(path).await).is_ok_and(|mark| age(&mark) < REFUSED_FOR)
+}
+
+/// How many copies beside `copy` could not be made within the last day.
+pub(super) async fn refusals(copy: &Path) -> usize {
+    let Some(dir) = copy.parent() else { return 0 };
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return 0;
+    };
+    let mut refusals = 0;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().is_some_and(|kind| kind == "none") && is_refused(&path).await {
+            refusals += 1;
+        }
+    }
+    refusals
 }
 
 /// How long ago something was last written.

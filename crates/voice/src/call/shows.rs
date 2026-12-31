@@ -120,7 +120,8 @@ impl Shows {
                 screen::start(share.source, share.style, &feed);
                 self.send(room, Show::Screen, share, (feed, ended))
             });
-            tell(state, Show::Screen, now(setup.screen.is_some()));
+            let turn = setup.screen.map(|share| share.turn);
+            tell(state, Show::Screen, turn, now(turn.is_some()));
         }
         let loud = setup.screen.filter(|share| share.sound);
         let loud = loud.map(|share| share.source);
@@ -135,7 +136,8 @@ impl Shows {
                 camera::start(wanted.device.clone(), &feed);
                 self.send(room, Show::Camera, wanted, (feed, ended))
             });
-            tell(state, Show::Camera, now(setup.camera.is_some()));
+            let turn = setup.camera.as_ref().map(|camera| camera.turn);
+            tell(state, Show::Camera, turn, now(turn.is_some()));
         }
     }
 
@@ -208,11 +210,14 @@ impl Shows {
 
     /// Takes in what was told, unless it is about one that is over.
     pub(super) fn hear(&self, (feed, how): News, state: &watch::Sender<State>) {
-        let is = |own: Option<&Arc<Feed>>| own.is_some_and(|own| Arc::ptr_eq(own, &feed));
-        if is(self.screen.as_ref().map(|own| &own.feed)) {
-            tell(state, Show::Screen, how);
-        } else if is(self.camera.as_ref().map(|own| &own.feed)) {
-            tell(state, Show::Camera, how);
+        if let Some(own) = &self.screen
+            && Arc::ptr_eq(&own.feed, &feed)
+        {
+            tell(state, Show::Screen, Some(own.wanted.turn), how);
+        } else if let Some(own) = &self.camera
+            && Arc::ptr_eq(&own.feed, &feed)
+        {
+            tell(state, Show::Camera, Some(own.wanted.turn), how);
         }
     }
 
@@ -340,14 +345,16 @@ const fn now(wanted: bool) -> Showing {
     }
 }
 
-fn tell(state: &watch::Sender<State>, show: Show, how: Showing) {
+/// `turn` is what this is about, if anything is shown.
+fn tell(state: &watch::Sender<State>, show: Show, turn: Option<u32>, how: Showing) {
     state.send_if_modified(|state| {
         let place = match show {
-            Show::Screen => &mut state.screen,
-            Show::Camera => &mut state.camera,
+            Show::Screen => (&mut state.screen_turn, &mut state.screen),
+            Show::Camera => (&mut state.camera_turn, &mut state.camera),
         };
-        let changed = *place != how;
-        *place = how;
+        let now = (turn.unwrap_or(*place.0), how);
+        let changed = (*place.0, *place.1) != now;
+        (*place.0, *place.1) = now;
         changed
     });
 }
@@ -365,9 +372,9 @@ impl Sent for Share {
     }
 
     /// Where the graphics card packs, it is H.264, which every device unpacks: it has the time for
-    /// every pixel of every picture. A small size goes beside it for small tiles and for whoever has
-    /// a weak connection. Otherwise text is packed by AV1, which keeps letters sharp and has the
-    /// time for it at this rate; whoever has a weak connection gets fewer pictures of it, not
+    /// every pixel of every picture. Half the size goes beside it for small tiles and for whoever
+    /// has a weak connection. Otherwise text is packed by AV1, which keeps letters sharp and has
+    /// the time for it at this rate; whoever has a weak connection gets fewer pictures of it, not
     /// smaller ones. Video is VP8 then, the fastest.
     fn options(&self) -> TrackPublishOptions {
         let rate = self.style.rate();
@@ -467,10 +474,12 @@ impl Sending {
         self.feed.send_to(source.clone());
         let source = RtcVideoSource::Native(source);
         let track = LocalVideoTrack::create_video_track(&self.name, source);
+        let mut options = self.options.clone();
+        for small in options.simulcast_layers.iter_mut().flatten() {
+            half(small, (width, height));
+        }
         // Not given up half way: the call server would keep something that nobody sends.
-        let sent = self
-            .to
-            .publish_track(LocalTrack::Video(track), self.options.clone());
+        let sent = self.to.publish_track(LocalTrack::Video(track), options);
         if Box::pin(sent).await.is_err() {
             self.feed.stop();
             return self.tell(Showing::Failed(NotShown::Unsent));
@@ -485,6 +494,12 @@ impl Sending {
         }
         take_out(&self.to, &self.name).await;
     }
+}
+
+/// Makes the small size beside a film exactly half of it. Any other share cuts off the edges of
+/// every size, until all of them have whole pixels.
+fn half(small: &mut VideoPreset, (width, height): (u32, u32)) {
+    (small.width, small.height) = (width / 2, height / 2);
 }
 
 /// Takes what was sent as `name` out of the call.

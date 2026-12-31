@@ -377,6 +377,9 @@ pub enum FileRefusal {
     Hour,
 }
 
+/// How much text of its files one workspace may keep for the search.
+const TEXTS_MAX_BYTES: i64 = 1024 * 1024 * 1024;
+
 /// Whether one more file of `size` bytes may be stored, on a server that takes at most `server`.
 pub fn may_store(
     rules: &FileRules,
@@ -396,6 +399,20 @@ pub fn may_store(
     } else {
         Ok(())
     }
+}
+
+/// Whether copies of files, which can be made again, may take more of the disk: a fifth stays free,
+/// or 50 GB of a large one.
+pub fn copies_have_room(free: u64, total: u64) -> bool {
+    free >= (total / 5).min(50 << 30)
+}
+
+/// How much text of a file of `size` bytes is kept for the search, where the texts of its workspace
+/// take `taken` already. A small archive can hold hundreds of times its size.
+pub fn text_room(size: i64, taken: i64) -> usize {
+    let own = size.saturating_mul(20).max(256 * 1024);
+    let left = TEXTS_MAX_BYTES.saturating_sub(taken).max(0);
+    usize::try_from(own.min(left)).unwrap_or(0)
 }
 
 /// Whether `size` more bytes leave a tenth of the disk free, which the rest of the server needs.
@@ -497,45 +514,27 @@ pub fn disk_name(name: &str) -> String {
     }
 }
 
-/// Whether a file may be handed to the program that opens its kind: never a program itself, no
-/// page that could run scripts there, and no source that its language runs when it is opened.
+/// Kinds of files that only show or play something when they are opened: documents, text,
+/// pictures, sound, video and archives. No page, no macros and no source that its language runs.
+const HARMLESS_ENDINGS: [&str; 79] = [
+    "doc", "docx", "epub", "fig", "ics", "key", "numbers", "odg", "odp", "ods", "odt", "pages",
+    "pdf", "ppt", "pptx", "rtf", "vcf", "xls", "xlsx", "eml", "msg", "csv", "json", "log",
+    "markdown", "md", "toml", "tsv", "txt", "yaml", "yml", "ai", "avif", "bmp", "dng", "gif",
+    "heic", "heif", "ico", "indd", "jpeg", "jpg", "png", "psd", "sketch", "tif", "tiff", "webp",
+    "xd", "aac", "aiff", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba", "wma", "avi",
+    "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "ogv", "webm", "wmv", "7z", "bz2", "gz", "rar",
+    "tar", "tgz", "xz", "zip", "zst",
+];
+
+/// Whether a file may be handed to the program that opens its kind: only a kind known to be
+/// harmless, or one without an ending, which the person then picks a program for. Whatever its
+/// name says, never a program.
 pub fn opens_outside(name: &str, head: &[u8]) -> bool {
-    const PAGES: [&str; 8] = [
-        "htm", "html", "xhtml", "xht", "shtml", "mht", "mhtml", "svg",
-    ];
-    const SOURCES: [&str; 18] = [
-        "ahk",
-        "applescript",
-        "au3",
-        "fish",
-        "jl",
-        "jnlp",
-        "lua",
-        "php",
-        "pl",
-        "py",
-        "pyc",
-        "pyw",
-        "pyz",
-        "pyzw",
-        "rb",
-        "scpt",
-        "tcl",
-        "terminal",
-    ];
-    let ending = name
-        .trim_end_matches(['.', ' '])
-        .rsplit_once('.')
-        .map_or("", |(_, ending)| ending);
-    !is_program(name, head)
-        && !PAGES
-            .iter()
-            .chain(&SOURCES)
-            .any(|other| ending.eq_ignore_ascii_case(other))
-        && !matches!(
-            file_type(name, head, None).mime.as_str(),
-            "text/html" | "image/svg+xml"
-        )
+    let kept = disk_name(name);
+    let harmless = kept.rsplit_once('.').is_none_or(|(_, ending)| {
+        HARMLESS_ENDINGS.contains(&ending.trim().to_ascii_lowercase().as_str())
+    });
+    harmless && !is_program(name, head)
 }
 
 /// The text in the bytes of a text file, whatever wrote it: UTF-8, UTF-16 with its mark, or else

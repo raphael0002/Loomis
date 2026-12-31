@@ -10,9 +10,10 @@ use std::{
 };
 
 use client::{
-    Asked, Auth, AuthError, Cache, Config, Connection, Ended, Engine, GitHub, HOSTED_SERVER,
-    InsightsOf, LastSession, OUTBOX_MAX, TokenStore, Trouble, Updates, UploadError, Way, address,
-    asks_now, cache_path, forget, keep_fresh, keep_put_off, put_off,
+    Asked, Auth, AuthError, Cache, CacheError, Config, Connection, Ended, Engine, GitHub,
+    HOSTED_SERVER, InsightsOf, LastSession, OUTBOX_MAX, Rejection, Seal, Sheet, Status, TokenStore,
+    Trouble, Updates, UploadError, Way, address, asks_now, cache_path, caches_of, forget,
+    keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
@@ -20,8 +21,8 @@ use domain::{
     WorkspaceId, can_run_workspace, workspace_look,
 };
 use protocol::{
-    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Me, MessageScope, ModerateCall,
-    MyWorkspace, Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
+    CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Made, Me, MessageScope,
+    ModerateCall, MyWorkspace, Needs, Op, Provider, RejectCode, ShowInCall, Tokens, WhyNotRung,
 };
 use serde_json::Value;
 use tokio::{
@@ -67,6 +68,10 @@ pub enum GoogleSheet {
     Unavailable,
 }
 
+/// The phone's safe could not be opened just now.
+#[derive(Debug)]
+pub struct NoAnswer;
+
 /// What the phone does for Rust. Called from Rust's own threads.
 pub trait Host: Send + Sync + 'static {
     fn reply(&self, id: i64, reply: &[u8]);
@@ -78,13 +83,15 @@ pub trait Host: Send + Sync + 'static {
     fn google_sheet(&self, _client_id: &str, _nonce: &str) -> GoogleSheet {
         GoogleSheet::Unavailable
     }
-    fn secret(&self, key: &str) -> Option<String>;
+    /// An error is not "none kept": what was sealed with a secret would be lost with a new one.
+    fn secret(&self, key: &str) -> Result<Option<String>, NoAnswer>;
     /// Keeps a secret, or drops it with `None`; false when it could not.
     fn keep(&self, key: &str, value: Option<&str>) -> bool;
 }
 
 mod documents;
 mod emoji;
+mod entry;
 mod extras;
 mod files;
 mod github;
@@ -513,11 +520,7 @@ impl Desk {
             }
             Mail::Ended(round) if round == self.round => {
                 let waiting = self.live.as_ref().map_or(0, Live::waiting);
-                let kept = match waiting {
-                    0 => String::new(),
-                    1 => " 1 change is kept on this phone and goes out then.".into(),
-                    n => format!(" {n} changes are kept on this phone and go out then."),
-                };
+                let kept = kept(waiting);
                 self.close(Some(format!("Your session ended. Sign in again.{kept}")));
             }
             Mail::Ended(_) => {}
@@ -586,6 +589,7 @@ impl Desk {
             name: last.workspace_name.clone(),
             mark: Mark::of(last.workspace, None, None),
             role: None,
+            needs: None,
         };
         self.enter(site, last.user, String::new(), vec![here], (refresh, 0));
         if let Err(error) = self.open(last) {
@@ -689,7 +693,9 @@ impl Desk {
             user: last.user,
             token: account.access.clone(),
         };
-        let engine = Cache::open(&cache)
+        let engine = Seal::of(&self.store, "default")
+            .map_err(CacheError::from)
+            .and_then(|seal| Cache::open(&cache)?.sealed(seal))
             .map_err(client::EngineError::from)
             .and_then(|store| Engine::start(config, store))
             .map_err(|e| format!("Loomis cannot open its local copy: {e}"))?;
@@ -797,13 +803,13 @@ impl Desk {
         let _ = LastSession::remove(&self.dir);
         let site = &account.site;
         let mut forgotten = site.tokens.clear().is_ok() && github;
-        let spaces = account.workspaces.iter().map(|space| space.id);
-        let mut spaces: Vec<_> = spaces.chain(open).collect();
-        spaces.dedup();
-        for space in spaces {
-            let cache = cache_path(&self.dir, &site.server, space, account.user);
+        let open = open.map(|space| cache_path(&self.dir, &site.server, space, account.user));
+        // The list of workspaces may not have come yet, or may miss one they are out of by now.
+        let mut caches = caches_of(&self.dir, account.user);
+        caches.extend(open.clone().filter(|open| !caches.contains(open)));
+        for cache in caches {
             // Signing out here does not speak for changes that wait in another workspace.
-            let keep_unsent = ended || Some(space) != open;
+            let keep_unsent = ended || Some(&cache) != open.as_ref();
             forgotten &= forget(&site.tokens, Some(&cache), keep_unsent).is_ok();
             let files = Parcels::beside(&cache);
             if !keep_unsent && files.exists() {
@@ -841,7 +847,7 @@ impl Desk {
         let mut texts = Vec::new();
         if let Some(live) = &mut self.live {
             while let Ok(refused) = live.engine.rejections().try_recv() {
-                let text = refusal(refused.code);
+                let text = refusal(&refused);
                 if !texts.contains(&text) {
                     texts.push(text);
                 }
@@ -1410,14 +1416,17 @@ impl Desk {
             };
             let sheet = match provider {
                 Provider::Google => ask_google(&site.auth, &host).await,
-                Provider::Microsoft | Provider::GitHub => Ok(GoogleSheet::Unavailable),
+                Provider::Microsoft | Provider::GitHub => Ok((GoogleSheet::Unavailable, None)),
             };
             let signed = match sheet {
-                Ok(GoogleSheet::Statement(id_token)) => {
-                    site.auth.sign_in_with_statement(id_token, &device).await
+                Ok((GoogleSheet::Statement(id_token), Some(made))) => {
+                    let signed = site.auth.sign_in_with_statement(id_token, made, &device);
+                    signed.await
                 }
-                Ok(GoogleSheet::Unavailable) => site.auth.sign_in(provider, &device, open).await,
-                Ok(GoogleSheet::Closed) => {
+                Ok((GoogleSheet::Unavailable | GoogleSheet::Statement(_), _)) => {
+                    site.auth.sign_in(provider, &device, open).await
+                }
+                Ok((GoogleSheet::Closed, _)) => {
                     let _ = mail.send(Mail::SignedIn(round, id, Err(CANCELED.into())));
                     return;
                 }
@@ -1764,11 +1773,13 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
             longest: STATUS_TEXT_MAX,
             quick: quick.into(),
         }),
-        workspaces: account.workspaces.clone(),
+        workspaces: open_spaces(live, account, status),
         link: match (status.connection, status.trouble) {
             (Connection::Online, _) => Link::Online,
             (_, Some(Trouble::TooOld)) => Link::TooOld,
             (_, Some(Trouble::Removed)) => Link::Removed,
+            (_, Some(Trouble::Needs(Needs::SecondStep))) => Link::SecondStep,
+            (_, Some(Trouble::Needs(_))) => Link::SignIn,
             (Connection::Offline, _) => Link::Offline,
             (Connection::Connecting | Connection::NeedsAuth, _) => Link::Connecting,
         },
@@ -1780,6 +1791,21 @@ fn session(live: &Live, account: &Account, view: &View) -> Session {
         sees_money: view.currency().is_some(),
         sets_rates: view.sets_rates(),
     }
+}
+
+/// The workspaces of the account. Of the open one the engine knows best what it needs.
+fn open_spaces(live: &Live, account: &Account, status: Status) -> Vec<WorkspaceChoice> {
+    let needs = match status.trouble {
+        Some(Trouble::Needs(needs)) => Some(needs),
+        _ => None,
+    };
+    let mut spaces = account.workspaces.clone();
+    let known = needs.is_some() || status.connection == Connection::Online;
+    let open = (spaces.iter_mut()).find(|space| known && space.id == live.engine.workspace());
+    if let Some(open) = open {
+        open.needs = needs.map(|needs| needs.said().to_owned());
+    }
+    spaces
 }
 
 /// What the open chat names and nobody sent yet: the message above its thread, and those that
@@ -1900,31 +1926,66 @@ fn choice(space: &MyWorkspace) -> WorkspaceChoice {
         name: space.name.clone(),
         mark: Mark::of(space.id, space.picture, space.look),
         role: Some(space.role),
+        needs: space.needs.map(|needs| needs.said().to_owned()),
     }
 }
 
 /// Shows Google's account sheet, if both the server and this phone can.
-async fn ask_google(auth: &Auth, host: &Arc<dyn Host>) -> Result<GoogleSheet, AuthError> {
-    let Some((client_id, nonce)) = auth.google_sheet().await? else {
-        return Ok(GoogleSheet::Unavailable);
+async fn ask_google(
+    auth: &Auth,
+    host: &Arc<dyn Host>,
+) -> Result<(GoogleSheet, Option<Made>), AuthError> {
+    let Some(Sheet {
+        client_id,
+        nonce,
+        made,
+    }) = auth.google_sheet().await?
+    else {
+        return Ok((GoogleSheet::Unavailable, None));
     };
     let host = Arc::clone(host);
     // It waits for the person, so not on a thread the rest needs.
     let shown = tokio::task::spawn_blocking(move || host.google_sheet(&client_id, &nonce));
-    Ok(shown.await.unwrap_or(GoogleSheet::Unavailable))
+    Ok((shown.await.unwrap_or(GoogleSheet::Unavailable), Some(made)))
 }
 
 fn sign_in_error(error: &AuthError) -> String {
     match error {
-        AuthError::Server(403) => "This account is not invited to Loomis yet.".into(),
+        AuthError::Server(403) => {
+            "This account is not in Loomis yet. If you were sent a mail, open the link in it, then \
+             sign in again."
+                .into()
+        }
         AuthError::Server(503) => "Sign-in is not set up on this server yet.".into(),
         AuthError::Timeout => "Sign-in timed out. Try again.".into(),
         other => format!("Sign-in did not work: {other}."),
     }
 }
 
-fn refusal(code: RejectCode) -> &'static str {
-    match code {
+/// What becomes of changes the server does not have while nobody is signed in.
+fn kept(waiting: usize) -> String {
+    match waiting {
+        0 => String::new(),
+        1 => " 1 change is kept on this phone and goes out then.".into(),
+        n => format!(" {n} changes are kept on this phone and go out then."),
+    }
+}
+
+fn refusal(refused: &Rejection) -> &'static str {
+    match (&refused.op, refused.code) {
+        (Op::SetEntryRules { .. } | Op::SetSecurity { .. }, RejectCode::Conflict) => {
+            return "You or an owner could not get in any more. The rule stays as it was.";
+        }
+        (Op::SetEntryRules { .. }, RejectCode::Invalid) => {
+            return "The server does not take that rule. It stays as it was.";
+        }
+        (Op::ResetSecondStep { .. }, RejectCode::Forbidden) => {
+            return "Their second step stays: they need it in another workspace too, or you may \
+                    not reset it.";
+        }
+        _ => {}
+    }
+    match refused.code {
         RejectCode::Forbidden => "You're not allowed to do that here. The change was undone.",
         RejectCode::NotFound => "That item no longer exists. The change was undone.",
         RejectCode::Conflict => "That already exists. The change was undone.",

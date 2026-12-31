@@ -23,8 +23,11 @@ namespace livekit_ffi {
 class Gpu {
  public:
   // The one of this process; a new one when Windows took the last away.
-  // Null without a card that can do this.
+  // Null without a card that can do this, and once it got stuck here.
   static std::shared_ptr<Gpu> Get();
+  // Whether the card got stuck with what this process gave it. Windows then
+  // stops the whole screen for seconds, so it is not tried a second time.
+  static bool IsStuck();
 
   ID3D11Device* device() const { return device_.Get(); }
   ID3D11DeviceContext* context() const { return context_.Get(); }
@@ -52,12 +55,15 @@ class GpuScaler {
   explicit GpuScaler(std::shared_ptr<Gpu> gpu) : gpu_(std::move(gpu)) {}
 
   // `part` of `from` as an NV12 texture of `width` x `height`; null when the
-  // card refuses.
+  // card refuses. A part begins at the left top corner.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> Scale(ID3D11Texture2D* from,
-                                                UINT index,
                                                 const RECT& part,
                                                 int width,
                                                 int height);
+
+  // `part` of `from`, an NV12 texture, as it is. All sides are even.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> Cut(ID3D11Texture2D* from,
+                                              const RECT& part);
 
   // An empty NV12 texture.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> Take(int width, int height);

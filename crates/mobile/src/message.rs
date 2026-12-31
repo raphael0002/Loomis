@@ -279,6 +279,10 @@ pub enum Call {
     SignOutMember {
         user: UserId,
     },
+    /// For someone who lost their phone and the spare codes.
+    ResetSecondStep {
+        user: UserId,
+    },
     /// Replies with `Addressed`: what a typed or pasted text holds.
     CheckAddresses {
         text: String,
@@ -1194,6 +1198,8 @@ pub struct WorkspaceChoice {
     pub mark: Mark,
     /// Unknown until the server lists the workspaces.
     pub role: Option<WorkspaceRole>,
+    /// What one has to do before it opens, in words.
+    pub needs: Option<String>,
 }
 
 /// What stands for a workspace: its picture, or the shape numbered `look` until that is here.
@@ -1232,6 +1238,10 @@ pub enum Link {
     TooOld,
     /// No longer a member here.
     Removed,
+    /// This sign-in does not open the workspace: another address, another way in, or a new sign-in.
+    SignIn,
+    /// The workspace asks for the code of the second step.
+    SecondStep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1504,7 +1514,23 @@ pub struct TasksData {
     pub groups: Vec<TaskGroup>,
     /// Finished ones, the newest task first.
     pub done: Vec<Task>,
+    /// What a status is in any project, in workflow order: the columns of a board of these tasks.
+    pub stages: Vec<Stage>,
     pub timer: Option<Timer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    pub name: String,
+    pub category: StatusCategory,
+    /// The statuses that are this one, of the projects these tasks are in.
+    pub states: Vec<StageState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageState {
+    pub project: ProjectId,
+    pub state: State,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

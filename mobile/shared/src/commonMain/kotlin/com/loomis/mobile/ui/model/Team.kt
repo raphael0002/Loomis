@@ -65,6 +65,8 @@ data class MemberData(
     val suspended: Boolean,
     /** They can be signed out, and let back in. */
     val canManage: Boolean,
+    /** Their second step can be taken away, for a lost phone. */
+    val canResetStep: Boolean = false,
 )
 
 @Serializable

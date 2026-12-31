@@ -383,7 +383,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
     val ties = task.canEdit && !data.archived
     val gits by actions.loomis.openTaskGit.collectAsStateWithLifecycle()
     val git = gits[task.id]
-    val cut = { tie: Tie -> if (ties) ({ other: Task -> actions.send(tie.cut(task, other), "Link to ${other.key} removed", task.id) }) else null }
+    val cut = { tie: Tie -> if (ties && (tie == Tie.Parent || task.canPlan)) ({ other: Task -> actions.send(tie.cut(task, other), "Link to ${other.key} removed", task.id) }) else null }
     fun save(edit: Edit, text: String, change: TaskChange) = actions.send(Call.EditTask(task.id, change), task = task.id, failed = edit::refuse) { edit.saved(text) }
     LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp)) {
         item("title") {

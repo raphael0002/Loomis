@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.rings_from, cm.notify AS \"notify?\",\n                   coalesce(cm.rings_off, false) AS \"rings_off!\",\n                   coalesce(cm.muted_until > now(), false) AS \"muted!\",\n                   EXISTS (SELECT 1 FROM channel_members a\n                           JOIN channel_members b ON b.channel_id = a.channel_id\n                           JOIN channels c ON c.id = a.channel_id\n                           WHERE a.user_id = $1 AND b.user_id = $2 AND c.kind <> 'direct'\n                             -- Not one the caller made just to ring them.\n                             AND (c.creator_id IS DISTINCT FROM $2 OR c.created_at < now() - interval '1 day')\n                             AND c.archived_at IS NULL) AS \"shares!\"\n               FROM memberships m\n               LEFT JOIN channel_members cm ON cm.channel_id = $3 AND cm.user_id = m.user_id\n               WHERE m.user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rings_from",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "memberships",
+            "name": "rings_from"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "notify?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "channel_members",
+            "name": "notify"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rings_off!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "muted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "shares!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "21bcbff262cc3bfc2cd70f3b2369552bc366f7dcce860eb2566411f39dbc1035"
+}

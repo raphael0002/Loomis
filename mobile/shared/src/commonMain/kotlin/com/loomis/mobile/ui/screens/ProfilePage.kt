@@ -70,6 +70,7 @@ internal fun ProfilePage() {
     val data by LocalActions.current.loomis.profile.collectAsStateWithLifecycle()
     val session = LocalSession.current
     val here = LocalHere.current
+    val step = rememberSecondStep()
     val sheets = remember { Sheets<ProfileOver>() }
     SetupPage(null, ready = data != null) {
         val shown = data ?: return@SetupPage
@@ -81,7 +82,12 @@ internal fun ProfilePage() {
         item("who") { Who(shown, sheets) }
         item("hours") { Hours(shown, sheets) }
         item("devices") {
-            Panel("Safety", Modifier.padding(top = 24.dp)) { SheetRow("Signed-in devices", "Where you are signed in, and signing out there", mark = { Tile(Icons.Screen) }) { go.devices() } }
+            Panel("Safety", Modifier.padding(top = 24.dp)) {
+                SheetRow("Signed-in devices", "Where you are signed in, and signing out there", mark = { Tile(Icons.Screen) }) { go.devices() }
+                if (step?.offered == true) {
+                    SheetRow("Second step", "A code from an app, for workspaces that ask for it", end = if (step.on) "On" else "Off", mark = { Tile(Icons.Shield) }) { go.open(Over.SecondStep(pass = false)) }
+                }
+            }
         }
     }
     data?.let { ProfileSheets(it, sheets) }

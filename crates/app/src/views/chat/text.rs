@@ -28,6 +28,14 @@ use crate::{
 // ponytail: a longer span shows without its fill; look up only its lines' ends if that is missed.
 const FILLED: usize = 1_000;
 
+/// How many emoji of a text are drawn as pictures; the rest show their names. Each is looked up in
+/// the text on every draw, as the fills are.
+const FACES: usize = 100;
+
+/// The longest address that becomes a link, in bytes. Each word that begins like one is read to
+/// its end.
+const LINK_MAX: usize = 2_048;
+
 /// How Loomis writes a link to a message; pasted into a message it opens that one.
 pub(super) const MESSAGE_LINK: &str = "loomis://message/";
 
@@ -71,6 +79,7 @@ pub(super) struct Rich {
     pub(super) marks: Vec<(Range<usize>, Mark)>,
     looks: Vec<(Range<usize>, Look)>,
     hidden: Vec<(Range<usize>, usize)>,
+    faces: usize,
 }
 
 /// One part of a message that stands under the one before.
@@ -351,12 +360,16 @@ fn words(raw: &str, mut last: Option<char>, known: &Known<'_>, rich: &mut Rich) 
 }
 
 fn own_emoji(rest: &str, emoji: &dyn Fn(&str) -> Option<PictureId>, rich: &mut Rich) -> usize {
+    if rich.faces >= FACES {
+        return 0;
+    }
     let end = rest[1..].find(':').map_or(0, |at| at + 2);
     let name = custom_emoji(&rest[..end]);
     match name.and_then(|name| Some((name.to_owned(), emoji(name)?))) {
         Some((name, picture)) => {
             // The room its picture is painted in.
             rich.chip("\u{2003}", Mark::Emoji { name, picture });
+            rich.faces += 1;
             end
         }
         None => 0,
@@ -379,6 +392,12 @@ fn mention(rest: &str, person: &dyn Fn(&str) -> Option<(String, bool)>, rich: &m
 }
 
 fn link(rest: &str, rich: &mut Rich) -> usize {
+    let web = rest.starts_with("https://") || rest.starts_with("http://");
+    if !web && !rest.starts_with(MESSAGE_LINK) {
+        return 0;
+    }
+    // A character has up to four bytes, so what is cut here is seen to be too long below.
+    let rest = &rest[..rest.floor_char_boundary(LINK_MAX + 4)];
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
     // Marks at the end belong to the sentence.
     let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
@@ -389,8 +408,7 @@ fn link(rest: &str, rich: &mut Rich) -> usize {
         rich.mark("a message", Mark::Message(id));
         return url.len();
     }
-    let web = url.starts_with("https://") || url.starts_with("http://");
-    if !web || !shell::browsable(url) {
+    if end > LINK_MAX || !shell::browsable(url) {
         return 0;
     }
     rich.mark(url, Mark::Link(url.to_owned()));

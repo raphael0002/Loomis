@@ -3,7 +3,8 @@
 //!
 //! On Windows: puts `assets/app.ico` into the executable as icon resource 1, which GPUI uses
 //! for the window and taskbar and Explorer shows for the file. The `.res` file is written here
-//! directly (its format is fixed since Win32), so no resource compiler is needed.
+//! directly (its format is fixed since Win32), so no resource compiler is needed. The app's own
+//! folder is also left out of where its libraries are looked for.
 use std::{env, error::Error, fs, path::PathBuf};
 
 /// The icon file, its group icon id, and the first image id.
@@ -28,6 +29,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let out = PathBuf::from(env::var("OUT_DIR")?).join("app.res");
     fs::write(&out, res)?;
     println!("cargo:rustc-link-arg-bins={}", out.display());
+    // The libraries the app starts with come from the folder of Windows only (the loader's
+    // LOAD_LIBRARY_SEARCH_SYSTEM32), not from the one a person started the app in.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     Ok(())
 }
 

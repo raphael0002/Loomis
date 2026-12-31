@@ -68,6 +68,25 @@ impl Workspace {
     }
 
     /// Asks for what the shown section needs and has not got.
+    pub(super) fn ask_second_step(&mut self, cx: &mut Context<Self>) {
+        self.fetch(
+            |this| Some(&mut this.people.as_mut()?.second_step),
+            Duration::ZERO,
+            async move |auth, token, _| auth.second_step(&token).await,
+            cx,
+        );
+    }
+
+    /// Notes that the person has one now or has none, as what they press next counts on it, and
+    /// asks the server for the rest.
+    pub(in crate::views) fn second_step_is(&mut self, on: bool, cx: &mut Context<Self>) {
+        let known = (self.people.as_mut()).and_then(|people| people.second_step.here_mut());
+        if let Some(step) = known {
+            (step.on, step.passed) = (on, on);
+        }
+        self.ask_second_step(cx);
+    }
+
     pub(super) fn ask_missing(&mut self, cx: &mut Context<Self>) {
         let online = self.online();
         let invites = self.may_invite();
@@ -77,7 +96,19 @@ impl Workspace {
         match people.section {
             Section::Preferences if people.email.wanted(online) => self.ask_email(cx),
             Section::Members if invites && people.link.wanted(online) => self.ask_link(cx),
-            Section::Security if people.devices.wanted(online) => self.ask_devices(cx),
+            Section::Profile if people.second_step.wanted(online) => self.ask_second_step(cx),
+            Section::Security => {
+                let wanted = (
+                    people.devices.wanted(online),
+                    people.second_step.wanted(online),
+                );
+                if wanted.0 {
+                    self.ask_devices(cx);
+                }
+                if wanted.1 {
+                    self.ask_second_step(cx);
+                }
+            }
             Section::AuditLog if people.log.found.wanted(online) => {
                 self.ask_log(Duration::ZERO, cx);
             }

@@ -131,9 +131,9 @@ internal fun scopeWords(burn: Burn): String = when (val more = burn.now - burn.f
 
 /** The running sprint of a project, what waits for one, and the ended ones. */
 @Composable
-internal fun SprintsPage(project: String) {
+internal fun SprintsPage(project: String, backlog: Boolean) {
     var order by rememberSaveable { mutableStateOf(WaitingOrder.Yours) }
-    var tab by rememberSaveable { mutableStateOf(SprintTab.Active) }
+    var tab by rememberSaveable { mutableStateOf(if (backlog) SprintTab.Backlog else SprintTab.Active) }
     var kind by rememberSaveable { mutableStateOf(WorkKind.All) }
     // The running one is on its own tab already.
     var folded by rememberSaveable { mutableStateOf(true) }

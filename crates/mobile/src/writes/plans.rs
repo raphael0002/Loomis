@@ -50,7 +50,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
                 project,
                 name: milestone_name(&name).map_err(sentence)?.to_owned(),
                 target: day,
-                sort_key: SortKey::between(last, None).map_err(sentence)?,
+                sort_key: SortKey::after(last),
                 description: milestone_about(&about).map_err(|_| ABOUT_LONG)?,
                 kind,
             }]

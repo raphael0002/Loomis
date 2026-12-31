@@ -140,7 +140,6 @@ fn row(
     .children(edge(
         "row-edge",
         domain::urgency(item.priority, item.done, item.due, today()),
-        0.,
         line.p.mode,
     ))
     .when(middle, |row| {

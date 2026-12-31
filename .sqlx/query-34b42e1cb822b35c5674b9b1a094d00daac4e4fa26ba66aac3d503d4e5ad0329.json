@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, idle_days, providers, picture_id, look, email_domains, session_days, second_step FROM workspaces",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "idle_days",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "idle_days"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "providers",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "providers"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "picture_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "picture_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "look",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "look"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "email_domains",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "email_domains"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "session_days",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "session_days"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "second_step",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "second_step"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "34b42e1cb822b35c5674b9b1a094d00daac4e4fa26ba66aac3d503d4e5ad0329"
+}

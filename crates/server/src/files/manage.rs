@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, State},
 };
 use domain::{
-    AttachmentId, ChannelId, FileKind, FolderId, IssueId, MessageId, ProjectId, UserId,
+    Action, AttachmentId, ChannelId, FileKind, FolderId, IssueId, MessageId, ProjectId, UserId,
     WorkspaceId, can_change_file_rules,
 };
 use protocol::{FileEntry, FileListing, FileShare, FileTotals, ListedFiles};
@@ -27,6 +27,17 @@ use crate::{
 
 /// Files in one answer.
 const PAGE: u16 = 100;
+
+/// The projects whose files whoever looks after them may erase for good; refuses everyone else.
+async fn eraser(tx: &mut Tx, session: &Authenticated) -> Result<Vec<Uuid>, ApiError> {
+    let view = keeper(tx, session).await?;
+    if !view.may_purge() {
+        return Err(ApiError::Forbidden);
+    }
+    let projects = view.reach().into_iter();
+    let projects = projects.filter(|&project| view.may(project, Action::EditIssue));
+    Ok(projects.map(ProjectId::as_uuid).collect())
+}
 
 /// What whoever looks after the files may see; refuses everyone else.
 async fn keeper(tx: &mut Tx, session: &Authenticated) -> Result<View, ApiError> {
@@ -300,11 +311,14 @@ pub(crate) async fn empty_trash(
     session: Authenticated,
     Path(workspace): Path<WorkspaceId>,
 ) -> Result<Json<u32>, ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    eraser(&mut tx, &session).await?;
+    tx.commit().await?;
     let mut erased: u32 = 0;
     loop {
         let writer = state.hub.writer(workspace).await;
         let mut tx = db::begin_write(&state.pool, workspace).await?;
-        let (projects, _) = reach(&keeper(&mut tx, &session).await?);
+        let projects = eraser(&mut tx, &session).await?;
         let trash = next_in_trash(&mut tx, &projects).await?;
         if trash.files.is_empty() && trash.folders.is_empty() {
             return Ok(Json(erased));

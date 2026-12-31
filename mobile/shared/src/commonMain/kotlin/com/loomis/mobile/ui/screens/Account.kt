@@ -194,7 +194,7 @@ private fun Workspaces(modifier: Modifier) {
     Panel("Your workspaces", modifier) {
         session.workspaces.forEach { workspace ->
             val here = workspace.id == session.workspace
-            SheetRow(workspace.name, chosen = here, leads = false, mark = { WorkspaceMark(workspace.mark, size = 36.dp) }, onClick = {
+            SheetRow(workspace.name, workspace.needs, chosen = here, leads = false, mark = { WorkspaceMark(workspace.mark, size = 36.dp) }, onClick = {
                 if (!here) {
                     haptics.tick()
                     actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
@@ -349,4 +349,6 @@ private val Link.said: String
         Link.Offline -> "Offline"
         Link.TooOld -> "Needs a newer app"
         Link.Removed -> "No longer a member"
+        Link.SignIn -> "Asks for another sign-in"
+        Link.SecondStep -> "Asks for a second step"
     }

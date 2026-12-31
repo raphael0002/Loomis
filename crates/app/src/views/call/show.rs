@@ -34,6 +34,14 @@ pub(super) struct Shown {
     back: BTreeMap<Show, Answer>,
 }
 
+impl Shown {
+    /// A number that was never given before.
+    const fn next(&mut self) -> u32 {
+        self.count += 1;
+        self.count
+    }
+}
+
 /// Why the server gave no place.
 const fn refused(show: Show, error: &AuthError) -> &'static str {
     match (error, show) {
@@ -188,8 +196,7 @@ impl Workspace {
             return;
         };
         let shown = &mut self.calls.shown;
-        shown.count += 1;
-        let number = shown.count;
+        let number = shown.next();
         shown.asks.insert(show, number);
         let back = shown.back.remove(&show);
         cx.spawn(async move |this, cx| {
@@ -243,7 +250,8 @@ impl Workspace {
     /// Shows `share` to the call. `title` is the name of the window.
     pub(super) fn share(&mut self, share: Share, title: String, cx: &mut Context<Self>) {
         let start = move |this: &mut Self, cx: &mut Context<Self>| {
-            this.calls.share = Some(share);
+            let turn = this.calls.shown.next();
+            this.calls.share = Some(Share { turn, ..share });
             this.pass_setup(cx);
             this.open_signs(&title, cx);
         };
@@ -252,15 +260,19 @@ impl Workspace {
 
     /// Shows `share` in the place of what is shared now, which the server knows of already.
     pub(super) fn share_other(&mut self, share: Share, title: &str, cx: &mut Context<Self>) {
-        if self.calls.share.replace(share) != Some(share) {
+        let now = self.calls.share.map_or(0, |share| share.turn);
+        if self.calls.share != Some(Share { turn: now, ..share }) {
+            let turn = self.calls.shown.next();
+            self.calls.share = Some(Share { turn, ..share });
             self.pass_setup(cx);
             self.open_signs(title, cx);
         }
     }
 
-    pub(super) fn turn_camera_on(&mut self, camera: Camera, cx: &mut Context<Self>) {
+    pub(super) fn turn_camera_on(&mut self, device: Option<String>, cx: &mut Context<Self>) {
         let start = |this: &mut Self, cx: &mut Context<Self>| {
-            this.calls.camera = Some(camera);
+            let turn = this.calls.shown.next();
+            this.calls.camera = Some(Camera { device, turn });
             this.pass_setup(cx);
         };
         self.ask_to_show(Show::Camera, start, cx);
@@ -322,17 +334,21 @@ impl Workspace {
         let Some(state) = self.calls.current.as_ref().map(|call| &call.state) else {
             return;
         };
-        let (screen, camera) = (state.screen, state.camera);
-        if let (Showing::Failed(why), Some(share)) = (screen, self.calls.share) {
+        // What it says about one from before does not end what is shown now.
+        let turn = self.calls.share.map(|share| share.turn);
+        let screen = (turn == Some(state.screen_turn)).then_some(state.screen);
+        let turn = self.calls.camera.as_ref().map(|camera| camera.turn);
+        let camera = (turn == Some(state.camera_turn)).then_some(state.camera);
+        if let (Some(Showing::Failed(why)), Some(share)) = (screen, self.calls.share) {
             self.stop_sharing(cx);
             let kind = Some(share.source.kind);
             self.show_toast(ended(Show::Screen, kind, why), cx);
         }
         // The preview ran until now: the same camera goes on in the call without a break.
-        if matches!(camera, Showing::On | Showing::Failed(_)) {
+        if matches!(camera, Some(Showing::On | Showing::Failed(_))) {
             self.camera_arrived(true, cx);
         }
-        if let (Showing::Failed(why), Some(_)) = (camera, &self.calls.camera) {
+        if let Some(Showing::Failed(why)) = camera {
             self.stop_camera(cx);
             self.show_toast(ended(Show::Camera, None, why), cx);
         }

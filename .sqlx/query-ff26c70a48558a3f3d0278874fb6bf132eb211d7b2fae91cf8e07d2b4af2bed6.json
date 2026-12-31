@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM change_log WHERE project_id = $1 AND entity = $2 AND entity_id = ANY($3) AND sync_id > (SELECT min(sync_id) FROM change_log WHERE project_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff26c70a48558a3f3d0278874fb6bf132eb211d7b2fae91cf8e07d2b4af2bed6"
+}

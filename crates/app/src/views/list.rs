@@ -1183,7 +1183,7 @@ impl IssueList {
             }))
             .when(!archived, |row| draggable(row, dragged, group.takes(), (drag, over), cx))
             .map(|row| with_issue_menu(row, id, &focus, |this, id| this.list.active = Some(id), cx))
-            .children(crate::components::priority::edge("row-edge", urgency, 0., p.mode))
+            .children(crate::components::priority::edge("row-edge", urgency, p.mode))
             .children(table_row(
                 &page,
                 columns,
@@ -1786,9 +1786,7 @@ pub(super) fn render(
     let picked = list.chosen.len();
     let card = card.child(header).children(view_bar::naming(this));
     if this.layout == Layout::Board {
-        return card
-            .track_scroll(&this.board.page)
-            .child(board::body(this, cx));
+        return board::under(card, this, cx);
     }
     let bare = count == 0 && has_target && !searched && !filtered;
     let bare = bare.then(|| nothing_yet(&p, cx));

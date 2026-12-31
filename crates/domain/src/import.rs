@@ -1,7 +1,12 @@
 //! Reading issue exports from Jira, Linear and spreadsheets: a small CSV reader and the
 //! column mapping each format needs; and writing a cell of one. No I/O, so an export is tested
 //! as text.
-use crate::{DomainError, ESTIMATE_MAX, LABEL_NAME_MAX, Priority, StatusCategory, TITLE_MAX};
+use std::{iter::Peekable, str::Chars, sync::Arc};
+
+use crate::{
+    DomainError, ESTIMATE_MAX, LABEL_NAME_MAX, LABELS_PER_ISSUE_MAX, Priority, StatusCategory,
+    TITLE_MAX,
+};
 
 /// Whose export is being read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,71 +34,99 @@ impl ImportFormat {
     }
 }
 
-/// One CSV row, header names paired with their values.
+/// Most rows one export may have. More are split over several files: a row that is already there is
+/// not made twice.
+pub const EXPORT_ROWS_MAX: usize = 10_000;
+const COLUMNS_MAX: usize = 1_000;
+
+/// One CSV row, to be read by the header's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
     /// Which row of a spreadsheet it is; the header is row 1.
     row: usize,
-    fields: Vec<(String, String)>,
+    /// The same one for every row: a long header times many rows would fill the memory.
+    header: Arc<[String]>,
+    values: Vec<String>,
 }
 
 impl Record {
     /// A column's value, by its header, ignoring case and surrounding space.
     pub fn get(&self, name: &str) -> Option<&str> {
         let name = name.trim();
-        self.fields
-            .iter()
+        (self.header.iter().zip(&self.values))
             .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
 }
 
-/// The rows of a CSV text with the line each starts on, and whether it ended within quotes.
-fn read_rows(text: &str, comma: char) -> (Vec<(usize, Vec<String>)>, bool) {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
-    let mut at = 1;
-    let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut seen = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' => {
-                quoted = !quoted;
-                seen = true;
-            }
-            c if c == comma && !quoted => {
-                row.push(std::mem::take(&mut field));
-                seen = true;
-            }
-            '\r' | '\n' if !quoted => {
-                if c == '\r' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                if seen || !field.is_empty() || !row.is_empty() {
-                    row.push(std::mem::take(&mut field));
-                    rows.push((at, std::mem::take(&mut row)));
-                    seen = false;
-                }
-                at += 1;
-            }
-            c => {
-                field.push(c);
-                seen = true;
-            }
+/// The rows of a CSV text with the line each starts on, read as they are asked for. Fields past
+/// the most columns are left out.
+struct Rows<'a> {
+    chars: Peekable<Chars<'a>>,
+    comma: char,
+    at: usize,
+    /// Within quotes: after the last row, whether the text was cut off.
+    quoted: bool,
+}
+
+impl<'a> Rows<'a> {
+    fn new(text: &'a str, comma: char) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        Self {
+            chars: text.chars().peekable(),
+            comma,
+            at: 1,
+            quoted: false,
         }
     }
-    if seen || !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push((at, row));
+}
+
+impl Iterator for Rows<'_> {
+    type Item = (usize, Vec<String>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut row: Vec<String> = Vec::new();
+        let mut field = String::new();
+        let mut seen = false;
+        while let Some(c) = self.chars.next() {
+            match c {
+                '"' if self.quoted && self.chars.peek() == Some(&'"') => {
+                    field.push('"');
+                    self.chars.next();
+                }
+                '"' => {
+                    self.quoted = !self.quoted;
+                    seen = true;
+                }
+                c if c == self.comma && !self.quoted => {
+                    let field = std::mem::take(&mut field);
+                    if row.len() <= COLUMNS_MAX {
+                        row.push(field);
+                    }
+                    seen = true;
+                }
+                '\r' | '\n' if !self.quoted => {
+                    if c == '\r' && self.chars.peek() == Some(&'\n') {
+                        self.chars.next();
+                    }
+                    let at = self.at;
+                    self.at += 1;
+                    if seen {
+                        row.push(field);
+                        return Some((at, row));
+                    }
+                }
+                c => {
+                    field.push(c);
+                    seen = true;
+                }
+            }
+        }
+        seen.then(|| {
+            row.push(field);
+            (self.at, row)
+        })
     }
-    (rows, quoted)
 }
 
 /// The rows of a CSV text, to look at: what it separates its fields by is taken from its first
@@ -106,27 +139,55 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
         .into_iter()
         .max_by_key(count)
         .unwrap_or(',');
-    let (rows, _) = read_rows(text, comma);
-    rows.into_iter().map(|(_, row)| row).collect()
+    Rows::new(text, comma).map(|(_, row)| row).collect()
+}
+
+/// The records of an export, read as they are asked for.
+struct Records<'a> {
+    rows: Rows<'a>,
+    header: Arc<[String]>,
+    read: usize,
+}
+
+fn records(text: &str) -> Result<Records<'_>, DomainError> {
+    let mut rows = Rows::new(text, ',');
+    let header: Arc<[String]> = rows.next().map_or_else(Arc::default, |(_, row)| row.into());
+    if header.len() > COLUMNS_MAX {
+        return Err(DomainError::ExportTooLarge);
+    }
+    Ok(Records {
+        rows,
+        header,
+        read: 0,
+    })
+}
+
+impl Iterator for Records<'_> {
+    type Item = Result<Record, DomainError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.rows.next();
+        if self.rows.quoted {
+            return Some(Err(DomainError::InvalidExport));
+        }
+        let (row, values) = next?;
+        self.read += 1;
+        Some(if self.read > EXPORT_ROWS_MAX {
+            Err(DomainError::ExportTooLarge)
+        } else {
+            Ok(Record {
+                row,
+                header: Arc::clone(&self.header),
+                values,
+            })
+        })
+    }
 }
 
 /// A CSV text as records: the first row names the columns, quoted fields may hold commas,
 /// doubled quotes and newlines, and a byte-order mark is skipped.
 pub fn parse_records(text: &str) -> Result<Vec<Record>, DomainError> {
-    let (rows, open) = read_rows(text, ',');
-    if open {
-        return Err(DomainError::InvalidExport);
-    }
-    let mut rows = rows.into_iter();
-    let Some((_, header)) = rows.next() else {
-        return Ok(Vec::new());
-    };
-    Ok(rows
-        .map(|(row, values)| Record {
-            row,
-            fields: header.iter().cloned().zip(values).collect(),
-        })
-        .collect())
+    records(text)?.collect()
 }
 
 /// One issue from an export, before it is made in a project.
@@ -165,7 +226,8 @@ pub struct Export {
 /// same file still imports once.
 pub fn read_export(format: ImportFormat, text: &str) -> Result<Export, DomainError> {
     let mut export = Export::default();
-    for record in parse_records(text)? {
+    for record in records(text)? {
+        let record = record?;
         match imported(format, &record) {
             Some(issue) => export.issues.push(issue),
             None => export.untitled.push(record.row),
@@ -181,17 +243,17 @@ pub fn import(format: ImportFormat, text: &str) -> Result<Vec<ImportedIssue>, Do
 
 /// Whose export `text` looks like, by the columns only that tracker has.
 pub fn import_format(text: &str) -> Result<ImportFormat, DomainError> {
-    let records = parse_records(text)?;
-    let has = |names: &[&str]| {
-        let mut records = records.iter();
-        records.any(|record| names.iter().all(|name| record.get(name).is_some()))
-    };
-    Ok(if has(&["Issue key", "Summary"]) {
-        ImportFormat::Jira
-    } else if has(&["ID", "Team", "Title"]) {
-        ImportFormat::Linear
-    } else {
-        ImportFormat::Csv
+    let (mut jira, mut linear) = (false, false);
+    for record in records(text)? {
+        let record = record?;
+        let has = |names: &[&str]| names.iter().all(|name| record.get(name).is_some());
+        jira |= has(&["Issue key", "Summary"]);
+        linear |= has(&["ID", "Team", "Title"]);
+    }
+    Ok(match (jira, linear) {
+        (true, _) => ImportFormat::Jira,
+        (false, true) => ImportFormat::Linear,
+        (false, false) => ImportFormat::Csv,
     })
 }
 
@@ -250,6 +312,7 @@ fn imported(format: ImportFormat, record: &Record) -> Option<ImportedIssue> {
         text.split(',')
             .map(str::trim)
             .filter(|label| !label.is_empty())
+            .take(LABELS_PER_ISSUE_MAX)
             .map(|label| label.chars().take(LABEL_NAME_MAX).collect())
             .collect()
     });
@@ -312,14 +375,26 @@ pub fn import_priority(text: &str) -> Priority {
 }
 
 /// `text` as one CSV cell. A spreadsheet runs a cell that starts like a formula, so such a cell
-/// gets a leading `'`, which makes it text.
+/// gets a leading `'`, which makes it text; and so does a formula after a sign that some
+/// spreadsheets begin a new cell at. Line breaks inside the text stay as they are.
 pub fn csv_cell(text: &str) -> String {
-    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
-        "'"
-    } else {
-        ""
-    };
-    format!("\"{guard}{}\"", text.replace('"', "\"\""))
+    let mut cell = String::with_capacity(text.len() + 2);
+    cell.push('"');
+    let mut begins = true;
+    for letter in text.chars() {
+        let splits = matches!(letter, '\t' | '\r' | '\n');
+        let first = cell.len() == 1;
+        if (first && splits) || (begins && matches!(letter, '=' | '+' | '-' | '@')) {
+            cell.push('\'');
+        }
+        if letter == '"' {
+            cell.push('"');
+        }
+        cell.push(letter);
+        begins = splits || letter == ';' || (begins && matches!(letter, ' ' | '"'));
+    }
+    cell.push('"');
+    cell
 }
 
 #[cfg(test)]

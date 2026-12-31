@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"rows!\", COALESCE(sum(bytes), 0)::bigint AS \"bytes!\" FROM\n           (SELECT octet_length(payload) AS bytes FROM change_log\n             WHERE sync_id > $1 LIMIT $2) gap",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rows!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "5dda168e52e56dbea0404cb4adf3656769813a009c56508d0951337f978fec01"
+}

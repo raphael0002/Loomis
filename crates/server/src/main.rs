@@ -64,8 +64,13 @@ fn run() -> Result<(), BoxError> {
             }
             _ => return Err(USAGE.into()),
         }
+        if let Some(key) = &config.secret_key {
+            server::offer_second_step(key)?;
+        }
         let helper = std::env::current_exe()?;
-        let files = server::FileStore::open(&pool, config.files_dir, helper).await?;
+        let files = server::FileStore::open(&pool, config.files_dir, helper)
+            .await?
+            .with_limits(config.file_limits);
         let listener = TcpListener::bind(config.listen).await?;
         tracing::info!(address = %config.listen, "listening");
         let (stopping, stopped) = oneshot::channel();

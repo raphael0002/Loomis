@@ -301,8 +301,15 @@ std::unique_ptr<SoundCapturer> new_sound_capturer(uint64_t window) {
   const DWORD process =
       only ? ProcessOf(reinterpret_cast<HWND>(static_cast<uintptr_t>(window)))
            : GetCurrentProcessId();
+  // The shell started most programs, so with the sound of an Explorer window
+  // theirs would be heard too.
+  DWORD shell = 0;
+  GetWindowThreadProcessId(GetShellWindow(), &shell);
+  if (process == 0 || (only && process == shell)) {
+    return nullptr;
+  }
   std::unique_ptr<SoundCapturer> it(new SoundCapturer());
-  if (process == 0 || !it->Open(process, only)) {
+  if (!it->Open(process, only)) {
     return nullptr;
   }
   return it;

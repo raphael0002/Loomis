@@ -11,7 +11,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use domain::{AttachmentId, FILE_HEAD, PictureId, WorkspaceId, disk_name, opens_outside};
+use domain::{
+    AttachmentId, FILE_HEAD, PictureId, WorkspaceId, disk_name, is_program, opens_outside,
+};
 use protocol::{FileCopy, FileDetails};
 use reqwest::{
     Response, StatusCode, Url,
@@ -25,7 +27,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Auth, AuthError, Connection, Status};
+use crate::{Auth, AuthError, Connection, Status, now_ms};
 
 mod sending;
 
@@ -483,8 +485,8 @@ impl Files {
         Err(FileError::NotReady)
     }
 
-    /// Writes the file to `to`. It appears there only once it is whole. Windows is told that it
-    /// came from elsewhere, as a browser does.
+    /// Writes the file to `to`. It appears there only once it is whole. The system is told that
+    /// it came from elsewhere, as a browser does.
     pub(crate) async fn save(&self, id: AttachmentId, to: &Path) -> Result<(), FileError> {
         let folder = to.parent().ok_or(io::ErrorKind::InvalidInput);
         let folder = folder.map_err(io::Error::from)?;
@@ -588,6 +590,17 @@ impl Files {
     }
 }
 
+/// What a file is called when a person keeps it on their device. What would be a program there
+/// gets an ending that opens as text.
+pub fn saved_name(name: &str) -> String {
+    let name = disk_name(name);
+    if is_program(&name, &[]) {
+        format!("{name}.txt")
+    } else {
+        name
+    }
+}
+
 /// A file being written, taken away again unless it was finished and moved.
 struct Unfinished(PathBuf);
 
@@ -598,14 +611,21 @@ impl Drop for Unfinished {
     }
 }
 
-/// Windows then asks before a program opens it, and Word opens it protected.
-// ponytail: a Mac keeps such a mark too, in an attribute no library here can write.
+/// Windows then asks before a program opens it, and Word opens it protected. A Mac checks a
+/// program in it before it runs.
 async fn came_from_elsewhere(path: &Path) {
     if cfg!(windows) {
         let mut stream = path.as_os_str().to_owned();
         stream.push(":Zone.Identifier");
         // Not every disk has room for the mark.
         let _ = tokio::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n").await;
+    } else if cfg!(target_os = "macos") {
+        // As a browser marks it: downloaded, not looked at yet, when (in seconds) and by whom.
+        let mark = format!("0081;{:x};Loomis;", now_ms() / 1_000);
+        let mut tool = std::process::Command::new("/usr/bin/xattr");
+        tool.args(["-w", "com.apple.quarantine", &mark]).arg(path);
+        // Not every disk has room for the mark.
+        let _ = blocking(move || tool.status()).await;
     }
 }
 

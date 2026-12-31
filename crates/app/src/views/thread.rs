@@ -13,13 +13,11 @@ use domain::{
 };
 use gpui_kit::{
     AnyElement, Bounds, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    ImageSource, Pixels, Point, Resource, Role, SharedString, Stateful, StyledText, Subscription,
-    Window,
+    Pixels, Point, Role, SharedString, Stateful, StyledText, Subscription, Window,
     component::{
         Sizable as _,
         button::ButtonVariants as _,
         input::{InputEvent, Textarea, TextareaState},
-        text::TextView,
     },
     div,
     prelude::*,
@@ -42,7 +40,7 @@ use super::{
 use crate::{
     components::segmented::{self, Size},
     icons::Icon,
-    motion, shell, spots, theme,
+    motion, spots, theme,
     ui::{self, tokens},
 };
 
@@ -1134,16 +1132,9 @@ fn comment(
     let id = shown.id;
     let live = shown.body.is_some();
     let body = match shown.body {
-        Some(text) => TextView::markdown(SharedString::from(format!("comment-text-{id}")), text)
-            // As in descriptions: never fetch what a comment points at.
-            .image_source(|_| ImageSource::Resource(Resource::Embedded(SharedString::default())))
-            .selectable(true)
-            .on_link_click(|url, _, _, cx| {
-                if shell::browsable(url) {
-                    cx.open_url(url);
-                }
-            })
-            .into_any_element(),
+        Some(text) => {
+            ui::markdown(SharedString::from(format!("comment-text-{id}")), text).into_any_element()
+        }
         None => div()
             .italic()
             .text_color(page.mu)

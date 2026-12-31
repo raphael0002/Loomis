@@ -10,11 +10,12 @@ use axum::{
     response::IntoResponse,
 };
 use domain::{
-    PictureId, UserId, WORKSPACE_EMOJI_MAX, WORKSPACE_LOOKS, WorkspaceId, can_add_emoji,
-    can_run_workspace, emoji_name,
+    Actor, PictureId, UserId, WORKSPACE_EMOJI_MAX, WORKSPACE_LOOKS, WorkspaceId, can_add_emoji,
+    can_run_workspace, emoji_name, square_of,
 };
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
 use protocol::{Change, Row};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
@@ -33,6 +34,8 @@ const UNPACKED_MAX: u64 = 70 * 1024 * 1024;
 /// Twice what the largest avatar of the apps takes.
 const SIDE: u32 = 256;
 const QUALITY: f32 = 86.0;
+/// One picture takes up to `UNPACKED_MAX` while it is made small; the others wait.
+static TURNS: Semaphore = Semaphore::const_new(2);
 
 /// Makes what was sent the picture of the person who sent it, everywhere they are.
 pub(crate) async fn set_mine(
@@ -67,6 +70,7 @@ pub(crate) async fn set_workspace(
     Path(workspace): Path<WorkspaceId>,
     sent: Bytes,
 ) -> Result<StatusCode, ApiError> {
+    allowed(&state, &session, workspace, can_run_workspace).await?;
     let bytes = small(sent, cut).await?;
     dress(&state, &session, workspace, Dress::Picture(&bytes)).await
 }
@@ -80,6 +84,7 @@ pub(crate) async fn set_look(
     if look >= WORKSPACE_LOOKS {
         return Err(ApiError::Invalid("look"));
     }
+    allowed(&state, &session, workspace, can_run_workspace).await?;
     dress(&state, &session, workspace, Dress::Look(look)).await
 }
 
@@ -103,6 +108,24 @@ pub(crate) async fn picture(
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
     Ok((headers, bytes))
+}
+
+/// Refuses who may not, before any work is done on what they sent. The write asks again.
+async fn allowed(
+    state: &AppState,
+    session: &Authenticated,
+    workspace: WorkspaceId,
+    may: fn(&Actor) -> bool,
+) -> Result<(), ApiError> {
+    let mut tx = db::begin_read(&state.pool, workspace).await?;
+    let acting = db::acting(&mut tx, session.user, Some(session.id)).await?;
+    tx.commit().await?;
+    let (actor, _) = acting.ok_or(ApiError::NotMember)?;
+    if may(&actor) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
 }
 
 enum Dress<'a> {
@@ -174,6 +197,7 @@ pub(crate) async fn set_emoji(
     sent: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let name = emoji_name(&name).map_err(|_| ApiError::Invalid("name"))?;
+    allowed(&state, &session, workspace, can_add_emoji).await?;
     let bytes = small(sent, fitted).await?;
     own_emoji(&state, &session, workspace, name, Some(&bytes)).await
 }
@@ -183,6 +207,7 @@ pub(crate) async fn remove_emoji(
     session: Authenticated,
     Path((workspace, name)): Path<(WorkspaceId, String)>,
 ) -> Result<StatusCode, ApiError> {
+    allowed(&state, &session, workspace, can_add_emoji).await?;
     own_emoji(&state, &session, workspace, &name, None).await
 }
 
@@ -266,6 +291,7 @@ async fn forget(tx: &mut Tx, old: Option<Uuid>) -> Result<(), DbError> {
 
 /// What was sent, as the apps show it.
 async fn small(sent: Bytes, shape: fn(&DynamicImage) -> RgbaImage) -> Result<Vec<u8>, ApiError> {
+    let _turn = TURNS.acquire().await;
     tokio::task::spawn_blocking(move || shrink(&sent, shape))
         .await
         .ok()
@@ -294,10 +320,13 @@ fn shrink(sent: &[u8], shape: fn(&DynamicImage) -> RgbaImage) -> Option<Vec<u8>>
     Some(encoder.encode(QUALITY).to_vec())
 }
 
-/// Cut to a square.
+/// Cut to a square first: a strip made large enough to fill one would take a gigabyte.
 fn cut(image: &DynamicImage) -> RgbaImage {
-    let square = image.resize_to_fill(SIDE, SIDE, FilterType::Lanczos3);
-    square.into_rgba8()
+    let (left, top, side) = square_of(image.width(), image.height(), false);
+    let square = image.crop_imm(left, top, side, side);
+    square
+        .resize_exact(SIDE, SIDE, FilterType::Lanczos3)
+        .into_rgba8()
 }
 
 /// Whole, in the middle of a square.
@@ -309,3 +338,6 @@ fn fitted(image: &DynamicImage) -> RgbaImage {
     image::imageops::overlay(&mut square, &small.into_rgba8(), left, top);
     square
 }
+
+#[cfg(test)]
+mod tests;

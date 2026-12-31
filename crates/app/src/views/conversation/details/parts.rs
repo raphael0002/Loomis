@@ -2,12 +2,8 @@
 //! the people in the thread. One with nothing in it and nothing to add is left out.
 use domain::{IssueId, logged_text, seconds_clock_text};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, Focusable, ImageSource, Resource, Role, SharedString,
-    Toggled, Window,
-    component::{
-        input::{Input, InputEvent, InputState},
-        text::TextView,
-    },
+    AnyElement, Context, Div, Entity, Focusable, Role, SharedString, Toggled, Window,
+    component::input::{Input, InputEvent, InputState},
     div,
     prelude::*,
 };
@@ -20,7 +16,7 @@ use super::{
 use crate::{
     icons::Icon,
     scale::px,
-    shell, theme,
+    theme,
     ui::{self, tokens},
     views::{
         aside::{faced, is_whole, show_more},
@@ -80,17 +76,7 @@ fn description(
     let id = SharedString::from(format!("inbox-description-{}", details.issue));
     Some(part(this, DESCRIPTION, (None, None), p, cx, |this, cx| {
         let page = tokens::page(p.mode);
-        // Never fetch what a description points at: a `\\host\x.png` path would make Windows
-        // connect to that host and offer the user's credentials.
-        let none = |_: &_| ImageSource::Resource(Resource::Embedded(SharedString::default()));
-        let text = TextView::markdown(id, text)
-            .image_source(none)
-            .selectable(true)
-            .on_link_click(|url, _, _, cx| {
-                if shell::browsable(url) {
-                    cx.open_url(url);
-                }
-            });
+        let text = ui::markdown(id, text);
         let text = div()
             .px(px(8.))
             .text_size(px(13.))

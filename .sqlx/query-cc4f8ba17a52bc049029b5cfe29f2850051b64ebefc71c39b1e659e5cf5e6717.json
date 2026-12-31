@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"lately!\" FROM calls\n               WHERE channel_id = $1 AND by_id = $2 AND began_at > now() - interval '10 minutes'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lately!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cc4f8ba17a52bc049029b5cfe29f2850051b64ebefc71c39b1e659e5cf5e6717"
+}

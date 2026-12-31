@@ -37,6 +37,8 @@ use crate::{
     voice,
 };
 
+/// How many calls one person begins in a conversation within ten minutes.
+const BEGUN_MOST: i64 = 10;
 /// What the line about a call says at first, for apps that know no such lines.
 const STARTED: &str = "Started a call";
 const MISSED: &str = "Missed call";
@@ -334,7 +336,7 @@ struct Running {
 
 impl<'a> Desk<'a> {
     async fn open(hub: &'a Hub, pool: &PgPool, workspace: WorkspaceId) -> Result<Self, DbError> {
-        let writer = hub.writer(workspace).await;
+        let writer = hub.writer_soon(workspace).await?;
         let mut tx = db::begin_write(pool, workspace).await?;
         // After the lock, for which this may have waited.
         let now_ms = clock(&mut tx).await?;
@@ -692,6 +694,8 @@ impl<'a> Desk<'a> {
                            JOIN channel_members b ON b.channel_id = a.channel_id
                            JOIN channels c ON c.id = a.channel_id
                            WHERE a.user_id = $1 AND b.user_id = $2 AND c.kind <> 'direct'
+                             -- Not one the caller made just to ring them.
+                             AND (c.creator_id IS DISTINCT FROM $2 OR c.created_at < now() - interval '1 day')
                              AND c.archived_at IS NULL) AS "shares!"
                FROM memberships m
                LEFT JOIN channel_members cm ON cm.channel_id = $3 AND cm.user_id = m.user_id
@@ -837,11 +841,34 @@ impl<'a> Desk<'a> {
             .collect();
         begun.sort_unstable();
         for (since_ms, channel, user) in begun {
-            if self.running(channel).await?.is_none() {
+            if self.running(channel).await?.is_none() && self.may_begin(channel, user).await? {
                 self.begin(channel, user, since_ms).await?;
             }
         }
         Ok(())
+    }
+
+    /// Whether `user` may write the line a new call leaves in a conversation. Whoever may not is
+    /// still heard in a call that someone else begins.
+    async fn may_begin(&mut self, channel: ChannelId, user: UserId) -> Result<bool, DbError> {
+        let Some((actor, _)) = db::actor(&mut self.tx, user).await? else {
+            return Ok(false);
+        };
+        let Some(standing) = chat::standing(&mut self.tx, channel, user).await? else {
+            return Ok(false);
+        };
+        if !can_post(&actor, standing.room) {
+            return Ok(false);
+        }
+        let lately = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "lately!" FROM calls
+               WHERE channel_id = $1 AND by_id = $2 AND began_at > now() - interval '10 minutes'"#,
+            channel.as_uuid(),
+            user.as_uuid()
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        Ok(lately < BEGUN_MOST)
     }
 
     /// Writes down who came, and since when there are two.

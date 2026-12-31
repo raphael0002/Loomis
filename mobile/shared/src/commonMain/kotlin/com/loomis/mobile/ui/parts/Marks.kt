@@ -8,11 +8,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -44,6 +47,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.model.Health
@@ -52,13 +56,16 @@ import com.loomis.mobile.ui.model.Presence
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.State
 import com.loomis.mobile.ui.model.StatusCategory
+import com.loomis.mobile.ui.theme.BadgeRed
 import com.loomis.mobile.ui.theme.DoneGreen
 import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.Tone
 import com.loomis.mobile.ui.theme.moving
+import com.loomis.mobile.ui.theme.type
 
 
 /** The desktop draws a status named for review as its own mark; the category is the same. */
@@ -106,10 +113,26 @@ fun Tick(on: Boolean, modifier: Modifier = Modifier, shape: Shape = CircleShape,
     ) { if (on) Icon(Icons.Tick, null, Modifier.size(14.dp), tint = Color.White) }
 }
 
+/** A card's priority with its name, on a tint of its colour. Urgent alone is filled: the eye finds it first. */
+@Composable
+fun PriorityTag(priority: Priority, modifier: Modifier = Modifier) {
+    val colors = LoomisTheme.colors
+    val urgent = priority == Priority.Urgent
+    val color = if (urgent) BadgeRed else colors.priority(priority)
+    Row(
+        modifier.background(if (urgent) color else color.copy(alpha = 0.12f), CircleShape).padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+            .clearAndSetSemantics { contentDescription = "${priority.label} priority" },
+        Arrangement.spacedBy(4.dp),
+        Alignment.CenterVertically,
+    ) {
+        PriorityBars(priority, Modifier.size(14.dp), color)
+        Text(priority.label, color = if (urgent) Color.White else colors.text2, style = type(12f, Medium), maxLines = 1)
+    }
+}
+
 /** Bars that fill with importance; urgent is a filled square with a mark, never colour alone. */
 @Composable
-fun PriorityBars(priority: Priority, modifier: Modifier = Modifier) {
-    val color = LoomisTheme.colors.priority(priority)
+fun PriorityBars(priority: Priority, modifier: Modifier = Modifier, color: Color = LoomisTheme.colors.priority(priority)) {
     val empty = LoomisTheme.colors.faint
     Canvas(modifier.size(18.dp)) {
         val unit = size.minDimension / 18f

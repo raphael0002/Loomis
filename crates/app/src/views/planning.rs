@@ -654,9 +654,7 @@ impl Workspace {
                 .planned(project, kind)
                 .last()
                 .map(|m| m.sort_key.clone());
-            let Ok(sort_key) = SortKey::between(last.as_ref(), None) else {
-                return;
-            };
+            let sort_key = SortKey::after(last.as_ref());
             let id = MilestoneId::from_uuid(Uuid::now_v7());
             let mut ops = vec![Op::CreateMilestone {
                 id,

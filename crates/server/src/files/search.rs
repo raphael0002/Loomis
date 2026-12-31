@@ -13,8 +13,12 @@ use crate::{
     api::ApiError,
     db::{self, DbError, Tx},
     http::{AppState, Authenticated},
+    limit::SEARCHES,
     view::View,
 };
+
+/// How long PostgreSQL may look for something.
+pub(super) const SEARCH_TIME: &str = "5s";
 
 /// Files in an answer, and pages when one file was asked about.
 const FILES: usize = 30;
@@ -31,6 +35,7 @@ pub(crate) async fn search(
     Path(workspace): Path<WorkspaceId>,
     Json(asked): Json<FileSearch>,
 ) -> Result<Json<FileHits>, ApiError> {
+    let _turn = SEARCHES.take(session.user).await.ok_or(ApiError::Busy)?;
     let mut tx = db::begin_read(&state.pool, workspace).await?;
     let view = View::load(&mut tx, session.user, Some(session.id))
         .await?
@@ -38,21 +43,34 @@ pub(crate) async fn search(
     Ok(Json(find(&mut tx, workspace, &view, &asked).await?))
 }
 
-/// What the typed words ask of PostgreSQL; `None` when there is nothing to look for.
+/// What the typed words ask of PostgreSQL; `None` when there is nothing to look for, or only what
+/// must not be there, which nearly everything answers. The search in `tx` then has `SEARCH_TIME`.
 pub(crate) async fn question(tx: &mut Tx, typed: &str) -> Result<Option<String>, DbError> {
     let Some(words) = file_words(typed) else {
         return Ok(None);
     };
     // Otherwise each word that is too common to look for is a line in the log.
-    sqlx::query("SET LOCAL client_min_messages = warning")
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "SELECT set_config('client_min_messages', 'warning', true), \
+                set_config('statement_timeout', $1, true)",
+    )
+    .bind(SEARCH_TIME)
+    .execute(&mut **tx)
+    .await?;
     let question = sqlx::query_scalar!(
-        r#"SELECT (
-               (websearch_to_tsquery('simple', $1) || websearch_to_tsquery('english', $1))
-               && CASE WHEN $2::text IS NULL THEN websearch_to_tsquery('simple', '')
-                  ELSE to_tsquery('simple', $2 || ':*') || plainto_tsquery('english', $2) END
-           )::text AS "question!""#,
+        r#"WITH typed AS (
+               SELECT websearch_to_tsquery('simple', $1) AS plain,
+                      websearch_to_tsquery('english', $1) AS forms,
+                      CASE WHEN $2::text IS NULL THEN websearch_to_tsquery('simple', '')
+                      ELSE to_tsquery('simple', $2 || ':*') || plainto_tsquery('english', $2)
+                      END AS last
+           )
+           -- `T` stands for all there is. A word too common for its forms may leave that.
+           SELECT CASE WHEN querytree((plain || forms) && last) <> 'T'
+                           THEN ((plain || forms) && last)::text
+                       WHEN querytree(plain && last) <> 'T' THEN (plain && last)::text
+                       ELSE '' END AS "question!"
+           FROM typed"#,
         words.whole,
         words.last
     )
