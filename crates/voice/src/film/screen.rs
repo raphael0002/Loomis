@@ -43,6 +43,9 @@ const PAUSE: Duration = Duration::from_millis(20);
 /// time, and whoever comes in has one at once.
 #[cfg(windows)]
 const AGAIN: Duration = Duration::from_millis(100);
+/// After this long without a first picture the way it is captured is taken for stuck.
+#[cfg(windows)]
+const STUCK: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -86,12 +89,12 @@ impl Style {
         }
     }
 
-    /// How many capturers take turns where the graphics card does not keep the pictures. On Windows
-    /// each waits some 50 ms for it to hand over a large one, however fast the computer is; what a
+    /// How many capturers take turns; one is enough where the graphics card may help and keeps the
+    /// pictures. On Windows each waits some 50 ms for it to hand over a large one, however fast the computer is; what a
     /// Mac has comes by itself.
-    fn eyes(self) -> u32 {
+    fn eyes(self, card: bool) -> u32 {
         match self {
-            _ if !cfg!(windows) || on_card() => 1,
+            _ if !cfg!(windows) || (card && on_card()) => 1,
             Self::Text => 2,
             Self::Video => 3,
         }
@@ -222,19 +225,23 @@ fn look_at<S: Send + Sync + 'static, T: Send + 'static>(
     }
 }
 
-fn capturer(kind: Kind) -> Option<DesktopCapturer> {
+/// Something to capture with. With `card` the graphics card helps on Windows, which is faster and
+/// smoother; but a driver or a service that is stuck then holds it up, for minutes at times.
+fn capturer(kind: Kind, card: bool) -> Option<DesktopCapturer> {
     let mut options = DesktopCapturerOptions::new(match kind {
         Kind::Screen => DesktopCaptureSourceType::Screen,
         Kind::Window => DesktopCaptureSourceType::Window,
     });
     options.set_include_cursor(true);
+    options.set_gpu(card);
     #[cfg(target_os = "macos")]
     options.set_sck_system_picker(false);
     DesktopCapturer::new(options)
 }
 
 fn list(kind: Kind) -> Vec<CaptureSource> {
-    let mut found = capturer(kind).map_or_else(Vec::new, |capturer| capturer.get_source_list());
+    let mut found =
+        capturer(kind, false).map_or_else(Vec::new, |capturer| capturer.get_source_list());
     // One without a name cannot be told from others.
     found.retain(|found| kind == Kind::Screen || !found.title().trim().is_empty());
     found
@@ -251,7 +258,8 @@ fn is_seen(wide: u32, high: u32, pixels: &[u8]) -> bool {
 }
 
 fn small(kind: Kind, found: &CaptureSource) -> Option<Picture> {
-    let mut capturer = capturer(kind)?;
+    // There can be many windows: a small picture of each is not worth opening the card for.
+    let mut capturer = capturer(kind, false)?;
     let (came, over) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
     let (to, gone) = (came.clone(), over.clone());
     capturer.start_capture(Some(found.clone()), move |frame| match frame {
@@ -283,12 +291,7 @@ fn small(kind: Kind, found: &CaptureSource) -> Option<Picture> {
 /// Lets `feed` have the pictures of a screen or window until it is stopped, or until another one
 /// is started for it.
 pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
-    let take = Arc::new(Take {
-        feed: feed.clone(),
-        turn: feed.begin(),
-        asked: AtomicU32::new(0),
-        given: Mutex::new(0),
-    });
+    let take = Take::new(feed.clone(), feed.begin());
     // Asking for the first time takes a moment, and nobody who asks for a screen waits here.
     let first = take.clone();
     let thread = thread::Builder::new().name("screens".to_owned());
@@ -298,29 +301,46 @@ pub(crate) fn start(source: Source, style: Style, feed: &Arc<Feed>) {
     }
 }
 
+/// Lets `take` see it the best way. When nothing comes of that for a while, something in Windows is
+/// stuck, and another one goes on without what can get stuck.
+#[cfg(windows)]
 fn look(source: Source, style: Style, take: &Arc<Take>) {
-    #[cfg(windows)]
-    if on_card()
-        && let Some(why) = follow(source, style, take)
-    {
-        if take.goes_on() {
-            take.feed.fail(why);
+    let seeing = take.clone();
+    let thread = thread::Builder::new().name("screen".to_owned());
+    let started = thread.spawn(move || {
+        if !on_card() {
+            open_eyes(source, style, &seeing, true);
+        } else if let Some(why) = follow(source, style, &seeing) {
+            seeing.fail(why);
+        } else if let Some(other) = seeing.hand_over(false) {
+            open_eyes(source, style, &other, false);
         }
-        return;
+    });
+    if (started.is_err() || take.is_stuck(STUCK))
+        && let Some(other) = take.hand_over(true)
+    {
+        open_eyes(source, style, &other, false);
     }
-    let feed = &take.feed;
-    for eye in 0..style.eyes() {
-        let take = take.clone();
+}
+
+#[cfg(not(windows))]
+fn look(source: Source, style: Style, take: &Arc<Take>) {
+    open_eyes(source, style, take, true);
+}
+
+fn open_eyes(source: Source, style: Style, take: &Arc<Take>, card: bool) {
+    for eye in 0..style.eyes(card) {
+        let seeing = take.clone();
         let thread = thread::Builder::new().name("screen".to_owned());
         let started = thread.spawn(move || {
-            let why = run(source, style, &take, eye);
+            let why = run(source, style, &seeing, eye, card);
             // The others only help.
-            if take.goes_on() && (eye == 0 || why == NotShown::Gone) {
-                take.feed.fail(why);
+            if eye == 0 || why == NotShown::Gone {
+                seeing.fail(why);
             }
         });
         if started.is_err() && eye == 0 {
-            feed.fail(NotShown::Refused);
+            take.fail(NotShown::Refused);
         }
     }
 }
@@ -339,13 +359,16 @@ fn follow(source: Source, style: Style, take: &Take) -> Option<NotShown> {
         }
         let is_window = source.kind == Kind::Window;
         let capturer = GpuCapturer::new(is_window, source.id, style.size(), style.rate())?;
-        if let Some(why) = watch(capturer, style, take) {
-            return Some(why);
+        match watch(capturer, style, take) {
+            // It began, and no picture came.
+            Some(NotShown::Refused) => return None,
+            Some(why) => return Some(why),
+            None => {}
         }
         // The graphics card began anew, or the screen has another size: what is shared is still
         // there, and whoever watches must not lose it for that.
         if !tries.again(Instant::now()) {
-            return Some(NotShown::Gone);
+            return None;
         }
         thread::sleep(PAUSE * 10);
     }
@@ -362,13 +385,13 @@ fn watch(mut capturer: GpuCapturer, style: Style, take: &Take) -> Option<NotShow
     while take.goes_on() {
         if let Some(picture) = capturer.next(wait) {
             let buffer = Shared::from(picture.buffer);
-            take.feed.give_at(buffer.clone(), picture.timestamp_us);
+            take.give_next(buffer.clone(), picture.timestamp_us);
             last = Some((buffer, picture.timestamp_us, Instant::now()));
         } else if capturer.is_over() {
             return None;
         } else if let Some((buffer, at, since)) = &last {
             let later = i64::try_from(since.elapsed().as_micros()).unwrap_or(0);
-            take.feed.give_at(buffer.clone(), at + later);
+            take.give_next(buffer.clone(), at + later);
         } else if begun.elapsed() > FIRST_LIMIT {
             return Some(NotShown::Refused);
         }
@@ -431,6 +454,40 @@ struct Take {
 }
 
 impl Take {
+    fn new(feed: Arc<Feed>, turn: u32) -> Arc<Self> {
+        Arc::new(Self {
+            feed,
+            turn,
+            asked: AtomicU32::new(0),
+            given: Mutex::new(0),
+        })
+    }
+
+    /// Another one that goes on in its place, unless it is over or something else is shared. One
+    /// that is taken for `stuck` keeps its place if a picture came after all.
+    #[cfg(windows)]
+    fn hand_over(&self, stuck: bool) -> Option<Arc<Self>> {
+        let given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if stuck && *given > 0 {
+            return None;
+        }
+        let turn = self.feed.hand_over(self.turn)?;
+        Some(Self::new(self.feed.clone(), turn))
+    }
+
+    /// Waits for its first picture; true if none came within `limit` and it is still wanted.
+    #[cfg(windows)]
+    fn is_stuck(&self, limit: Duration) -> bool {
+        let begun = Instant::now();
+        while self.goes_on() && !self.has_begun() {
+            if begun.elapsed() > limit {
+                return true;
+            }
+            thread::sleep(PAUSE);
+        }
+        false
+    }
+
     fn goes_on(&self) -> bool {
         self.feed.is_turn(self.turn)
     }
@@ -444,17 +501,35 @@ impl Take {
         }
     }
 
+    /// Gives the next picture of those that come by themselves, seen at `at` of a clock of its own.
+    #[cfg(windows)]
+    fn give_next(&self, picture: Shared, at: i64) {
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.goes_on() {
+            *given += 1;
+            self.feed.give_at(picture, at);
+        }
+    }
+
+    /// There will be no more pictures; nobody is told once another one goes on.
+    fn fail(&self, why: NotShown) {
+        let _given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.goes_on() {
+            self.feed.fail(why);
+        }
+    }
+
     fn has_begun(&self) -> bool {
         *self.given.lock().unwrap_or_else(PoisonError::into_inner) > 0
     }
 }
 
-fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32) -> NotShown {
+fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32, card: bool) -> NotShown {
     let there = list(source.kind);
     let Some(found) = there.into_iter().find(|found| found.id() == source.id) else {
         return NotShown::Gone;
     };
-    let Some(mut capturer) = capturer(source.kind) else {
+    let Some(mut capturer) = capturer(source.kind, card) else {
         return NotShown::Refused;
     };
     let (over, number) = (
@@ -477,7 +552,7 @@ fn run(source: Source, style: Style, take: &Arc<Take>, eye: u32) -> NotShown {
     let begun = Instant::now();
     thread::sleep(step * eye);
     while take.goes_on() {
-        let next = Instant::now() + step * style.eyes();
+        let next = Instant::now() + step * style.eyes(card);
         number.store(
             take.asked.fetch_add(1, Ordering::AcqRel) + 1,
             Ordering::Release,

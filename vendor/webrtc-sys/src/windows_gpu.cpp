@@ -33,14 +33,15 @@ using winrt::Windows::Foundation::Metadata::ApiInformation;
 // one is shown to the person who shares and one waits.
 constexpr size_t kPool = 6;
 
-// Even, as NV12 needs it, and never larger than it was.
+// A multiple of four, so that half of it is even too, as NV12 needs it, and
+// never larger than it was.
 SIZE Fit(int width, int height, int most_width, int most_height) {
   double by = std::min({1.0, static_cast<double>(most_width) / width,
                         static_cast<double>(most_height) / height});
-  auto even = [&](int side) {
-    return std::max(2, static_cast<int>(side * by + 0.5) & ~1);
+  auto fours = [&](int side) {
+    return std::max(4, static_cast<int>(side * by + 0.5) & ~3);
   };
-  return SIZE{even(width), even(height)};
+  return SIZE{fours(width), fours(height)};
 }
 
 struct FindMonitor {
@@ -443,9 +444,11 @@ std::unique_ptr<VideoFrameBuffer> GpuCapturer::next_frame(uint32_t wait_ms) {
     const int width = std::min<int>(now.Width, desc.Width);
     const int height = std::min<int>(now.Height, desc.Height);
     std::unique_ptr<VideoFrameBuffer> given;
-    if (width >= 2 && height >= 2) {
+    if (width >= 4 && height >= 4) {
       const SIZE to = Fit(width, height, it.most_width, it.most_height);
-      const RECT part = {0, 0, width, height};
+      // What fits is cut, not squeezed, by the pixels too many: it stays sharp.
+      const bool fits = width <= it.most_width && height <= it.most_height;
+      const RECT part = {0, 0, fits ? to.cx : width, fits ? to.cy : height};
       if (auto packed =
               it.scaler.Scale(texture.get(), part, to.cx, to.cy)) {
         given = std::make_unique<VideoFrameBuffer>(
@@ -480,8 +483,8 @@ bool is_gpu_capture_supported() {
     bool can = false;
     try {
       // Before Windows 11 there is a yellow border around what is shared.
-      can = capture::GraphicsCaptureSession::IsSupported() &&
-            HasProperty(L"IsBorderRequired") &&
+      // The service itself is not asked: it can take minutes to answer.
+      can = HasProperty(L"IsBorderRequired") &&
             HasProperty(L"IsCursorCaptureEnabled");
     } catch (const winrt::hresult_error&) {
       can = false;

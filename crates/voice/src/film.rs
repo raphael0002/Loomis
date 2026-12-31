@@ -277,6 +277,14 @@ impl Feed {
         self.turn.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    /// Lets another one go on for the one that began as `turn`, if that still fills it.
+    #[cfg(windows)]
+    pub(crate) fn hand_over(&self, turn: u32) -> Option<u32> {
+        let next = turn + 1;
+        let taken = (self.turn).compare_exchange(turn, next, Ordering::AcqRel, Ordering::Acquire);
+        (taken.is_ok() && !self.is_stopped()).then_some(next)
+    }
+
     /// Whether the one that began as `turn` still fills it.
     pub(crate) fn is_turn(&self, turn: u32) -> bool {
         !self.is_stopped() && self.turn.load(Ordering::Acquire) == turn

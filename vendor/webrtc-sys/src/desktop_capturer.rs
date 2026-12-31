@@ -38,6 +38,8 @@ pub mod ffi {
         source_type: SourceType,
         include_cursor: bool,
         allow_sck_system_picker: bool,
+        /// Loomis: whether the graphics card may help on Windows.
+        allow_gpu: bool,
     }
 
     enum CaptureResult {
