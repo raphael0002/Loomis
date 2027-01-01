@@ -84,7 +84,7 @@ import kotlin.math.floor
 // Every chart of the app is made of what stands here. A chart comes in by drawing itself, bends from
 // its old numbers to new ones, and is read by drawing a finger along it.
 
-/** The week a chart is read at. */
+/** The week, or the day, a chart is read at. */
 @Stable
 internal class Week(chosen: MutableIntState, private val haptics: Haptics) {
     var at by chosen
@@ -100,9 +100,9 @@ internal class Week(chosen: MutableIntState, private val haptics: Haptics) {
 }
 
 @Composable
-internal fun rememberWeek(weeks: List<Int>): Week {
+internal fun rememberWeek(weeks: List<Int>, start: Int = weeks.lastIndex): Week {
     val haptics = LocalHaptics.current
-    val chosen = rememberSaveable(weeks) { mutableIntStateOf(weeks.lastIndex) }
+    val chosen = rememberSaveable(weeks) { mutableIntStateOf(start) }
     return remember(chosen, haptics) { Week(chosen, haptics) }
 }
 

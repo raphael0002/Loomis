@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,11 +61,14 @@ import com.loomis.mobile.ui.model.TimePart
 import com.loomis.mobile.ui.model.TrendKind
 import com.loomis.mobile.ui.model.WorkStage
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.ChartCard
 import com.loomis.mobile.ui.parts.ChipButton
+import com.loomis.mobile.ui.parts.ColumnChart
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Layer
 import com.loomis.mobile.ui.parts.Line
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
@@ -90,7 +90,8 @@ import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.layoutOut
-import com.loomis.mobile.ui.parts.named
+import com.loomis.mobile.ui.parts.marksOf
+import com.loomis.mobile.ui.parts.namesOf
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.rememberWeek
@@ -184,7 +185,7 @@ private fun LazyListScope.ready(data: InsightsData) {
     }
     if (data.trends.isNotEmpty() && data.weeks.isNotEmpty()) item("trends") { Trends(data) }
     data.burns.takeIf { it.isNotEmpty() && data.weeks.isNotEmpty() }?.let { item("burns") { Burns(it, data) } }
-    if (data.flow.any { week -> week.any { it > 0 } }) part("Tasks by status", "At the end of each week") { Flow(data) }
+    if (data.weeks.isNotEmpty() && data.flow.any { week -> week.any { it > 0 } }) item("flow") { Flow(data) }
     part("Where tasks spend time", "Share of the time from start to done") { Stages(data) }
     part("Work in progress", "A limit of ${data.limit} per person keeps work moving") {
         if (data.people.isEmpty()) Quiet("Nobody has work in progress.", size = 15f)
@@ -300,36 +301,12 @@ private val STATUSES = listOf("Done", "In progress", "To do")
 private fun Flow(data: InsightsData) {
     val colors = LoomisTheme.colors
     val inks = listOf(DoneGreen, colors.accent, colors.faint)
-    val most = data.flow.maxOf { it.sum() }.coerceAtLeast(1)
-    Row(Modifier.fillMaxWidth().height(148.dp), Arrangement.spacedBy(8.dp)) {
-        data.flow.forEachIndexed { i, counts ->
-            val monday = data.weeks.getOrNull(i) ?: return@forEachIndexed
-            val said = counts.zip(STATUSES).joinToString(", ") { (n, name) -> "$n ${name.lowercase()}" }
-            Column(Modifier.weight(1f).fillMaxHeight().clearAndSetSemantics { contentDescription = "Week of ${shortDay(monday, data.today)}: $said" }) {
-                Column(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(2.dp, Alignment.Bottom)) {
-                    val rest = most - counts.sum()
-                    if (rest > 0) Spacer(Modifier.weight(rest.toFloat()))
-                    counts.indices.reversed().filter { counts[it] > 0 }.forEach { Box(Modifier.weight(counts[it].toFloat()).fillMaxWidth().background(inks[it], round(4))) }
-                }
-                Text(
-                    if (named(i, data.weeks.size)) shortDay(monday, data.today) else "",
-                    Modifier.padding(top = 6.dp).align(Alignment.CenterHorizontally).wrapContentWidth(unbounded = true),
-                    colors.quiet,
-                    style = type(12f),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-    }
-    val last = data.flow.last()
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        STATUSES.forEachIndexed { i, name ->
-            Row(Modifier.semantics(mergeDescendants = true) { }, Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                Square(inks[i], size = 10.dp)
-                Quiet("$name, ${last.getOrElse(i) { 0 }} now", size = 13.5f)
-            }
-        }
+    val weeks = data.weeks.take(data.flow.size)
+    val at = rememberWeek(weeks)
+    val layers = STATUSES.mapIndexed { i, name -> data.flow.map { it.getOrElse(i) { 0 } }.let { counts -> Layer(name, inks[i], counts.map(Int::toLong), counts.map(Int::toString)) } }
+    val names = namesOf(weeks, data.today)
+    ChartCard("Tasks by status", "At the end of the week. ${at.name(weeks, data.today)}", names, layers.map { Triple(it.name, it.color, it.shown) }, at, Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 28.dp)) {
+        ColumnChart(layers, names, marksOf(weeks, data.today), at)
     }
 }
 

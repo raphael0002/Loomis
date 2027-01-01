@@ -20,17 +20,22 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -49,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -147,6 +153,7 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -277,7 +284,7 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
         val next = placed(columns, task, columns[column].state.id, index)
         val before = next[column].tasks.let { tasks -> tasks.getOrNull(tasks.indexOfFirst { it.id == task.id } + 1)?.id }.takeIf { rules.ordered }
         sent = next
-        val said = if (to.category == StatusCategory.Done) "Done. Nice work" else "Moved to ${to.name}"
+        val said = if (to.category == StatusCategory.Done) "Done. Nice work" else if (to.id == task.state.id) "Order changed" else "Moved to ${to.name}"
         actions.send(Call.MoveTask(task.id, to.id, before), said, task.id, failed = { sent = null })
     }
 
@@ -349,7 +356,6 @@ private fun Board(lanes: Lanes, name: String, timer: Timer?, modifier: Modifier,
     BoxWithConstraints(modifier.fillMaxSize()) {
         val several = maxWidth >= 600.dp
         val wide = if (several) 300.dp else minOf(maxWidth * 0.82f, 330.dp)
-        // It opens on the first column with something in it.
         val shelf = rememberScrollState()
         // A status added or removed ends a drag: the card is back in its column at once.
         val desk = remember(ids) { Bench(rules, ids, shelf, haptics, actions) }
@@ -357,7 +363,7 @@ private fun Board(lanes: Lanes, name: String, timer: Timer?, modifier: Modifier,
         LaunchedEffect(lanes.columns) { desk.sent = null }
         val jump: (Int) -> Unit = { at -> scope.launch { desk.stops().getOrNull(at)?.let { shelf.animateScrollTo(it.roundToInt(), spring(0.9f, 380f)) } } }
         Column(Modifier.fillMaxSize()) {
-            if (!several) StatusStrip(desk, jump) { at -> fold(ids[at], !lanes.columns[at].folds(byHand)) }
+            if (!several) StatusStrip(desk, { lanes.columns[it].folds(byHand) }, jump) { at -> fold(ids[at], !lanes.columns[at].folds(byHand)) }
             val scrolls = ids.map { key(it) { rememberScrollState() } }
             Box(
                 Modifier.arrives().weight(1f).fillMaxWidth().clipToBounds().onGloballyPositioned { desk.board = it }.pointerInput(desk) {
@@ -409,19 +415,23 @@ private fun Columns(desk: Bench, scrolls: List<ScrollState>, wide: Dp, several: 
                 val folded = lanes.columns.getOrNull(at)?.folds(byHand) == true
                 val over = card?.column == at && card.moved && card.from.first != at
                 val place = Modifier.onGloballyPositioned { desk.places[at] = it }
-                if (folded) return@forEachIndexed FoldedColumn(column, over, place) { onFold(column.state.id, false) }
-                BoardColumn(column, scrolls[at], card == null, over, wide, place, several, { onFold(column.state.id, true) }, adds) { task ->
-                    key(task.id) {
-                        val hole = task.id == card?.task?.id
-                        Box(Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> slide }).then(if (hole) Modifier.hole() else Modifier)) {
-                            TaskCard(
-                                task,
-                                lanes.today,
-                                timer,
-                                Modifier.onGloballyPositioned { desk.cards[task.id] = it }.graphicsLayer { alpha = if (hole) 0f else 1f }.shakes(actions.refused[task.id]),
-                                onOpen = { if (desk.lifted == null) go.task(task.id) },
-                                onMove = { if (desk.lifted == null) moving = task to at }.takeIf { task.canEdit },
-                            )
+                // A column that opens or folds is another thing in the same place.
+                if (folded) {
+                    FoldedColumn(column, over, place) { onFold(column.state.id, false) }
+                } else {
+                    BoardColumn(column, scrolls[at], card == null, over, wide, place, several, { onFold(column.state.id, true) }, adds) { task ->
+                        key(task.id) {
+                            val hole = task.id == card?.task?.id
+                            Box(Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> slide }).then(if (hole) Modifier.hole() else Modifier)) {
+                                TaskCard(
+                                    task,
+                                    lanes.today,
+                                    timer,
+                                    Modifier.onGloballyPositioned { desk.cards[task.id] = it }.graphicsLayer { alpha = if (hole) 0f else 1f }.shakes(actions.refused[task.id]),
+                                    onOpen = { if (desk.lifted == null) go.task(task.id) },
+                                    onMove = { if (desk.lifted == null) moving = task to at }.takeIf { task.canEdit },
+                                )
+                            }
                         }
                     }
                 }
@@ -485,14 +495,16 @@ internal fun shove(at: Float, long: Float, edge: Float): Float = when {
 
 /** The statuses over the board. The one in view is marked; a press goes to its column, and holding it folds that. */
 @Composable
-private fun StatusStrip(desk: Bench, onJump: (Int) -> Unit, onFold: (Int) -> Unit) {
+private fun StatusStrip(desk: Bench, folded: (Int) -> Boolean, onJump: (Int) -> Unit, onFold: (Int) -> Unit) {
+    val narrow by rememberUpdatedState(folded)
     val colors = LoomisTheme.colors
     val at by remember(desk) {
         derivedStateOf {
             // Read for its place on the shelf, which the columns report too late to follow.
             val now = desk.shelf.value.toFloat()
             val stops = desk.stops()
-            if (now >= desk.shelf.maxValue && now > 0f) stops.indexOfLast { it <= now + desk.MARGIN_PX }.coerceAtLeast(0) else stops.indices.minByOrNull { abs(stops[it] - now) } ?: 0
+            // At rest the first open column counts, not the folded ones before it.
+            if (now <= 0f) desk.ids.indices.firstOrNull { !narrow(it) } ?: 0 else if (now >= desk.shelf.maxValue) stops.indexOfLast { it <= now + desk.MARGIN_PX }.coerceAtLeast(0) else stops.indices.minByOrNull { abs(stops[it] - now) } ?: 0
         }
     }
     val strip = rememberLazyListState()
@@ -543,12 +555,12 @@ private fun BoardColumn(
             }
         }
         Column(
-            Modifier.weight(1f).verticalScroll(scroll, scrolls).padding(start = 10.dp, end = 10.dp, top = if (headed) 2.dp else 10.dp, bottom = LocalBottomSpace.current),
+            Modifier.weight(1f).imePadding().verticalScroll(scroll, scrolls).padding(start = 10.dp, end = 10.dp, top = if (headed) 2.dp else 10.dp, bottom = LocalBottomSpace.current),
             Arrangement.spacedBy(9.dp),
         ) {
             column.tasks.take(most).forEach { card(it) }
             if (column.tasks.size > most) TextAction("Show ${min(FIRST, column.tasks.size - most)} more", { most += FIRST }, Modifier.align(Alignment.CenterHorizontally))
-            if (adds != null) AddCard(adds, column.state) else if (column.tasks.isEmpty()) {
+            if (adds != null) AddCard(adds, column.state, column.tasks.size) else if (column.tasks.isEmpty()) {
                 Text("Nothing here", Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 22.dp), colors.quiet, textAlign = TextAlign.Center, style = type(13f))
             }
         }
@@ -599,7 +611,7 @@ private fun FoldedColumn(column: Column, over: Boolean, modifier: Modifier, onOp
 
 /** Writes tasks down where they belong: each goes to the end of this column, and the field is ready for the next. */
 @Composable
-private fun AddCard(project: String, state: State) {
+private fun AddCard(project: String, state: State, above: Int) {
     val colors = LoomisTheme.colors
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
@@ -629,8 +641,16 @@ private fun AddCard(project: String, state: State) {
             title = ""
         }
     }
+    val whole = remember { BringIntoViewRequester() }
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Column(Modifier.fillMaxWidth().clip(round(16)).background(colors.card).border(1.5.dp, colors.accent, round(16)).padding(start = 13.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
+    LaunchedEffect(above) {
+        // The keyboard rises over some frames, and each task written down pushes the card further: it stays in sight, with its buttons.
+        withFrameMillis { }
+        snapshotFlow { keyboard.getBottom(density) }.collectLatest { whole.bringIntoView() }
+    }
+    Column(Modifier.bringIntoViewRequester(whole).fillMaxWidth().clip(round(16)).background(colors.card).border(1.5.dp, colors.accent, round(16)).padding(start = 13.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
         Plain(title, { title = it }, "What has to be done?", type(15f, Medium), Modifier.focusRequester(focus), onDone = ::add, name = "Title of the new task")
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp, Alignment.End), Alignment.CenterVertically) {
             TextAction("Close", { title = ""; open = false }, color = colors.quiet)
@@ -670,6 +690,8 @@ internal fun TaskCard(task: Task, today: Int, timer: Timer?, modifier: Modifier,
     val done = task.state.category == StatusCategory.Done
     val edge = if (!done && task.priority == Priority.Urgent) colors.urgent.mark.copy(alpha = 0.35f) else colors.line
     val steps = task.subtasks
+    // With nothing to say under the title, the arrow stands beside it.
+    val bare = !done && task.due == null && steps.total == 0 && task.estimate == null && task.assignee == null
     Column(
         modifier.fillMaxWidth().clip(round(16)).background(colors.card).urgency(task, done).border(1.dp, edge, round(16)).tap(onOpen, round(16), label = "Open")
             .semantics { if (onMove != null) customActions = listOf(CustomAccessibilityAction("Move to another status") { onMove(); true }) }.padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 10.dp),
@@ -680,30 +702,35 @@ internal fun TaskCard(task: Task, today: Int, timer: Timer?, modifier: Modifier,
             if (task.timing) Running(timer?.takeIf { it.task == task.id })
             if (!done && task.priority != Priority.None) PriorityTag(task.priority)
         }
-        Text(
-            task.title,
-            color = if (done) colors.quiet else colors.text,
-            style = type(15f, Medium, -0.005f, 1.33f),
-            textDecoration = if (done) TextDecoration.LineThrough else null,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                task.title,
+                Modifier.weight(1f),
+                if (done) colors.quiet else colors.text,
+                style = type(15f, Medium, -0.005f, 1.33f),
+                textDecoration = if (done) TextDecoration.LineThrough else null,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (bare && onMove != null) MoveArrow(task, onMove)
+        }
         if (task.labels.isNotEmpty()) Labels(task.labels)
-        Row(Modifier.heightIn(min = 30.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        if (!bare) Row(Modifier.heightIn(min = 30.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 if (done || task.due != null) DueMark(task, today, done)
                 if (steps.total > 0) Small(Icons.Steps, "${steps.done}/${steps.total}", "${steps.done} of ${count(steps.total, "step")} done")
                 task.estimate?.let { Small(Icons.Estimate, "$it", count(it, "point")) }
             }
-            if (onMove != null) {
-                Box(Modifier.press(onMove, Corners.Small).semantics { contentDescription = "Move ${task.title}" }.size(40.dp, 30.dp), Alignment.Center) {
-                    Icon(Icons.Move, null, Modifier.size(17.dp), tint = colors.quiet)
-                }
-            }
-            if (task.assignee != null) Avatar(task.assignee, Modifier.semantics { contentDescription = task.assignee.name }, 25.dp)
+            if (onMove != null) MoveArrow(task, onMove)
+            if (task.assignee != null) Avatar(task.assignee, Modifier.semantics { contentDescription = task.assignee.name }, 25.dp, signed = false)
         }
         if (steps.total > 0) Meter(steps.done.toFloat() / steps.total, if (steps.done == steps.total) colors.ok.mark else colors.ownBubble, Modifier.fillMaxWidth().height(4.dp))
     }
+}
+
+@Composable
+private fun MoveArrow(task: Task, onMove: () -> Unit) = Box(Modifier.press(onMove, Corners.Small).semantics { contentDescription = "Move ${task.title}" }.size(40.dp, 30.dp), Alignment.Center) {
+    Icon(Icons.Move, null, Modifier.size(17.dp), tint = LoomisTheme.colors.quiet)
 }
 
 /** A sign and a figure, as small as they can be read. */

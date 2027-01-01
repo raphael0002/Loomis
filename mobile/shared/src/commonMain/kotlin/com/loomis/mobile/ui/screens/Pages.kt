@@ -159,7 +159,7 @@ private fun PageStrip(project: String, page: ProjectPage, budget: Boolean) {
             if (late) Dot(colors.bad.mark, Modifier.align(Alignment.TopEnd).padding(3.dp), 9.dp)
         }
     }
-    if (all) Sheet("All pages", { all = false }) { close -> SheetRows { PageGrid(project, page, budget, close) } }
+    if (all) Sheet("All pages", { all = false }) { close -> SheetRows { Box(Modifier.padding(horizontal = 6.dp)) { PageGrid(project, page, budget, close) } } }
 }
 
 /** The pages of a project as signs with their names, which go when one is chosen. */
@@ -167,7 +167,7 @@ private fun PageStrip(project: String, page: ProjectPage, budget: Boolean) {
 internal fun PageGrid(project: String, at: ProjectPage?, budget: Boolean, close: () -> Unit) {
     val go = LocalGo.current
     val late = late(project)
-    Column(Modifier.padding(horizontal = 6.dp), Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         pagesOf(budget).groupBy { it.about }.forEach { (about, pages) ->
             Heading(if (about) "The project" else "Its tasks", Modifier.padding(start = 4.dp))
             SignGrid(pages.map { page ->

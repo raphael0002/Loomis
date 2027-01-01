@@ -124,7 +124,7 @@ private fun standing(data: ProjectData): List<Number> {
         Number("Progress", "${progress.percent}%", if (progress.total == 0) "No tasks yet" else "${progress.done} of ${count(progress.total, "task")}", part = progress.percent / 100f, bar = color),
         standing.used?.let { used ->
             val tone = if (used > 100) colors.bad else if (used >= 80) colors.warn else colors.ok
-            Number("Budget used", "$used%", lasts ?: standing.budget?.let { "of $it" }.orEmpty(), if (used > 100) colors.bad.text else null, used / 100f, tone.mark, if (data.card.budget) ({ go.budget(id) }) else null)
+            Number("Budget used", "$used%", lasts ?: standing.budget.orEmpty(), if (used > 100) colors.bad.text else null, used / 100f, tone.mark, if (data.card.budget) ({ go.budget(id) }) else null)
         },
         standing.health?.let { Number("Health", it.label, standing.target?.let { day -> "Target ${shortDay(day, data.today)}" } ?: "No target date", colors.health(it).text) },
         Number("Next milestone", standing.next?.let { shortDay(it.day, data.today) } ?: "None", standing.next?.name ?: "Nothing has a date", act = { go.plans(id) }),

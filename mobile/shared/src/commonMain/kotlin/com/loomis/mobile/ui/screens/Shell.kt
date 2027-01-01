@@ -143,7 +143,6 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.Toasts
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.Watching
-import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.elapsedSeconds
 import com.loomis.mobile.ui.parts.floats
@@ -820,7 +819,8 @@ private fun Panes(nav: NavHostController, place: Place) {
     val lead = when {
         room != Room.Wide || top == null -> null
         top.besideSettings && runCatching { nav.getBackStackEntry<AccountRoute>() }.isSuccess -> Leads.Settings
-        top.besideTab && (place.tab == Tab.Tasks || place.tab == Tab.Chat) -> Leads.Tab
+        // A board wants the whole width.
+        top.besideTab && (place.tab == Tab.Tasks && place.own != TaskView.Board || place.tab == Tab.Chat) -> Leads.Tab
         else -> null
     }
     val pick: (Tab) -> Unit = { tab ->
@@ -843,7 +843,7 @@ private val LEAD = 384.dp
 /** What the larger part of a wide window says until something is opened in it. */
 @Composable
 private fun Aside() = Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground), Alignment.Center) {
-    Message(Icons.Touch, "Nothing is open", "What you choose at the left shows here.")
+    Message(Icons.Inbox, "Nothing is open", "What you choose at the left shows here.")
 }
 
 /** A page comes in from the side over the one before, which steps back, and goes the same way, under a finger too. The pages of a project change in place, and the timer opens out of its bar. */
@@ -1028,7 +1028,7 @@ private fun TimerPill(running: Timer) {
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
     Row(
-        Modifier.fillMaxWidth().floats(round(19)).background(colors.bar, round(19)).border(1.dp, colors.line, round(19)).heightIn(min = 54.dp),
+        Modifier.fillMaxWidth().floats(round(19)).background(colors.card, round(19)).border(1.dp, colors.line, round(19)).heightIn(min = 54.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1065,7 +1065,7 @@ private fun Bar(tab: Tab, onPick: (Tab) -> Unit) {
     val (pill, edge) = colors.neutral.fill to Corners.Bar
     Row(
         Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp).fillMaxWidth()
-            .floats(edge).background(colors.bar, edge).border(1.dp, colors.line, edge).padding(5.dp)
+            .floats(edge).background(colors.card, edge).border(1.dp, colors.line, edge).padding(5.dp)
             .drawBehind {
                 val each = size.width / Tab.entries.size
                 val from = min(front.value, back.value)
@@ -1113,7 +1113,6 @@ private fun Rail(tab: Tab, onPick: (Tab) -> Unit) {
             .statusBarsPadding().padding(horizontal = 8.dp, vertical = 12.dp).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        WorkspaceMark(session.mark, Modifier.padding(bottom = 18.dp), 32.dp)
         Column(
             Modifier.drawBehind { drawRoundRect(colors.neutral.fill, Offset(0f, (tall + gap).toPx() * at.value), Size(size.width, tall.toPx()), CornerRadius(19.dp.toPx())) }.selectableGroup(),
             Arrangement.spacedBy(gap),

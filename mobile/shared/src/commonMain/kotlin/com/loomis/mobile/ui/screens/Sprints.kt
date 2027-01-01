@@ -1,6 +1,5 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,11 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,11 +51,14 @@ import com.loomis.mobile.ui.model.WaitingTask
 import com.loomis.mobile.ui.model.Work
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.ChartCard
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Line
+import com.loomis.mobile.ui.parts.LineChart
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Meter
@@ -76,6 +74,7 @@ import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.civil
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.rememberWeek
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.DoneGreen
@@ -258,27 +257,23 @@ private fun Figures(sprint: Sprint, today: Int) {
     }
 }
 
-/** What was left on each day, above the straight line down to nothing on the last one. */
+/** What was left on each day, beside the straight line down to nothing on the last one. */
 @Composable
 private fun Burndown(sprint: Sprint, burn: Burn) {
     val colors = LoomisTheme.colors
-    val most = maxOf(burn.first, burn.days.maxOf { it.left }, 1).toFloat()
-    val span = (sprint.ends - sprint.starts).coerceAtLeast(1).toFloat()
-    val left = burn.days.last().left
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
-        Heading("Work left", Modifier.padding(bottom = 10.dp))
-        Canvas(Modifier.fillMaxWidth().height(132.dp).semantics { contentDescription = "${sprint.work.amount(left)} left of ${burn.now}" }) {
-            fun at(day: Int, amount: Float) = Offset((day - sprint.starts).coerceIn(0, span.toInt()) / span * size.width, (1 - amount / most) * size.height)
-            drawLine(colors.line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
-            drawLine(colors.faint, at(sprint.starts, burn.first.toFloat()), at(sprint.ends, 0f), 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())))
-            burn.days.zipWithNext { a, b -> drawLine(colors.accent, at(a.day, a.left.toFloat()), at(b.day, b.left.toFloat()), 3.dp.toPx(), StrokeCap.Round) }
-            drawCircle(colors.accent, 4.5.dp.toPx(), at(burn.days.last().day, left.toFloat()))
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.SpaceBetween) {
-            Quiet(shortDay(sprint.starts, sprint.starts), size = 12.5f)
-            Quiet("Dashed: the ideal", size = 12.5f)
-            Quiet(shortDay(sprint.ends, sprint.ends), size = 12.5f)
-        }
+    val days = (sprint.starts..maxOf(sprint.ends, sprint.starts + 1)).toList()
+    val left = burn.days.associate { it.day to it.left }
+    val names = days.map { shortDay(it, sprint.starts) }
+    val ideal = days.indices.map { burn.first * 10L * (days.lastIndex - it) / days.lastIndex }
+    val read = rememberWeek(days, days.indexOf(burn.days.last().day).coerceAtLeast(0))
+    val lines = listOf(
+        Line("Left", colors.accent, days.map { left[it]?.times(10L) }, days.map { day -> left[day]?.let(sprint.work::amount) ?: "–" }),
+        Line("Ideal", colors.quiet, ideal, ideal.map { tenths(it.toInt()) }, plan = true),
+    )
+    // Five days are named, however long the sprint is.
+    val every = (days.lastIndex / 4).coerceAtLeast(1)
+    ChartCard("Work left", names[read.at], names, lines.map { Triple(it.name, it.color, it.shown) }, read, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
+        LineChart(lines, names, names.mapIndexed { i, name -> if (i % every == 0) name else "" }, read)
     }
 }
 
