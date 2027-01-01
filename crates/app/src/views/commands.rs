@@ -10,7 +10,7 @@ use super::{
     ChangeTimeZone, CheckForUpdates, ChooseAll, ClearFilters, ColumnLeft, ColumnRight,
     CommentOnIssue, CompleteSprint, ConnectRepository, CopyBranch, CopyInvite, CreateIssue,
     CreateProject, DeleteComment, DeleteView, DisconnectRepository, Dismiss, EditComment,
-    EditDescription, EditSprint, ExportProfit, FocusNext, FocusPrevious, FoldAll, GoBack,
+    EditDescription, EditSprint, ExportProfit, FocusNext, FocusPrevious, FoldAll, FullCall, GoBack,
     GoForward, GroupBy, ImportTasks, InvitePeople, LogTime, MoveDown, MoveLeft, MoveRight, MoveUp,
     NewMilestone, NewRelease, NewSprint, NextIssue, NextProject, OpenBacklog, OpenBudget, OpenChat,
     OpenDocs, OpenFilter, OpenGithub, OpenHome, OpenInbox, OpenInsights, OpenMilestones,
@@ -86,7 +86,7 @@ macro_rules! command {
     };
 }
 
-pub(super) static COMMANDS: [Command; 166] = [
+pub(super) static COMMANDS: [Command; 167] = [
     command!("Create task", CreateIssue, ["c"], scope: Free, listed: true),
     command!("Import tasks", ImportTasks, ["alt-i"], scope: Free, listed: true),
     command!("Create project", CreateProject, ["ctrl-shift-n"], scope: Anywhere, listed: true),
@@ -145,6 +145,7 @@ pub(super) static COMMANDS: [Command; 166] = [
     command!("Zoom in", ZoomIn, ["ctrl-="], scope: Anywhere, listed: true),
     command!("Zoom out", ZoomOut, ["ctrl--"], scope: Anywhere, listed: true),
     command!("Actual size", ZoomReset, ["ctrl-0"], scope: Anywhere, listed: true),
+    command!("Full screen of the call", FullCall, ["f11"], scope: Anywhere, listed: true),
     command!("Pin or unpin", TogglePin, ["shift-p"], scope: Free, listed: true),
     command!("Show or hide the sidebar", ToggleSidebar, ["ctrl-\\"], scope: Anywhere, listed: true),
     command!("Next project", NextProject, ["ctrl-alt-right"], scope: Anywhere, listed: true),

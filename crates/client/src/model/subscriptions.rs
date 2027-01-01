@@ -2,7 +2,7 @@
 //! finance members have these rows.
 use domain::{
     Day, ProjectId, Renewed, SubscriptionCost, SubscriptionId, SubscriptionKind, SubscriptionState,
-    renew, subscription_costs, unrenew,
+    renew, renewal_payable, subscription_costs, unrenew,
 };
 use protocol::{Assignee, Op, RenewalNoticeRow, Set, SubscriptionPatch, SubscriptionRow};
 
@@ -86,14 +86,20 @@ impl Model {
             }),
             Op::UpdateSubscription { id, patch } => {
                 let was = self.subscription(*id)?;
+                // A price in a currency the workspace left cannot be put back.
+                let priced = patch.amount_minor.is_some()
+                    && self.shown.currency.as_deref() == Some(was.currency.as_str());
+                let dated = patch.next.is_some() || patch.started.is_some();
                 let patch = SubscriptionPatch {
                     name: patch.name.as_ref().map(|_| was.name.clone()),
                     provider: patch.provider.as_ref().map(|_| was.provider.clone()),
                     kind: patch.kind.map(|_| was.kind),
-                    amount_minor: patch.amount_minor.map(|_| was.amount_minor),
+                    amount_minor: priced.then_some(was.amount_minor),
+                    currency: priced.then(|| was.currency.clone()),
                     cadence: patch.cadence.map(|_| was.cadence),
                     started: patch.started.map(|_| Set::from_option(was.started)),
                     next: patch.next.map(|_| was.next),
+                    anchor: dated.then_some(was.anchor),
                     auto: patch.auto.map(|_| was.auto),
                     url: patch.url.as_ref().map(|_| was.url.clone()),
                     note: patch.note.as_ref().map(|_| was.note.clone()),
@@ -102,7 +108,8 @@ impl Model {
                     state: patch.state.map(|_| was.state),
                     archived: patch.archived.map(|_| was.archived),
                 };
-                Some(Op::UpdateSubscription { id: *id, patch })
+                (patch != SubscriptionPatch::default())
+                    .then_some(Op::UpdateSubscription { id: *id, patch })
             }
             Op::RenewSubscription {
                 id,
@@ -123,9 +130,8 @@ impl Model {
 }
 
 fn payable(rows: &Rows, paid: &SubscriptionRow) -> bool {
-    paid.state == SubscriptionState::Active
-        && !paid.archived
-        && rows.currency.as_deref() == Some(paid.currency.as_str())
+    (rows.currency.as_deref())
+        .is_some_and(|now| renewal_payable(paid.state, paid.archived, &paid.currency, now))
 }
 
 /// The optimistic effect of a write. The expense a renewal makes comes with the server's answer.

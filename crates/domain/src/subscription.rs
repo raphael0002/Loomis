@@ -78,6 +78,9 @@ pub enum CadenceUnit {
     Week,
     Month,
     Year,
+    /// From a newer server: it is shown, but says nothing of what it costs or when it is next.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How often it is paid: every `every` weeks, months or years.
@@ -90,7 +93,7 @@ pub struct Cadence {
 impl Cadence {
     /// The cadence itself when Loomis takes it; a client can send any number.
     pub fn checked(self) -> Result<Self, DomainError> {
-        if (1..=CADENCE_MAX).contains(&self.every) {
+        if (1..=CADENCE_MAX).contains(&self.every) && self.unit != CadenceUnit::Unknown {
             Ok(self)
         } else {
             Err(DomainError::InvalidCadence)
@@ -104,6 +107,7 @@ impl Cadence {
             CadenceUnit::Week => WEEKS,
             CadenceUnit::Month => MONTHS,
             CadenceUnit::Year => 1,
+            CadenceUnit::Unknown => 0,
         };
         let year = i128::from(amount.minor()) * times;
         let every = i128::from(self.every.max(1));
@@ -125,6 +129,7 @@ impl std::fmt::Display for Cadence {
             CadenceUnit::Week => ("Weekly", "weeks"),
             CadenceUnit::Month => ("Monthly", "months"),
             CadenceUnit::Year => ("Yearly", "years"),
+            CadenceUnit::Unknown => return f.write_str("Another rhythm"),
         };
         match self.every {
             1 => f.write_str(once),
@@ -170,6 +175,17 @@ pub fn renewal_anchor(started: Option<Day>, next: Day) -> u8 {
     u8::try_from(if short { began } else { day }).unwrap_or(1)
 }
 
+/// The anchor after an edit: the `wanted` one while `next` is a day it gives, else what the days say.
+pub fn edited_anchor(wanted: Option<u8>, started: Option<Day>, next: Day) -> u8 {
+    let (year, month, day) = next.ymd();
+    let ends = Day::from_ymd(year, month, day + 1).is_none();
+    let gives = |&anchor: &u8| {
+        let anchor = u32::from(anchor);
+        anchor == day || (ends && anchor > day && anchor <= 31)
+    };
+    (wanted.filter(gives)).unwrap_or_else(|| renewal_anchor(started, next))
+}
+
 /// The renewal after the one of `due`. Months and years keep to `anchor`, the day of the month, or
 /// to the last day of a month without it; `None` past the years Loomis accepts.
 pub fn renewal_after(due: Day, cadence: Cadence, anchor: u8) -> Option<Day> {
@@ -178,6 +194,7 @@ pub fn renewal_after(due: Day, cadence: Cadence, anchor: u8) -> Option<Day> {
         CadenceUnit::Week => return due.plus(every * 7).checked().ok(),
         CadenceUnit::Month => every,
         CadenceUnit::Year => every * 12,
+        CadenceUnit::Unknown => return None,
     };
     let (year, month, _) = due.ymd();
     let at = year
@@ -215,12 +232,25 @@ pub fn renewal(state: SubscriptionState, next: Day, today: Day) -> Renewal {
 }
 
 /// Which of [`RENEWAL_REMINDERS`] is due `today`: the last one whose day has come, so one that was
-/// missed is made up for by the next and never told late. `None` before the first.
-pub fn renewal_reminder(next: Day, today: Day) -> Option<u8> {
+/// missed is made up for by the next and never told late. `None` before the first. One that is paid
+/// every week or two has none that would come before the last payment.
+pub fn renewal_reminder(next: Day, today: Day, cadence: Cadence) -> Option<u8> {
     let left = i64::from(next.days()) - i64::from(today.days());
+    let weeks = cadence.unit == CadenceUnit::Week;
     (RENEWAL_REMINDERS.into_iter())
         .filter(|&before| left <= i64::from(before))
+        .filter(|&before| !weeks || u32::from(before) < u32::from(cadence.every) * 7)
         .min()
+}
+
+/// Whether a renewal can be recorded: only of an active one, priced in the workspace's currency.
+pub fn renewal_payable(
+    state: SubscriptionState,
+    archived: bool,
+    priced_in: &str,
+    workspace: &str,
+) -> bool {
+    state == SubscriptionState::Active && !archived && priced_in == workspace
 }
 
 /// What recording a renewal may do.
@@ -318,28 +348,26 @@ pub fn subscription_note(text: &str) -> Result<&str, DomainError> {
     Ok(text)
 }
 
-/// `text` as the address of a web page: `http` or `https` with a host, and no sign-in in it. Empty
-/// for none.
+/// `text` as the address of a web page: `https` with a host, and no sign-in in it, which is all
+/// that Loomis opens. Empty for none.
 pub fn subscription_url(text: &str) -> Result<&str, DomainError> {
     let url = text.trim();
-    let scheme = ["https://", "http://"].into_iter().find(|scheme| {
-        url.get(..scheme.len())
-            .is_some_and(|at| at.eq_ignore_ascii_case(scheme))
-    });
-    match scheme {
-        _ if url.is_empty() => Ok(url),
-        Some(scheme) if web_host(url, scheme.len(), SUBSCRIPTION_URL_MAX) => Ok(url),
-        _ => Err(DomainError::InvalidUrl),
+    let scheme = "https://";
+    let page = url.starts_with(scheme) && web_host(url, scheme.len(), SUBSCRIPTION_URL_MAX);
+    if url.is_empty() || page {
+        Ok(url)
+    } else {
+        Err(DomainError::InvalidUrl)
     }
 }
 
-/// An address as people type it: without `http://` it gets `https://`.
+/// An address as people type it: without `https://` it gets one.
 pub fn typed_url(text: &str) -> Result<String, DomainError> {
     let text = text.trim();
-    let whole = if text.is_empty() || text.contains("://") {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
+    let whole = match text.split_once("://") {
+        Some((scheme, page)) => format!("{}://{page}", scheme.to_ascii_lowercase()),
+        None if text.is_empty() => String::new(),
+        None => format!("https://{text}"),
     };
     // "mailto:someone" is no page: after the host comes a port or nothing.
     let host = whole.split("://").nth(1).unwrap_or_default();

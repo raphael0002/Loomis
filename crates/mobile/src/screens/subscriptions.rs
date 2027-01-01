@@ -1,6 +1,6 @@
 //! What a project pays for again and again, and the reminders of it.
-use domain::{Action, MembershipStatus, Money, ProjectId, SubscriptionState, UserId, renewal};
-use protocol::{RenewalNoticeRow, SubscriptionRow};
+use domain::{Action, Money, ProjectId, SubscriptionState, UserId, renewal};
+use protocol::{ProjectRow, RenewalNoticeRow, SubscriptionRow};
 
 use super::{View, money::amount, project_ref};
 use crate::message::{
@@ -54,16 +54,15 @@ impl View<'_> {
             next: self.model.next_renewal(id),
             active,
             subscriptions: all,
-            people: self.keepers(),
+            people: self.keepers(row),
             can_change: self.may(id, None, Action::ManageCosts),
         })
     }
 
-    /// Who can look after one, by name.
-    fn keepers(&self) -> Vec<Person> {
-        let members = (self.model.members())
-            .filter(|member| member.status == MembershipStatus::Active)
-            .map(|member| (member.name.to_lowercase(), member.user));
+    /// Who can look after one of `project`, by name.
+    fn keepers(&self, project: &ProjectRow) -> Vec<Person> {
+        let members =
+            (self.model.readers(project)).map(|member| (member.name.to_lowercase(), member.user));
         let mut members: Vec<(String, UserId)> = members.collect();
         members.sort();
         let people = members.into_iter();

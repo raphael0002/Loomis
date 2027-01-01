@@ -1,8 +1,8 @@
 //! Writing down what a project pays for again and again, and that a renewal was paid.
 use client::Model;
 use domain::{
-    Action, Cadence, Currency, ExpenseId, ProjectId, SubscriptionId, parse_spend,
-    subscription_days, subscription_name, subscription_note, subscription_provider, typed_url,
+    Action, Cadence, Currency, ExpenseId, SubscriptionId, parse_spend, subscription_days,
+    subscription_name, subscription_note, subscription_provider, typed_url,
 };
 use protocol::{Assignee, Op, Set, SubscriptionFields, SubscriptionPatch, SubscriptionRow};
 use uuid::Uuid;
@@ -24,13 +24,26 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     };
     let change = |id, patch| Ok(vec![Op::UpdateSubscription { id, patch }]);
     match call {
-        Call::SaveSubscription { project, id, draft } => {
+        Call::SaveSubscription {
+            project,
+            id,
+            draft,
+            opened,
+        } => {
             permit(view, project, Action::ManageCosts)?;
             let was = id.map(own).transpose()?;
             if was.is_some_and(|row| row.project != project || row.archived) {
                 return Err(GONE.into());
             }
-            save(project, was, &draft, currency()?)
+            match was.zip(opened) {
+                Some((row, opened)) => edit(row, &opened, &draft, currency()?),
+                None if was.is_some() => Err(UNEXPECTED.into()),
+                None => Ok(vec![Op::AddSubscription {
+                    id: SubscriptionId::from_uuid(Uuid::now_v7()),
+                    project,
+                    fields: read(None, &draft, currency()?)?,
+                }]),
+            }
         }
         Call::TurnSubscription { id, state } => {
             let row = own(id)?;
@@ -83,36 +96,40 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     }
 }
 
-/// A new one, or only what differs from `was`.
-fn save(
-    project: ProjectId,
-    was: Option<&SubscriptionRow>,
+/// Only what was changed in the sheet since it `opened`.
+fn edit(
+    row: &SubscriptionRow,
+    opened: &SubscriptionDraft,
     draft: &SubscriptionDraft,
     currency: Currency,
 ) -> Result<Vec<Op>, String> {
-    let fields = read(was, draft, currency)?;
-    let Some(row) = was else {
-        return Ok(vec![Op::AddSubscription {
-            id: SubscriptionId::from_uuid(Uuid::now_v7()),
-            project,
-            fields,
-        }]);
-    };
+    // The days are checked together, so the one that was left alone is the one of now.
+    let mut now = draft.clone();
+    if draft.started == opened.started {
+        now.started = row.started;
+    }
+    if draft.next == opened.next {
+        now.next = row.next;
+    }
+    let fields = read(Some(row), &now, currency)?;
     // A price typed again in a new currency is a new price.
     let priced = (row.amount_minor, row.currency.as_str());
     let priced = priced != (fields.amount_minor, currency.to_string().as_str());
+    let text = |new: &str, old: &str| new.trim() != old.trim();
+    let paced = (draft.every, draft.unit) != (opened.every, opened.unit);
     let patch = SubscriptionPatch {
-        name: (row.name != fields.name).then_some(fields.name),
-        provider: (row.provider != fields.provider).then_some(fields.provider),
-        kind: (row.kind != fields.kind).then_some(fields.kind),
-        amount_minor: priced.then_some(fields.amount_minor),
-        cadence: (row.cadence != fields.cadence).then_some(fields.cadence),
-        started: (row.started != fields.started).then(|| Set::from_option(fields.started)),
-        next: (row.next != fields.next).then_some(fields.next),
-        auto: (row.auto != fields.auto).then_some(fields.auto),
-        url: (row.url != fields.url).then_some(fields.url),
-        note: (row.note != fields.note).then_some(fields.note),
-        person: (row.person != fields.person)
+        name: text(&draft.name, &opened.name).then_some(fields.name),
+        provider: text(&draft.provider, &opened.provider).then_some(fields.provider),
+        kind: (draft.kind != opened.kind).then_some(fields.kind),
+        amount_minor: (priced && text(&draft.amount, &opened.amount))
+            .then_some(fields.amount_minor),
+        cadence: paced.then_some(fields.cadence),
+        started: (fields.started != row.started).then(|| Set::from_option(fields.started)),
+        next: (fields.next != row.next).then_some(fields.next),
+        auto: (draft.auto != opened.auto).then_some(fields.auto),
+        url: text(&draft.url, &opened.url).then_some(fields.url),
+        note: text(&draft.note, &opened.note).then_some(fields.note),
+        person: (draft.person != opened.person)
             .then(|| fields.person.map_or(Assignee::Nobody, Assignee::User)),
         ..SubscriptionPatch::default()
     };

@@ -695,7 +695,7 @@ fn row(
             row.clickable()
                 .hover(move |row| row.bg(hov))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    // The second press on "Renewed" falls here, as that button is gone by then.
+                    // The second press on "Mark renewed" falls here, as that button is gone by then.
                     if event.click_count() < 2 {
                         this.open_subscription(id, window, cx);
                     }
@@ -758,7 +758,7 @@ fn paid_button(
         .debug_selector(move || selector)
         .role(Role::Button)
         .aria_label(format!(
-            "Renewed {name}: write the expense and move the date on"
+            "Mark renewed: {name}. Writes the expense and moves the date on"
         ))
         .tab_index(0)
         .flex_none()
@@ -782,7 +782,7 @@ fn paid_button(
                 this.renew_subscription(id, cx);
             }
         }))
-        .child("Renewed")
+        .child("Mark renewed")
 }
 
 /// The "…" button and what it offers.
@@ -874,7 +874,7 @@ fn choices(row: &SubscriptionRow, may: bool) -> Vec<Row> {
         rows.push(edit.mark(Mark::Icon(Icon::Edit)));
         match row.state {
             SubscriptionState::Active => {
-                let renewed = Row::new("Renewed", move |this, _, cx| {
+                let renewed = Row::new("Mark renewed", move |this, _, cx| {
                     this.renew_subscription(id, cx);
                 });
                 rows.push(renewed.mark(Mark::Icon(Icon::Check)));

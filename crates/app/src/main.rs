@@ -20,8 +20,11 @@ mod paths;
 mod scale;
 #[cfg(windows)]
 mod sender;
+#[cfg(windows)]
+mod setup;
 mod shell;
 mod sound;
+mod splash;
 mod spots;
 mod theme;
 mod tray;
@@ -40,7 +43,7 @@ use gpui_kit::{
     application, div, open_window, prelude::*, size,
 };
 
-use crate::shell::{Profile, Shell};
+use crate::{shell::Profile, splash::Start};
 
 const DEFAULT_PROFILE: &str = "default";
 
@@ -298,6 +301,20 @@ fn main() {
             .and_then(|store| client::forget_sign_ins(&store).map_err(|error| error.to_string()));
         std::process::exit(i32::from(forgotten.is_err()));
     }
+    #[cfg(windows)]
+    if let Some(asked) = setup::asked() {
+        // The installer shows its own plain window when this one does not open.
+        let Ok(asked) = asked else {
+            std::process::exit(2);
+        };
+        application().with_assets(theme::Assets).run(|cx| {
+            theme::init(cx);
+            views::bind_keys(cx);
+            theme::load_fonts(cx).expect("bundled font");
+            setup::open(asked, cx);
+        });
+        return;
+    }
     let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
     // Held until the app quits: one window per profile.
     let (lock, ready) = match ready {
@@ -336,12 +353,8 @@ fn main() {
                 } else {
                     format!("Loomis ({})", args.profile)
                 };
-                updates::install(&profile, cx);
                 open(cx, title, (1280., 800.), move |window, cx| {
-                    cx.new(|cx| {
-                        Shell::watch_links(profile.dir.clone(), window, cx);
-                        Shell::new(profile, window, cx)
-                    })
+                    cx.new(|cx| Start::new(profile, window, cx))
                 });
             }
             Err(message) => open(cx, "Loomis".to_owned(), (520., 220.), move |_, cx| {

@@ -606,14 +606,9 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             data.insert("week", row.week_start.days().to_string());
             (vec![row.user], Some(row.actor))
         }
-        // Never what it costs.
+        // Neither its name nor what it costs: both are for finance members only.
         Row::RenewalNotice(row) => {
-            let paid = crate::renewals::rows(tx, Some(row.subscription)).await?;
-            let Some(paid) = paid.into_iter().next() else {
-                return Ok(None);
-            };
             data.insert("kind", "renewal".into());
-            data.insert("name", paid.name);
             data.insert("project", row.project.to_string());
             data.insert("subscription", row.subscription.to_string());
             data.insert("day", row.due.days().to_string());

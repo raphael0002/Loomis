@@ -1,9 +1,9 @@
 //! What a project pays for again and again: its name and price, how often and when next, and who
 //! looks after it.
 use domain::{
-    Action, Cadence, CadenceUnit, Day, MembershipStatus, Money, ProjectId, SubscriptionId,
-    SubscriptionKind, UserId, parse_day, parse_spend, subscription_days, subscription_name,
-    subscription_note, subscription_provider, typed_url,
+    Action, Cadence, CadenceUnit, Day, Money, ProjectId, SubscriptionId, SubscriptionKind, UserId,
+    parse_day, parse_spend, subscription_days, subscription_name, subscription_note,
+    subscription_provider, typed_url,
 };
 use gpui_kit::{AnyElement, Div, SharedString, Window, div, prelude::*};
 use protocol::{Assignee, Op, Set, SubscriptionFields, SubscriptionPatch, SubscriptionRow};
@@ -61,11 +61,22 @@ impl Subscription {
 }
 
 /// Who can look after one: the workspace's people by name.
-fn people(model: &client::Model) -> Vec<(UserId, String)> {
-    let mut people: Vec<_> = (model.members())
-        .filter(|member| member.status == MembershipStatus::Active)
+fn people(
+    model: &client::Model,
+    project: ProjectId,
+    picked: Option<UserId>,
+) -> Vec<(UserId, String)> {
+    let readers = (model.project(project).into_iter()).flat_map(|project| model.readers(project));
+    let mut people: Vec<_> = readers
         .map(|member| (member.user, member.name.clone()))
         .collect();
+    // Whoever has it stays there to be seen, also after leaving the project.
+    if let Some(user) = picked
+        && !people.iter().any(|(reader, _)| *reader == user)
+        && let Some(member) = model.member(user)
+    {
+        people.push((user, member.name.clone()));
+    }
     people.sort_by_cached_key(|(_, name)| name.to_lowercase());
     people
 }
@@ -317,7 +328,7 @@ fn row_of(name: impl Into<String>, on: bool) -> (Text, bool) {
 fn choices(
     this: &Workspace,
     form: &Form,
-    picks: Picks,
+    (project, picks): (ProjectId, Picks),
     page: &PageColors,
     window: &Window,
     cx: &mut Context<Workspace>,
@@ -343,7 +354,7 @@ fn choices(
         pop: Pop::Unit,
         id: "form-unit",
         title: "Weeks, months or years",
-        value: unit.map_or("Years", |(_, name)| name).to_owned(),
+        value: unit.map_or("Choose", |(_, name)| name).to_owned(),
         items: (UNITS.iter())
             .map(|(unit, name)| row_of(*name, *unit == picks.unit))
             .collect(),
@@ -354,7 +365,7 @@ fn choices(
         }
     };
     let unit = choice(form, unit, pick, page, window, cx);
-    let everyone = people(&this.engine.model());
+    let everyone = people(&this.engine.model(), project, picks.person);
     let person = everyone
         .iter()
         .find(|(user, _)| Some(*user) == picks.person);
@@ -371,10 +382,11 @@ fn choices(
             )
             .collect(),
     };
-    let pick = |this: &mut Workspace, at: usize, _: &mut Window, cx: &mut Context<_>| {
-        let user = at
-            .checked_sub(1)
-            .and_then(|at| people(&this.engine.model()).get(at).map(|(user, _)| *user));
+    let pick = move |this: &mut Workspace, at: usize, _: &mut Window, cx: &mut Context<_>| {
+        let user = at.checked_sub(1).and_then(|at| {
+            let people = people(&this.engine.model(), project, picks.person);
+            people.get(at).map(|(user, _)| *user)
+        });
         this.pick_subscription(|picks| picks.person = user, cx);
     };
     [kind, unit, choice(form, person, pick, page, window, cx)]
@@ -426,7 +438,8 @@ pub(super) fn render(
         )
     };
     let picks = subscription.picks;
-    let [kind, every, person] = choices(this, form, picks, page, window, cx);
+    let [kind, every, person] =
+        choices(this, form, (subscription.project, picks), page, window, cx);
     let help = |text: &'static str| Some(SharedString::from(text));
     let switch = auto(picks.auto, page, cx);
     let one = |name, unit, help| field(form, name, unit, help, page, window, cx);

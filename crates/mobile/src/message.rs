@@ -829,6 +829,9 @@ pub enum Call {
         #[serde(default)]
         id: Option<SubscriptionId>,
         draft: Box<SubscriptionDraft>,
+        /// What the sheet opened with, when it changes one: the rest stays as others made it since.
+        #[serde(default)]
+        opened: Option<Box<SubscriptionDraft>>,
     },
     /// Pauses, resumes or cancels one.
     TurnSubscription {

@@ -6,7 +6,7 @@ use domain::{
     Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom,
     RoleId, Shout, SortKey, Span, SubscriptionId, SubscriptionKind, SubscriptionState, TemplateId,
     TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
-    renewal_anchor,
+    edited_anchor, renewal_anchor,
 };
 use serde::{Deserialize, Serialize};
 
@@ -949,12 +949,18 @@ pub struct SubscriptionPatch {
     /// In the workspace currency, which the price then has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_minor: Option<i64>,
+    /// The currency `amount_minor` was meant in, when it may have changed since, as in an undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cadence: Option<Cadence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<Set<Day>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Day>,
+    /// The day of the month an undo puts back with the dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1001,10 +1007,18 @@ impl SubscriptionFields {
 }
 
 impl SubscriptionPatch {
+    /// Whether its price, if it has one, can be taken as one in `currency`.
+    pub fn meant_in(&self, currency: &str) -> bool {
+        self.currency
+            .as_deref()
+            .is_none_or(|meant| meant == currency)
+    }
+
     /// Changes `row`; a new price is in `currency`. Renewals keep to the day of a new date, and
     /// one that was recorded for a later day no longer counts.
     pub fn apply(self, row: &mut SubscriptionRow, currency: &str) {
-        if let Some(amount) = self.amount_minor {
+        let meant = self.meant_in(currency);
+        if let Some(amount) = self.amount_minor.filter(|_| meant) {
             row.amount_minor = amount;
             currency.clone_into(&mut row.currency);
         }
@@ -1024,14 +1038,20 @@ impl SubscriptionPatch {
         row.auto = self.auto.unwrap_or(row.auto);
         row.state = self.state.unwrap_or(row.state);
         row.archived = self.archived.unwrap_or(row.archived);
+        let days = (row.started, row.next);
         if let Some(started) = self.started {
             row.started = started.into_option();
         }
         if let Some(next) = self.next.filter(|next| *next != row.next) {
             row.next = next;
-            row.anchor = renewal_anchor(row.started, next);
             row.renewed = row.renewed.filter(|renewed| *renewed < next);
         }
+        // A start that says no later day of the month says nothing new.
+        let same = days.1 == row.next
+            && (days.0 == row.started
+                || renewal_anchor(row.started, row.next) == renewal_anchor(None, row.next));
+        let kept = same.then_some(row.anchor);
+        row.anchor = edited_anchor(self.anchor.or(kept), row.started, row.next);
         match self.person {
             Some(Assignee::User(user)) => row.person = Some(user),
             Some(Assignee::Nobody) => row.person = None,

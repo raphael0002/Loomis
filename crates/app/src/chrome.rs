@@ -5,7 +5,7 @@
 use crate::scale::px;
 use gpui_kit::{
     AnyElement, Div, ElementId, FontWeight, IntoElement, MouseButton, Pixels, Point, Role,
-    Stateful, Window, WindowControlArea, div, point, prelude::*,
+    Stateful, Window, WindowControlArea, div, point, prelude::*, transparent_black,
 };
 
 use crate::{
@@ -116,6 +116,30 @@ pub(crate) fn plain(window: &Window, p: &Palette) -> Stateful<Div> {
         .child(theme::logo(px(20.)))
         .child(div().font_weight(FontWeight::SEMIBOLD).child("Loomis"));
     bar(left, None, right, window, p)
+}
+
+/// The bar with the window's own buttons and nothing else.
+pub(crate) fn bare(window: &Window, p: &Palette) -> Stateful<Div> {
+    bar(div(), None, div(), window, p)
+        .bg(transparent_black())
+        .border_color(transparent_black())
+}
+
+/// Over a window that keeps its size: it is dragged, minimized and, where it `closes`, closed.
+#[cfg(windows)]
+pub(crate) fn fixed(closes: bool, p: &Palette) -> Stateful<Div> {
+    let (least, close) = (WindowControlArea::Min, WindowControlArea::Close);
+    div()
+        .id("title-bar")
+        .h(px(HEIGHT))
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(drag_area())
+        .child(caption("caption-min", "Minimize", Icon::Minimize, least, p))
+        .when(closes, |bar| {
+            bar.child(caption("caption-close", "Close", Icon::Close, close, p))
+        })
 }
 
 /// A title bar button: a 30 px icon button that keeps the drag area from taking its clicks.

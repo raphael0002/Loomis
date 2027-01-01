@@ -230,6 +230,7 @@ actions!(
         EditSprint,
         CompleteSprint,
         OpenBacklog,
+        FullCall,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -2343,6 +2344,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::create_workspace))
             .on_action(cx.listener(Self::create_issue))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::full_call_key))
             .on_action(cx.listener(|this, _: &LogOut, window, cx| this.ask_sign_out(window, cx)))
             .child(spots::presses())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {

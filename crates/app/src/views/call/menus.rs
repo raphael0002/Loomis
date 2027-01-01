@@ -290,7 +290,7 @@ impl Workspace {
     }
 
     /// The other voice channels `user` may join, as far as is known here.
-    fn moves(&self, user: UserId, from: ChannelId) -> Vec<ChannelId> {
+    pub(super) fn moves(&self, user: UserId, from: ChannelId) -> Vec<ChannelId> {
         let model = self.engine.model();
         let guest = (model.member(user))
             .and_then(|member| model.role(member.role_id?))
@@ -307,7 +307,13 @@ impl Workspace {
     }
 
     /// Asks the server to do something to `user` in the call of `channel`.
-    fn moderate(&self, user: UserId, channel: ChannelId, action: CallAction, cx: &Context<Self>) {
+    pub(super) fn moderate(
+        &self,
+        user: UserId,
+        channel: ChannelId,
+        action: CallAction,
+        cx: &Context<Self>,
+    ) {
         let answer = self.engine.ask(async move |auth, token, workspace| {
             let ask = ModerateCall {
                 workspace,
