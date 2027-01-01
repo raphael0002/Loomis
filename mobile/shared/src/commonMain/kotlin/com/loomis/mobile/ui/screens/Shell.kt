@@ -835,7 +835,7 @@ private fun Panes(nav: NavHostController, place: Place) {
         haptics.tick()
         if (tab != place.tab || top?.hasRoute<MainRoute>() != true) go.tab(tab) else again++
     }
-    val main: @Composable () -> Unit = { Main(place, kept, again, pick) }
+    val main: @Composable () -> Unit = { Main(place, kept, again, top?.hasRoute<MainRoute>() == true, pick) }
     Row(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
         if (room != Room.Phone && top?.whole != true) Rail(place.tab, pick)
         if (lead != null) {
@@ -948,12 +948,12 @@ private fun Turn.leaving(push: FiniteAnimationSpec<IntOffset>, still: Boolean): 
     else -> slideOutHorizontally(push) { it } + scaleOut(tween(300, easing = Glide), 0.94f)
 }
 
-/** The tabs, the bar that changes between them, and what floats above it. */
+/** The tabs, the bar that changes between them, and what floats above it. Back goes to Today, but first closes what is open beside them: only [alone] are they left. */
 @Composable
-private fun Main(place: Place, kept: SaveableStateHolder, again: Int, onPick: (Tab) -> Unit) {
+private fun Main(place: Place, kept: SaveableStateHolder, again: Int, alone: Boolean, onPick: (Tab) -> Unit) {
     val still = LocalReducedMotion.current
     val slide = moving.defaultSpatialSpec<IntOffset>()
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = place.tab != Tab.Home) { place.tab = Tab.Home }
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = alone && place.tab != Tab.Home) { place.tab = Tab.Home }
     Floating(place.instead, adding(place.tab), of = place.tab, bar = { if (LocalRoom.current == Room.Phone) Bar(place.tab, onPick) }) {
         CompositionLocalProvider(LocalTop provides again) {
             AnimatedContent(
