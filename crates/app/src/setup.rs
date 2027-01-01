@@ -280,7 +280,7 @@ impl Setup {
                 // It left its old folder, and did not get into the new one.
                 self.facts.kind = Kind::New;
                 let name = &self.facts.name;
-                why.push_str(&format!(" {name} is not installed now; your work is safe."));
+                *why = format!("{why} {name} is not installed now; your work is safe.");
             }
             self.stage = Stage::Trouble(trouble);
         } else {
