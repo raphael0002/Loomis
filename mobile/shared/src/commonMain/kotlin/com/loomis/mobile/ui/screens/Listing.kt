@@ -178,7 +178,7 @@ internal fun ListingView(project: String, place: Place) {
         if (choosing) place.instead = { ChosenBar(now, sheets) { picked = emptyList() } }
         onDispose { place.instead = null }
     }
-    ShowBar(project, data?.showing, sheets, place)
+    Folds { ShowBar(project, data?.showing, sheets, place) }
     if (data == null) Skeleton() else Entering {
         LazyColumn(Modifier.fillMaxHeight().widthIn(max = READS).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
             if (data.groups.isEmpty()) item("nothing") { Nothing(data) }

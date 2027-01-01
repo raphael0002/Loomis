@@ -2,7 +2,14 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,14 +18,18 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -27,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -44,11 +56,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
@@ -83,10 +101,12 @@ import com.loomis.mobile.ui.parts.pulses
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.underline
 import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /** The five places of the bar at the bottom. */
@@ -297,6 +317,45 @@ internal val LocalTop = compositionLocalOf { 0 }
 /** Something above the pages keeps clear of the phone's own bar already. */
 internal val LocalCovered = compositionLocalOf { false }
 
+/** The head of this page is away, so that what is below gets its room. */
+internal val LocalFolded = compositionLocalOf { false }
+
+/** In a window this low, as on a phone on its side, heads and bars would leave next to nothing for the page itself. */
+private val LOW = 480.dp
+
+/** In a low window what [Folds] goes away while the page is scrolled down, and comes back as soon as it is scrolled up. Another page [of] the same place starts with all of it. */
+@Composable
+internal fun Folding(of: Any?, content: @Composable () -> Unit) {
+    val low = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < LOW
+    var folded by remember(of, low) { mutableStateOf(false) }
+    val scroll = remember(of, low) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (abs(available.y) > maxOf(1f, abs(available.x))) folded = available.y < 0
+                return Offset.Zero
+            }
+        }
+    }
+    CompositionLocalProvider(LocalFolded provides folded) {
+        Box(if (low) Modifier.nestedScroll(scroll) else Modifier) { content() }
+    }
+}
+
+/** A part of a page that makes room in a low window. */
+@Composable
+internal fun Folds(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val still = LocalReducedMotion.current
+    val size: FiniteAnimationSpec<IntSize> = if (still) snap() else spring(0.9f, 480f)
+    AnimatedVisibility(!LocalFolded.current, modifier, expandVertically(size) + fadeIn(tween(160)), shrinkVertically(size) + fadeOut(tween(120))) { Column { content() } }
+}
+
+/** The same for the head of a page: without it the phone's own bar still has its room. */
+@Composable
+internal fun FoldingHead(content: @Composable () -> Unit) = Box(Modifier.fillMaxWidth().background(LoomisTheme.colors.ground)) {
+    Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+    Folds(content = content)
+}
+
 /** The page that came in last. Coming back to it from a task, it stands there already. */
 internal val LocalEntered = staticCompositionLocalOf { arrayOfNulls<Any>(1) }
 
@@ -343,10 +402,12 @@ internal fun TabPage(
 @Composable
 internal fun TabFrame(title: String, over: String? = null, end: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        Who(false)
-        OfflineBanner()
+        FoldingHead {
+            Who(false)
+            OfflineBanner()
+        }
         Entering {
-            PageTitle(title, over, end)
+            Folds { PageTitle(title, over, end) }
             content()
         }
     }

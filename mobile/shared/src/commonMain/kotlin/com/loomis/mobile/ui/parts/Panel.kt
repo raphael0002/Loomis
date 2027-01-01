@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -98,6 +99,22 @@ internal fun Tile(icon: ImageVector, tone: Tone = LoomisTheme.colors.neutral) =
     Box(Modifier.width(SIGNS), Alignment.Center) {
         Icon(icon, null, Modifier.size(23.dp), tint = if (tone == LoomisTheme.colors.neutral) LoomisTheme.colors.text2 else tone.mark)
     }
+
+/** What needs a look before the rest of a page does: what it is, what that means, and what can be done about it, on a tint. */
+@Composable
+internal fun Notice(icon: ImageVector, title: String, text: String, tone: Tone, modifier: Modifier = Modifier, acts: (@Composable RowScope.() -> Unit)? = null) = Row(
+    modifier.fillMaxWidth().background(tone.fill, Corners.Card).padding(14.dp),
+    Arrangement.spacedBy(12.dp),
+) {
+    Icon(icon, null, Modifier.padding(top = 1.dp).size(21.dp), tint = tone.text)
+    Column(Modifier.weight(1f)) {
+        Column(Modifier.semantics(mergeDescendants = true) { }, Arrangement.spacedBy(2.dp)) {
+            Text(title, style = type(15f, Strong, -0.01f, 1.3f))
+            Text(text, color = LoomisTheme.colors.text2, style = type(13.5f, line = 1.4f))
+        }
+        if (acts != null) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically, acts)
+    }
+}
 
 /** One fact of a task: its sign and name, and what it is now. A press changes it. */
 @Composable

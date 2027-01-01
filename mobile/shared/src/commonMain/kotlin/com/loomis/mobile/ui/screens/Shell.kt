@@ -73,6 +73,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -945,7 +946,7 @@ private fun Main(place: Place, kept: SaveableStateHolder, again: Int, onPick: (T
     val still = LocalReducedMotion.current
     val slide = moving.defaultSpatialSpec<IntOffset>()
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = place.tab != Tab.Home) { place.tab = Tab.Home }
-    Floating(place, adds = place.tab, bar = { if (LocalRoom.current == Room.Phone) Bar(place.tab, onPick) }) {
+    Floating(place.instead, adding(place.tab), of = place.tab, bar = { if (LocalRoom.current == Room.Phone) Bar(place.tab, onPick) }) {
         CompositionLocalProvider(LocalTop provides again) {
             AnimatedContent(
                 place.tab,
@@ -969,11 +970,12 @@ private fun Main(place: Place, kept: SaveableStateHolder, again: Int, onPick: (T
 }
 
 /**
- * A page with the running timer floating over its foot, the button that [adds] something beside it,
- * and the [bar] of the tabs below. It is told by [LocalBottomSpace] how much of it they cover.
+ * A page with the running timer floating over its foot, the button that makes [new] things beside it,
+ * and the [bar] of the tabs below. It is told by [LocalBottomSpace] how much of it they cover. What
+ * comes [instead] of the timer is about things that were chosen on the page.
  */
 @Composable
-internal fun Floating(place: Place?, adds: Tab?, bar: @Composable () -> Unit = {}, page: @Composable () -> Unit) {
+internal fun Floating(instead: (@Composable () -> Unit)?, new: New?, bar: @Composable () -> Unit = {}, of: Any? = null, page: @Composable () -> Unit) = Folding(of) {
     var covered by remember { mutableIntStateOf(0) }
     val ground = LoomisTheme.colors.ground
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -985,16 +987,30 @@ internal fun Floating(place: Place?, adds: Tab?, bar: @Composable () -> Unit = {
                 .background(Brush.verticalGradient(0f to ground.copy(alpha = 0f), 0.55f to ground.copy(alpha = 0.92f), 1f to ground)).padding(bottom = max(14.dp, under)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            place?.instead?.invoke() ?: Dock(adds)
+            instead?.invoke() ?: Folds { Dock(new) }
             bar()
         }
     }
 }
 
-/** The running timer, one press from anywhere, and the button that adds what the tab is about, if there is one. */
+/** What the button beside the timer makes. */
+internal class New(val label: String, val icon: ImageVector = Icons.Plus, val make: () -> Unit)
+
+/** What a [tab] is about can be made from it. */
 @Composable
-private fun Dock(tab: Tab?) {
+internal fun adding(tab: Tab): New {
     val go = LocalGo.current
+    val home by LocalActions.current.loomis.home.collectAsStateWithLifecycle()
+    return when {
+        tab == Tab.Time && home?.canTrack != false -> New("Log time") { go.open(Over.Make(time = true)) }
+        tab == Tab.Chat -> New("New message", Icons.Write) { go.open(Over.People) }
+        else -> New("New task") { go.open(Over.Make(time = false)) }
+    }
+}
+
+/** The running timer, one press from anywhere, and the button that makes something [new], if there is one. */
+@Composable
+private fun Dock(new: New?) {
     val home by LocalActions.current.loomis.home.collectAsStateWithLifecycle()
     val still = LocalReducedMotion.current
     Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -1006,18 +1022,13 @@ private fun Dock(tab: Tab?) {
             transitionSpec = { fadeIn(tween(200)) + slideInVertically(spring) { rise } togetherWith fadeOut(tween(120)) + slideOutVertically(tween(160)) { rise } using null },
             contentKey = { it?.entry },
         ) { running -> if (running != null) TimerPill(running) else Spacer(Modifier.fillMaxWidth()) }
-        if (tab == null) return@Row
-        val (label, over) = when {
-            tab == Tab.Time && home?.canTrack != false -> "Log time" to Over.Make(time = true)
-            tab == Tab.Chat -> "New message" to Over.People
-            else -> "New task" to Over.Make(time = false)
-        }
+        if (new == null) return@Row
         val colors = LoomisTheme.colors
         Box(
-            Modifier.press({ go.open(over) }, round(19)).semantics { contentDescription = label }.floats(round(19)).size(56.dp).background(colors.main, round(19)),
+            Modifier.press(new.make, round(19)).semantics { contentDescription = new.label }.floats(round(19)).size(56.dp).background(colors.main, round(19)),
             Alignment.Center,
         ) {
-            Crossfade(if (tab == Tab.Chat) Icons.Write else Icons.Plus, animationSpec = tween(160)) { Icon(it, null, Modifier.size(25.dp), tint = colors.onMain) }
+            Crossfade(new.icon, animationSpec = tween(160)) { Icon(it, null, Modifier.size(25.dp), tint = colors.onMain) }
         }
     }
 }

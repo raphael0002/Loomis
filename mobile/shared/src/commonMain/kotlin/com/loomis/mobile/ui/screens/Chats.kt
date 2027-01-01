@@ -399,7 +399,7 @@ internal fun NewsPage() {
     var fresh by rememberSaveable { mutableStateOf(false) }
     val data = inbox
     val unread = data?.unread ?: 0
-    Floating(null, adds = null) {
+    Floating(null, null) {
         SetupPage("Notifications", ready = data != null, end = {
             if (data != null && unread > 0) TextAction("Mark all read", { actions.send(Call.ReadInbox(data.items.filter { !it.read }.map { it.id }, true), "All read") })
         }) {

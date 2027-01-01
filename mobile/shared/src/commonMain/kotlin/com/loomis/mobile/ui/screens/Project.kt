@@ -60,7 +60,7 @@ internal fun ProjectScreen(id: String, place: Place) {
         TaskView.List -> ProjectPage.List
         TaskView.Overview -> ProjectPage.Overview
     }
-    Floating(place, adds = Tab.Tasks) {
+    Floating(place.instead, adding(Tab.Tasks)) {
         Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground), horizontalAlignment = Alignment.CenterHorizontally) {
             ProjectHead(id, page)
             when (place.view) {
@@ -79,7 +79,7 @@ private fun BoardView(project: String, place: Place) {
     val data = open[project]
     val sheets = remember { Sheets<ListOver>() }
     ListSheets(project, sheets, place)
-    ShowBar(project, data?.showing, sheets, place)
+    Folds { ShowBar(project, data?.showing, sheets, place) }
     when {
         data == null -> Skeleton()
         data.columns.isEmpty() -> Message(Icons.Cards, "No columns", "This project has no statuses yet.")

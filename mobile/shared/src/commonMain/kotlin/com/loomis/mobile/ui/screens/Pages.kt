@@ -6,10 +6,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -30,16 +35,19 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Reach
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Dot
+import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.GridSign
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.ProjectMark
@@ -106,15 +114,15 @@ private fun late(project: String): Boolean {
  * pages in a strip, with all of them behind the button at its end.
  */
 @Composable
-internal fun ProjectHead(id: String, page: ProjectPage, end: @Composable () -> Unit = {}) {
+internal fun ProjectHead(id: String, page: ProjectPage, onBack: () -> Unit = LocalGo.current::back, end: @Composable () -> Unit = {}) {
     val go = LocalGo.current
     Watch(Screen.Projects)
     val data by LocalActions.current.loomis.projects.collectAsStateWithLifecycle()
     val projects = data?.projects.orEmpty()
     val card = projects.find { it.project.id == id }
     var changing by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.background(LoomisTheme.colors.ground)) {
-        PageHead(end = {
+    FoldingHead {
+        PageHead(onBack = onBack, end = {
             end()
             HeadAction(Icons.Search, "Search", go::search)
         }) {
@@ -133,6 +141,27 @@ internal fun ProjectHead(id: String, page: ProjectPage, end: @Composable () -> U
     }
     if (changing) {
         Picker("Which project?", projects.map { Option(it.project.id, it.project.name) { Box(Modifier.width(28.dp), Alignment.Center) { ProjectMark(it.project) } } }, setOf(id), { if (it != id) go.turn(page, it) }, { changing = false })
+    }
+}
+
+/** A page of a project under its head, once it is [ready]. [side] is what stays free beside it, and [width] how wide it gets. */
+@Composable
+internal fun ProjectBody(
+    project: String,
+    page: ProjectPage,
+    ready: Boolean,
+    new: New? = null,
+    side: Dp = 16.dp,
+    width: Dp = READS,
+    end: @Composable () -> Unit = {},
+    content: LazyListScope.() -> Unit,
+) = Floating(null, new) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ProjectHead(project, page, end = end)
+        if (!ready) return@Column Skeleton()
+        Entering {
+            LazyColumn(Modifier.fillMaxHeight().widthIn(max = width).fillMaxWidth(), contentPadding = PaddingValues(side, 8.dp, side, LocalBottomSpace.current), content = content)
+        }
     }
 }
 

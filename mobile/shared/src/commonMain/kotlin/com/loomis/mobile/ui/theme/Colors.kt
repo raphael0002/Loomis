@@ -116,6 +116,7 @@ private val projectShades = mapOf(
 internal val DoneGreen = Color(0xFF16A34A)
 internal val StepGreen = Color(0xFF22C55E)
 internal val SwipeGreen = Color(0xFF15803D)
+internal val SwipeRed = Color(0xFFB91C1C)
 internal val SwipeAmber = Color(0xFFB45309)
 internal val BadgeRed = Color(0xFFDC2626)
 internal val EndedGray = Color(0xFF52525B)

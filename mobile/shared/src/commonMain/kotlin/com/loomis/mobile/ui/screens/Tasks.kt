@@ -100,7 +100,7 @@ internal fun TasksScreen(place: Place) {
     val look: @Composable () -> Unit = { LayoutSwitch(place.own) { place.own = it } }
     if (board) {
         return TabFrame("Tasks", end = look) {
-            parts()
+            Folds { parts() }
             MineBoard(tasks, Modifier.weight(1f))
         }
     }

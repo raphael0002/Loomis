@@ -106,7 +106,7 @@ internal fun ReportsPage() {
     var back by remember { mutableStateOf<SentWeek?>(null) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     val reports = data
-    Floating(null, adds = null) {
+    Floating(null, null) {
         SetupPage("Reports", ready = reports != null && LocalSession.current.loaded, end = { HeadAction(Icons.Share, "Share a report", { sharing = true }) }) {
             if (reports == null) return@SetupPage
             if (reports.canApprove) item("approvals") { Approvals(reports) { back = it } }
