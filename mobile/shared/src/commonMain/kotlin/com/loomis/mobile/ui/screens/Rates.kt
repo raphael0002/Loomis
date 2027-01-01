@@ -91,7 +91,7 @@ internal fun RatesPage() {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
-                    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
+                    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
                         Text("Rates", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
                         Quiet("What an hour of everyone costs and is billed at, in ${rates.currency}. A project can have its own.")
                     }
@@ -99,7 +99,7 @@ internal fun RatesPage() {
                 itemsIndexed(rates.people, key = { _, one -> one.person.id }) { at, earner ->
                     val now = earner.now
                     val own = earner.rates.mapNotNull { it.project?.id }.distinct().size
-                    PanelRow(at, rates.people.size, Modifier.padding(horizontal = 20.dp)) {
+                    PanelRow(at, rates.people.size, Modifier.padding(horizontal = 16.dp)) {
                         LinkRow(
                             earner.person.name,
                             now?.words() ?: "No rate yet",

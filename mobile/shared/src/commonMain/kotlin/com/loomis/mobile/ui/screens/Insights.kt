@@ -69,11 +69,14 @@ import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Line
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Meter
+import com.loomis.mobile.ui.parts.NumberTab
+import com.loomis.mobile.ui.parts.NumberTabs
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
@@ -87,8 +90,10 @@ import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.layoutOut
+import com.loomis.mobile.ui.parts.named
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.parts.rememberWeek
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.tap
@@ -123,9 +128,9 @@ internal fun InsightsPage(start: String?) {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
-                    Text("Insights", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
+                    Text("Insights", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
                     Scopes(projects, project) { project = it }
-                    Segments(listOf(4 to "4 weeks", 8 to "8 weeks"), weeks, { weeks = it }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
+                    Segments(listOf(4 to "4 weeks", 8 to "8 weeks"), weeks, { weeks = it }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp))
                 }
                 when (data?.state) {
                     null, Figures.Loading -> item("loading") { Working() }
@@ -144,11 +149,11 @@ private fun Scopes(projects: List<ProjectRef>, chosen: String?, onChoose: (Strin
     LazyRow(
         Modifier.fillMaxWidth().padding(bottom = 14.dp),
         rememberLazyListState(at + 1),
-        PaddingValues(horizontal = 20.dp),
+        PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item("all") { ChipButton("All projects", chosen == null, { onChoose(null) }, strong = true) }
-        items(projects, key = { it.id }) { ChipButton(it.name, it.id == chosen, { onChoose(it.id) }, color = LoomisTheme.colors.chosen(it.color), strong = true) }
+        item("all") { ChipButton("All projects", chosen == null, { onChoose(null) }) }
+        items(projects, key = { it.id }) { ChipButton(it.name, it.id == chosen, { onChoose(it.id) }, color = LoomisTheme.colors.chosen(it.color)) }
     }
 }
 
@@ -156,7 +161,7 @@ private fun Scopes(projects: List<ProjectRef>, chosen: String?, onChoose: (Strin
 @Composable
 private fun Working() {
     if (LocalSession.current.link == Link.Offline) return Message(Icons.Offline, "You are offline", "The figures come back when you are online.")
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         Waiting()
         Quiet("Working out the figures…", size = 15f)
     }
@@ -165,7 +170,7 @@ private fun Working() {
 private fun LazyListScope.ready(data: InsightsData) {
     /** A part of the page, with its name above. */
     fun part(name: String, detail: String? = null, content: @Composable ColumnScope.() -> Unit) = item(name) {
-        Column(Modifier.arrives().fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.arrives().fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), Arrangement.spacedBy(10.dp)) {
             Column {
                 Heading(name)
                 if (detail != null) Quiet(detail, size = 13.5f)
@@ -248,15 +253,11 @@ private fun Trends(data: InsightsData) {
     var kind by rememberSaveable { mutableStateOf(TrendKind.Finished) }
     val trend = data.trends.find { it.kind == kind } ?: data.trends.first()
     val at = rememberWeek(data.weeks)
-    Column(Modifier.arrives().padding(bottom = 28.dp)) {
+    Column(Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), Arrangement.spacedBy(10.dp)) {
         NumberTabs(data.trends.map { NumberTab(it.kind, it.kind.title, it.value) }, trend.kind) { kind = it }
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)) {
-            Text(trend.kind.chart, style = type(15.5f, Medium))
-            val change = trend.change
-            if (change != null) Quiet(change, size = 13.5f, color = if (trend.good) LoomisTheme.colors.ok.text else LoomisTheme.colors.warn.text)
-            Quiet(listOfNotNull(at.name(data.weeks, data.today) + ": ${trend.shown.getOrElse(at.at) { "None" }}", trend.usual).joinToString(". "), size = 13.5f)
-        }
-        Chart(trend.kind.color(), trend.values, trend.shown, data.weeks, data.today, at)
+        val detail = listOfNotNull(at.name(data.weeks, data.today), trend.usual).joinToString(". ")
+        WeeksChart(trend.kind.chart, detail, listOf(Line(trend.kind.title, trend.kind.color(), trend.values, trend.shown)), data.weeks, data.today, at)
+        trend.change?.let { Quiet(it, Modifier.padding(start = 4.dp), 13.5f, if (trend.good) LoomisTheme.colors.ok.text else LoomisTheme.colors.warn.text) }
     }
 }
 
@@ -267,20 +268,17 @@ private fun Burns(burns: List<Spending>, data: InsightsData) {
     var money by rememberSaveable { mutableStateOf(false) }
     val burn = burns.find { it.money == money } ?: burns.first()
     val at = rememberWeek(data.weeks)
-    Column(Modifier.arrives().padding(bottom = 28.dp)) {
-        Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp)) {
-            Heading(if (data.project == null) "Used so far, all projects" else "Used so far")
-            if (burns.size > 1) Segments(listOf(false to "Hours", true to "Cost"), burn.money, { money = it })
-            Column {
-                val used = burn.shown.getOrElse(at.at) { "None" }
-                Quiet(if (at.at == data.weeks.lastIndex) "$used by today" else "$used by the end of the week of ${shortDay(data.weeks[at.at], data.today)}", size = 13.5f)
-                burn.words(data.today).forEach { Quiet(it, size = 13.5f) }
-            }
-        }
-        Chart(colors.chosen(if (burn.money) "#0D9488" else "#EA580C"), burn.values, burn.shown, data.weeks, data.today, at, burn.plan)
-        if (burn.plan.isNotEmpty()) Quiet("The dashed line is the plan.", Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp), 13f)
+    Column(Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), Arrangement.spacedBy(10.dp)) {
+        if (burns.size > 1) Segments(listOf(false to "Hours", true to "Cost"), burn.money, { money = it })
+        val used = Line("Used", colors.chosen(if (burn.money) "#0D9488" else "#EA580C"), burn.values, burn.shown)
+        WeeksChart(if (data.project == null) "Used so far, all projects" else "Used so far", null, listOfNotNull(used, burn.line(colors.quiet)), data.weeks, data.today, at)
+        burn.words(data.today).forEach { Quiet(it, Modifier.padding(horizontal = 4.dp), 13.5f) }
     }
 }
+
+/** The plan as a line, if there is one. Only what it says for today comes in words. */
+private fun Spending.line(color: Color): Line? = if (plan.isEmpty()) null else Line("Plan", color, plan, plan.indices.map { if (it == plan.lastIndex) planned ?: "–" else "–" }, plan = true)
+
 
 /** How it stands against the plan, and how long the budget lasts. */
 internal fun Spending.words(today: Int): List<String> {

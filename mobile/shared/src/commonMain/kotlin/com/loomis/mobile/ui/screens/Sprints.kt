@@ -72,6 +72,7 @@ import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.civil
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.moves
@@ -156,7 +157,7 @@ internal fun SprintsPage(project: String, backlog: Boolean) {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
-                    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
                         Text("Sprints", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
                         Segments(listOf(SprintTab.Active to "Active", SprintTab.Backlog to "Backlog", SprintTab.Past to "Past"), tab, { tab = it })
                     }
@@ -191,13 +192,13 @@ private fun LazyListScope.active(act: SprintActs) {
     item("figures") { Figures(sprint, data.today) }
     sprint.burn?.takeIf { it.days.size > 1 }?.let { burn -> item("burn") { Burndown(sprint, burn) } }
     if (sprint.load.isNotEmpty()) {
-        item("team") { Heading("Team", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)) }
+        item("team") { Heading("Team", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) }
         items(sprint.load, key = { "load ${it.person.id}" }) { LoadRow(it) }
         item("team end") { Spacer(Modifier.height(20.dp)) }
     }
-    item("tasks") { Heading("Tasks", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp), sprint.tasks.size) }
+    item("tasks") { Heading("Tasks", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp), sprint.tasks.size) }
     items(sprint.tasks, key = { it.id }) { TaskLine(it, act, moves()) }
-    if (sprint.tasks.isEmpty()) item("no tasks") { Quiet("Nothing is planned in it yet. Put tasks in it from the backlog.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 15f) }
+    if (sprint.tasks.isEmpty()) item("no tasks") { Quiet("Nothing is planned in it yet. Put tasks in it from the backlog.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), 15f) }
 }
 
 /** What to do while no sprint runs. */
@@ -214,7 +215,7 @@ private fun NoSprint(act: SprintActs) {
 }
 
 @Composable
-private fun SprintHead(sprint: Sprint, act: SprintActs) = Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
+private fun SprintHead(sprint: Sprint, act: SprintActs) = Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(sprint.name, Modifier.semantics { heading() }, style = type(20f, Strong, -0.02f, 1.25f))
@@ -241,12 +242,12 @@ private fun Figures(sprint: Sprint, today: Int) {
     )
     val colors = LoomisTheme.colors
     val rows = all.chunked(if (LocalDensity.current.fontScale > 1.3f) 1 else 2)
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(8.dp)) {
         Meter(work.percent / 100f, if (work.percent == 100) DoneGreen else colors.accent, Modifier.fillMaxWidth().padding(bottom = 6.dp))
         rows.forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { figure ->
-                    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }.background(colors.soft, Corners.Control).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }.card(Corners.Control).padding(horizontal = 14.dp, vertical = 12.dp)) {
                         Quiet(figure.name, size = 13f)
                         Text(figure.value, style = type(17.5f, Strong, -0.02f, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Quiet(figure.detail, size = 13f)
@@ -264,7 +265,7 @@ private fun Burndown(sprint: Sprint, burn: Burn) {
     val most = maxOf(burn.first, burn.days.maxOf { it.left }, 1).toFloat()
     val span = (sprint.ends - sprint.starts).coerceAtLeast(1).toFloat()
     val left = burn.days.last().left
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
         Heading("Work left", Modifier.padding(bottom = 10.dp))
         Canvas(Modifier.fillMaxWidth().height(132.dp).semantics { contentDescription = "${sprint.work.amount(left)} left of ${burn.now}" }) {
             fun at(day: Int, amount: Float) = Offset((day - sprint.starts).coerceIn(0, span.toInt()) / span * size.width, (1 - amount / most) * size.height)
@@ -283,7 +284,7 @@ private fun Burndown(sprint: Sprint, burn: Burn) {
 
 @Composable
 private fun LoadRow(load: Load) = Row(
-    Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }.heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 6.dp),
+    Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }.heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 6.dp),
     Arrangement.spacedBy(12.dp),
     Alignment.CenterVertically,
 ) {
@@ -320,11 +321,11 @@ private fun LazyListScope.planned(act: SprintActs, folded: Boolean, onFold: () -
             }
         }
         item("end ${sprint.id}") {
-            if (sprint.tasks.isEmpty()) Quiet("Nothing is planned in it yet.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 15f)
+            if (sprint.tasks.isEmpty()) Quiet("Nothing is planned in it yet.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), 15f)
             Spacer(Modifier.height(18.dp))
         }
     }
-    if (act.data.canManage) item("create") { WideButton("Create sprint", { act.create() }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), icon = Icons.Plus) }
+    if (act.data.canManage) item("create") { WideButton("Create sprint", { act.create() }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), icon = Icons.Plus) }
 }
 
 private fun LazyListScope.waiting(act: SprintActs, kind: WorkKind, onKind: (WorkKind) -> Unit, order: WaitingOrder) {
@@ -337,12 +338,12 @@ private fun LazyListScope.waiting(act: SprintActs, kind: WorkKind, onKind: (Work
             if (target != null && waiting.task.canEdit) IconAction(Icons.Plus, "Plan ${waiting.task.key} in ${target.name}", { act.plan(waiting.task, target) }, size = 20.dp, tint = LoomisTheme.colors.quiet)
         }
     }
-    if (shown.isEmpty()) item("nothing") { Quiet(if (kind == WorkKind.All) "Nothing waits. Ideas and tasks for later go here." else "No ${kind.title.lowercase()} wait.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 15f) }
+    if (shown.isEmpty()) item("nothing") { Quiet(if (kind == WorkKind.All) "Nothing waits. Ideas and tasks for later go here." else "No ${kind.title.lowercase()} wait.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), 15f) }
 }
 
 /** A sprint above its tasks on the backlog: when it is, how full it is, and what can be done with it. */
 @Composable
-private fun GroupTop(sprint: Sprint, act: SprintActs, modifier: Modifier) = Column(modifier.padding(start = 20.dp, bottom = 6.dp)) {
+private fun GroupTop(sprint: Sprint, act: SprintActs, modifier: Modifier) = Column(modifier.padding(start = 16.dp, bottom = 6.dp)) {
     val data = act.data
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -354,12 +355,12 @@ private fun GroupTop(sprint: Sprint, act: SprintActs, modifier: Modifier) = Colu
     val work = sprint.work
     if (work.all == 0) return@Column
     val filled = if (sprint.running) "${work.done} of ${work.amount(work.all)} done" else listOfNotNull(work.amount(work.all), data.usual?.takeIf { work.points && sprint.over == null }?.let { "of the $it the team usually finishes" }).joinToString(" ")
-    Quiet(filled, Modifier.padding(end = 20.dp), 13.5f)
-    if (sprint.over != null) Quiet("${sprint.over} more than the ${count(data.usual ?: 0, "point")} the team usually finishes", Modifier.padding(end = 20.dp), 13.5f, LoomisTheme.colors.warn.text)
+    Quiet(filled, Modifier.padding(end = 16.dp), 13.5f)
+    if (sprint.over != null) Quiet("${sprint.over} more than the ${count(data.usual ?: 0, "point")} the team usually finishes", Modifier.padding(end = 16.dp), 13.5f, LoomisTheme.colors.warn.text)
 }
 
 @Composable
-private fun BacklogTop(shown: List<WaitingTask>, act: SprintActs, kind: WorkKind, onKind: (WorkKind) -> Unit, order: WaitingOrder) = Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
+private fun BacklogTop(shown: List<WaitingTask>, act: SprintActs, kind: WorkKind, onKind: (WorkKind) -> Unit, order: WaitingOrder) = Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Heading("Backlog", Modifier.weight(1f), shown.size)
         TextAction(order.title, { act.sheets.show(SprintOver.Order) })
@@ -371,7 +372,7 @@ private fun BacklogTop(shown: List<WaitingTask>, act: SprintActs, kind: WorkKind
 
 private fun LazyListScope.past(data: SprintsData) {
     if (data.past.isEmpty()) return item("none past") { Message(Icons.Check, "No sprint has ended yet", "How each one went shows here once it is complete.") }
-    data.usual?.let { usual -> item("speed") { Quiet("Usual speed: ${count(usual, "point")} a sprint", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), 14.5f) } }
+    data.usual?.let { usual -> item("speed") { Quiet("Usual speed: ${count(usual, "point")} a sprint", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), 14.5f) } }
     items(data.past, key = { it.id }) { PastRow(it) }
 }
 
@@ -380,7 +381,7 @@ private fun PastRow(sprint: PastSprint) {
     val work = sprint.work
     val colors = LoomisTheme.colors
     Column(
-        Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp).fillMaxWidth().semantics(mergeDescendants = true) { }.background(colors.soft, Corners.Card).padding(16.dp),
+        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp).fillMaxWidth().semantics(mergeDescendants = true) { }.card().padding(16.dp),
         Arrangement.spacedBy(8.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

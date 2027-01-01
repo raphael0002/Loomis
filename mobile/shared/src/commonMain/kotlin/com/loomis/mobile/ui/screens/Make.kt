@@ -98,7 +98,7 @@ internal fun MakeSheet(time: Boolean, task: MutableState<TaskDraft>, spent: Muta
         spent.value = spent.value.copy(day = null)
         onClosed()
     }) { close ->
-        if (tracks) Segments(listOf(false to "Task", true to "Time"), timed, { asked = it }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp))
+        if (tracks) Segments(listOf(false to "Task", true to "Time"), timed, { asked = it }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp))
         if (timed) LogTime(spent, close) else NewTask(task, close)
     }
 }
@@ -118,7 +118,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     var making by rememberSaveable { mutableStateOf(false) }
     val offer = data ?: return Loading()
     val chosen = offer.projects.find { it.project.id == draft.project } ?: offer.projects.firstOrNull()
-        ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), 15f)
+        ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), 15f)
     val options = chosen.options
     val fields = draft.fields
     // Someone from another project is nobody in this one.

@@ -225,10 +225,10 @@ private fun Documents(data: DocumentsData) {
                     item("head") { Place(data, place) { sheets.show(DocumentsOver.Add) } }
                     if (!data.bare) item("tools") { Tools(data, words, desk, sheets, place) }
                     items(data.going, key = { "going ${it.id}" }) { file ->
-                        GoingRow(file, moves().padding(start = 20.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(DocumentsOver.Drop(file)) }
+                        GoingRow(file, moves().padding(start = 16.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(DocumentsOver.Drop(file)) }
                     }
                     if (data.looking.searches && data.items.isNotEmpty()) {
-                        item("found") { Quiet("${data.items.size} found", Modifier.padding(horizontal = 20.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
+                        item("found") { Quiet("${data.items.size} found", Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
                     }
                     documents(data, across, chosen, {
                         when {
@@ -287,21 +287,21 @@ private fun Place(data: DocumentsData, onPlace: (Looking) -> Unit, onAdd: () -> 
             }
         }
     }
-    Text(name, Modifier.padding(horizontal = 20.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-    if (looking.trash) Quiet("They are erased for good once this workspace’s time for the trash is over.", Modifier.padding(horizontal = 20.dp, vertical = 6.dp), 14.5f)
-    if (data.canEdit && !looking.trash && !data.bare) WideButton("Add files or a folder", onAdd, Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), icon = Icons.Plus)
+    Text(name, Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (looking.trash) Quiet("They are erased for good once this workspace’s time for the trash is over.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), 14.5f)
+    if (data.canEdit && !looking.trash && !data.bare) WideButton("Add files or a folder", onAdd, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), icon = Icons.Plus)
 }
 
 @Composable
 private fun Tools(data: DocumentsData, words: TextFieldState, desk: Desk, sheets: Sheets<DocumentsOver>, onPlace: (Looking) -> Unit) = Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
     val looking = data.looking
     if (!looking.trash) {
-        Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             SoftField(words, "Search names and inside files", Modifier.weight(1f), one = true, keyboard = KeyboardOptions(imeAction = ImeAction.Search))
             if (words.text.isNotEmpty()) IconAction(Icons.Close, "Clear the search", { words.clearText() }, Modifier.offset(x = 8.dp), size = 20.dp)
         }
     }
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!looking.trash) {
             item { ChipButton(looking.kind?.many ?: "Any type", looking.kind != null, { sheets.show(DocumentsOver.Kind) }) }
             item { ChipButton(data.people.find { it.id == looking.person }?.name ?: "Anyone", looking.person != null, { sheets.show(DocumentsOver.Person) }) }
@@ -365,7 +365,7 @@ private fun LazyListScope.documents(data: DocumentsData, across: Int, chosen: Li
     // Cards bring no space above them, as rows do.
     item("cards") { Spacer(Modifier.height(8.dp)) }
     items(data.items.chunked(across), key = { it.first().id }) { row ->
-        Row(moves().padding(horizontal = 20.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+        Row(moves().padding(horizontal = 16.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
             row.forEach { one ->
                 DocumentCard(one, if (choosing) one in chosen else null, Modifier.weight(1f), { onOpen(one) }, onPick?.let { { it(one) } }, { onMore(one) }.takeIf { data.hasMore(one) })
             }
@@ -470,7 +470,7 @@ private const val TYPING_MS = 220L
 internal fun LazyListScope.insideFiles(found: FoundFiles, onOpen: (FoundFile) -> Unit) {
     if (found.hits.isEmpty()) return
     item("inside files") {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 4.dp)) {
             Heading("Inside files")
             if (found.more) Quiet("The best matches. Add a word to find fewer.")
         }
@@ -483,7 +483,7 @@ internal fun LazyListScope.insideFiles(found: FoundFiles, onOpen: (FoundFile) ->
 private fun FoundRow(hit: FoundFile, modifier: Modifier, onOpen: () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
-        modifier.fillMaxWidth().tap(onOpen, label = "Open").heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 9.dp),
+        modifier.fillMaxWidth().tap(onOpen, label = "Open").heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         Arrangement.spacedBy(14.dp),
     ) {
         FileMark(hit.file, 40.dp)

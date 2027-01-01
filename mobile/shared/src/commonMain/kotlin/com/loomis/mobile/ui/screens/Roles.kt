@@ -144,7 +144,7 @@ internal fun RolesPage() {
         OfflineBanner()
         val shown = data ?: return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("title") { Text("Roles", Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
                 itemsIndexed(shown.roles, { _, role -> role.id }) { at, role ->
                     val held = if (role.holders.isEmpty()) "Nobody has it" else count(role.holders.size, "person", "people")
@@ -172,7 +172,7 @@ internal fun RolePage(id: String?, from: String?) {
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
         PageHead { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
-        if (data == null) Skeleton() else Quiet("This role is gone.", Modifier.padding(horizontal = 20.dp), 15f)
+        if (data == null) Skeleton() else Quiet("This role is gone.", Modifier.padding(horizontal = 16.dp), 15f)
     }
 }
 
@@ -203,7 +203,7 @@ private fun RoleForm(role: Role, new: Boolean) {
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
         PageHead(onBack = back) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             RoleHead(role, new, draft) { draft = it }
             PARTS.forEach { (title, permissions) ->
                 Panel(title, Modifier.padding(top = 24.dp)) {
@@ -219,7 +219,7 @@ private fun RoleForm(role: Role, new: Boolean) {
         }
         if (unsaved) {
             val holders = role.holders.size
-            Column(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp)) {
+            Column(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) {
                 MainButton(if (new) "Save role" else "Save changes", { if (!new && holders > 0 && changed.isNotEmpty()) asking = true else save() }, enabled = !sending.busy)
             }
         }

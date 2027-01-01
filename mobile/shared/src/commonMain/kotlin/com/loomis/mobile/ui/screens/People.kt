@@ -123,7 +123,7 @@ internal fun PeoplePage() {
 private fun PeopleHead(data: PeopleData, listed: Listed, onList: (Listed) -> Unit) {
     val go = LocalGo.current
     val sizes = mapOf(Listed.Active to data.members.size, Listed.Invited to data.invitations.size, Listed.Suspended to data.suspended.size)
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
         Text("People", Modifier.padding(bottom = 6.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
         Panel(null) {
             SheetRow("Roles", "What each role can see and do", mark = { Tile(Icons.Shield) }, onClick = go::roles)
@@ -143,20 +143,20 @@ private fun LazyListScope.people(data: PeopleData, listed: Listed, sheets: Sheet
     if (listed == Listed.Invited) {
         itemsIndexed(data.invitations, { _, one -> one.id }) { at, one ->
             val by = one.by?.let { "by ${it.first}" } ?: "through the link"
-            PanelRow(at, data.invitations.size, moves().padding(horizontal = 20.dp)) {
+            PanelRow(at, data.invitations.size, moves().padding(horizontal = 16.dp)) {
                 LinkRow(one.email, "${one.role}, $by. ${runsOut(one.expiresMs, nowMs())}", { sheets.show(PeopleOver.Asked(one)) }) { Avatar(null, size = 40.dp) }
             }
         }
     } else {
         itemsIndexed(members, { _, one -> one.person.id }) { at, one ->
             val about = listOfNotNull(one.role, one.projectWords(), "Finance".takeIf { one.finance == true }, "Banned".takeIf { one.banned }).joinToString(", ")
-            PanelRow(at, members.size, moves().padding(horizontal = 20.dp)) {
+            PanelRow(at, members.size, moves().padding(horizontal = 16.dp)) {
                 LinkRow(if (one.me) "${one.person.name} (you)" else one.person.name, about, { go.member(one.person.id) }) { Avatar(one.person, size = 40.dp) }
             }
         }
     }
     val none = if (listed == Listed.Invited) data.invitations.isEmpty() else members.isEmpty()
-    if (none) item("none") { Quiet(listed.none, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), 15f) }
+    if (none) item("none") { Quiet(listed.none, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), 15f) }
 }
 
 @Composable

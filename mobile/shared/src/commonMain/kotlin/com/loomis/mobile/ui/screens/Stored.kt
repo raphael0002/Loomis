@@ -232,8 +232,8 @@ internal fun StoredPage(start: Listing) {
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = under + 28.dp + if (choosing) CHOSEN_BAR else 0.dp)) {
                 item("head") {
                     Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(12.dp)) {
-                        Text("Files of the workspace", Modifier.padding(horizontal = 20.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-                        Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Files of the workspace", Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             SoftField(words, "Search files by name", Modifier.weight(1f), one = true, keyboard = KeyboardOptions(imeAction = ImeAction.Search))
                             if (words.text.isNotEmpty()) IconAction(Icons.Close, "Clear the search", { words.clearText() }, Modifier.offset(x = 8.dp), size = 20.dp)
                         }
@@ -270,7 +270,7 @@ internal fun StoredPage(start: Listing) {
                             }
                             Unit
                         }
-                        WideButton(if (shelf.busy) "Loading" else "Show more", more, Modifier.padding(horizontal = 20.dp, vertical = 14.dp), outline = true)
+                        WideButton(if (shelf.busy) "Loading" else "Show more", more, Modifier.padding(horizontal = 16.dp, vertical = 14.dp), outline = true)
                     }
                 }
             }
@@ -313,8 +313,8 @@ private val StoredFile.goes: String get() = if (task != null) "Go to the task" e
 
 @Composable
 private fun Filters(listing: Listing, got: StoredFiles?, sheets: Sheets<StoredOver>) =
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { ChipButton(listing.list.title, true, { sheets.show(StoredOver.Which) }, strong = true) }
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { ChipButton(listing.list.title, true, { sheets.show(StoredOver.Which) }) }
         item { ChipButton(listing.kind?.many ?: "Every kind", listing.kind != null, { sheets.show(StoredOver.Kind) }) }
         item { ChipButton(got?.everywhere?.find { it.id == listing.project }?.name ?: if (listing.project == null) "Every project" else "One project", listing.project != null, { sheets.show(StoredOver.Project) }) }
         item { ChipButton(got?.everyone?.find { it.id == listing.person }?.name ?: if (listing.person == null) "Everyone" else "One person", listing.person != null, { sheets.show(StoredOver.Person) }) }
@@ -326,7 +326,7 @@ private fun StoredRow(one: StoredFile, chosen: Boolean?, modifier: Modifier, onO
     val colors = LoomisTheme.colors
     Row(
         modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).tap(onOpen, holdLabel = "Choose several", onHold = onPick)
-            .semantics { if (chosen != null) selected = chosen }.heightIn(min = 72.dp).padding(horizontal = 20.dp, vertical = 9.dp),
+            .semantics { if (chosen != null) selected = chosen }.heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {

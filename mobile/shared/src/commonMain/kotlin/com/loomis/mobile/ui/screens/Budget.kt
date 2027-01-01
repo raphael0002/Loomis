@@ -62,10 +62,10 @@ import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.tone
 import com.loomis.mobile.ui.theme.Corners
@@ -96,14 +96,14 @@ internal fun BudgetPage(project: String) {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
-                    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp)) {
+                    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) {
                         Text("Budget", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
                         Quiet(if (data.money != null) "Amounts are in ${data.currency}." else "The hours this project may use.")
                     }
                 }
                 gauges(data, sheets)
                 if (data.money == null) return@LazyColumn
-                item("figures") { Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) { Tiles(figures(data)) } }
+                item("figures") { Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) { Tiles(figures(data)) } }
                 item("billing") { BillingPart(data) { sheets.show(BudgetOver.Billing) } }
                 expenses(data, sheets, all) { all = true }
                 rates(data, sheets)
@@ -126,7 +126,7 @@ private fun LazyListScope.gauges(data: BudgetData, sheets: Sheets<BudgetOver>) {
         }
     }
     item("gauges") {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
             data.money?.let { GaugeCard("Money", "spent", it, data) }
             GaugeCard("Hours", "logged", data.hours, data)
             data.unrated?.let { Quiet("$it has no rate, so its cost is missing.", size = 14f, color = LoomisTheme.colors.warn.text) }
@@ -151,7 +151,7 @@ private fun GaugeCard(name: String, verb: String, gauge: Gauge, data: BudgetData
         Strain.Over -> colors.bad
     }
     Column(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }.background(colors.soft, Corners.Card).padding(16.dp),
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }.card().padding(16.dp),
         Arrangement.spacedBy(9.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -182,7 +182,7 @@ internal fun Tiles(tiles: List<Tile>) = Column(verticalArrangement = Arrangement
     tiles.chunked(if (LocalDensity.current.fontScale > 1.3f) 1 else 2).forEach { row ->
         Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
             row.forEach { tile ->
-                Column(Modifier.weight(1f).fillMaxHeight().semantics(mergeDescendants = true) { }.background(colors.soft, Corners.Control).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight().semantics(mergeDescendants = true) { }.card(Corners.Control).padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Quiet(tile.name, size = 13f)
                     Text(tile.value, color = tile.color ?: colors.text, style = type(17.5f, Strong, -0.02f, figures = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Quiet(tile.detail, size = 13f)
@@ -231,11 +231,11 @@ private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
     val billing = data.billing
     val changes = data.canSpend && billing != null
     Column(Modifier.padding(bottom = 22.dp)) {
-        Heading("Billing", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp))
+        Heading("Billing", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
         val title = billing?.title ?: "A newer kind of billing"
         Row(
             Modifier.fillMaxWidth().then(if (changes) Modifier.tap(onChange) else Modifier).semantics(mergeDescendants = true) { }
-                .heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 9.dp),
+                .heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
         ) {
@@ -245,13 +245,13 @@ private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
             }
             if (changes) Icon(Icons.Next, null, Modifier.size(18.dp), tint = LoomisTheme.colors.quiet)
         }
-        data.unbilled?.let { Quiet("$it of billable time has no billed rate, so it earns nothing.", Modifier.padding(horizontal = 20.dp), color = LoomisTheme.colors.warn.text) }
+        data.unbilled?.let { Quiet("$it of billable time has no billed rate, so it earns nothing.", Modifier.padding(horizontal = 16.dp), color = LoomisTheme.colors.warn.text) }
     }
 }
 
 /** The heading of a list, with what adds to it. */
 @Composable
-private fun Head(title: String, detail: String, add: String?, onAdd: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun Head(title: String, detail: String, add: String?, onAdd: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {
         Heading(title)
         Quiet(detail, size = 13.5f)
@@ -275,7 +275,7 @@ private fun LazyListScope.expenses(data: BudgetData, sheets: Sheets<BudgetOver>,
 
 @Composable
 private fun ExpenseRow(expense: Expense, detail: String, modifier: Modifier, onOpen: (() -> Unit)?) = Row(
-    modifier.fillMaxWidth().then(if (onOpen != null) Modifier.tap(onOpen) else Modifier).semantics(mergeDescendants = true) { }.heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 9.dp),
+    modifier.fillMaxWidth().then(if (onOpen != null) Modifier.tap(onOpen) else Modifier).semantics(mergeDescendants = true) { }.heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 9.dp),
     Arrangement.spacedBy(12.dp),
     Alignment.CenterVertically,
 ) {
@@ -292,7 +292,7 @@ private fun LazyListScope.rates(data: BudgetData, sheets: Sheets<BudgetOver>) {
         val rate = rated.rate
         Row(
             Modifier.fillMaxWidth().then(if (data.canRate) Modifier.tap({ sheets.show(BudgetOver.Rate(rated.person.id)) }) else Modifier).semantics(mergeDescendants = true) { }
-                .heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 9.dp),
+                .heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
             Arrangement.spacedBy(14.dp),
             Alignment.CenterVertically,
         ) {
@@ -304,7 +304,7 @@ private fun LazyListScope.rates(data: BudgetData, sheets: Sheets<BudgetOver>) {
             if (rate?.project != null) Quiet("Only here", size = 13f)
         }
     }
-    if (data.rates.isEmpty()) item("no rates") { Quiet("Nobody is in this project yet.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 15f) }
+    if (data.rates.isEmpty()) item("no rates") { Quiet("Nobody is in this project yet.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), 15f) }
 }
 
 /** "$50.00 an hour, billed at $80.00, 38% margin". */

@@ -26,8 +26,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.loomis.mobile.core.ScheduleCall
 import com.loomis.mobile.core.Reply
+import com.loomis.mobile.core.ScheduleCall
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Dates
 import com.loomis.mobile.ui.model.LinkRule
@@ -108,7 +108,7 @@ private fun Actions.moveTo(line: PlanLine, dates: Dates, today: Int) = plan(Sche
 internal fun Conflicts(data: ScheduleData) {
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
-    Column(Modifier.padding(horizontal = 20.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp)) {
         data.links.forEach { link ->
             val why = data.conflict(link) ?: return@forEach
             val (after, fix) = (data.line(link.after) ?: return@forEach) to (link.fix ?: return@forEach)
@@ -159,7 +159,7 @@ internal fun DatesSheet(project: String, id: String, onClosed: () -> Unit) {
 private fun DatesOf(data: ScheduleData, id: String, line: PlanLine?, refusal: String?, onStep: (DatesStep) -> Unit, onLink: (PlanLink) -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
     Sheet(line?.name ?: "Dates and links", onClosed) {
-        if (refusal != null) Trouble(refusal, Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp))
+        if (refusal != null) Trouble(refusal, Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp))
         SheetRows {
             val dates = line?.dates
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), Arrangement.spacedBy(2.dp)) {

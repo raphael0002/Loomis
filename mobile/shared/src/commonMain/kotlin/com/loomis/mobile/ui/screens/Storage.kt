@@ -181,7 +181,7 @@ internal fun StoragePage() {
             item("ways") { Ways(storage) { sheets.show(StorageOver.Empty) } }
             item("parts") { Parts(storage) }
             if (storage.files.files + storage.trash.files > 0) item("months") { Months(storage.months) }
-            items(storage.health) { Quiet(it, Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) }
+            items(storage.health) { Quiet(it, Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) }
             settings(rules, unruly, { tries++ }) { sheets.show(StorageOver.Set(it)) }
         }
     }
@@ -222,7 +222,7 @@ internal fun StoragePage() {
 }
 
 @Composable
-private fun Used(storage: Storage) = Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp)) {
+private fun Used(storage: Storage) = Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
     val colors = LoomisTheme.colors
     Text("Files", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
     Quiet("What this workspace keeps, how much room it takes, and what may be uploaded.", size = 14.5f)
@@ -249,7 +249,7 @@ private const val FULL = 95
 @Composable
 private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.padding(top = 14.dp)) {
     val go = LocalGo.current
-    Panel(null, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
+    Panel(null, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
         SheetRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", mark = { Tile(Icons.Folder) }) { go.stored(Listing(StoredList.Newest)) }
         SheetRow("Largest files", "What to look at when room runs out", mark = { Tile(Icons.Reports) }) { go.stored(Listing(StoredList.Largest)) }
         val room = if (storage.trash.files == 0) "Empty" else "${count(storage.trash.files, "file")}, ${storage.trash.room}"
@@ -263,20 +263,20 @@ private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.paddin
 private fun Parts(storage: Storage) = Column(Modifier.padding(top = 22.dp)) {
     val go = LocalGo.current
     var by by rememberSaveable { mutableStateOf(By.Kind) }
-    Heading("Where the room goes", Modifier.padding(horizontal = 20.dp))
-    Segments(By.entries.map { it to it.title }, by, { by = it }, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+    Heading("Where the room goes", Modifier.padding(horizontal = 16.dp))
+    Segments(By.entries.map { it to it.title }, by, { by = it }, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
     val parts = when (by) {
         By.Kind -> storage.kinds
         By.Project -> storage.projects
         By.Person -> storage.people
     }
-    if (parts.isEmpty()) Quiet("No files yet. Files added to tasks, documents and chats are counted here.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 14.5f)
+    if (parts.isEmpty()) Quiet("No files yet. Files added to tasks, documents and chats are counted here.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), 14.5f)
     parts.forEach { part -> PartRow(part) { go.stored(Listing(StoredList.Largest, kind = part.kind, project = part.project, person = part.person)) } }
 }
 
 @Composable
 private fun PartRow(part: Part, onClick: () -> Unit) = Column(
-    Modifier.fillMaxWidth().tap(onClick, label = "Show these files").heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+    Modifier.fillMaxWidth().tap(onClick, label = "Show these files").heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 10.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -288,7 +288,7 @@ private fun PartRow(part: Part, onClick: () -> Unit) = Column(
 
 /** What each month added. The one that is tapped is told in words; at first it is this one. */
 @Composable
-private fun Months(months: List<Month>) = Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 14.dp)) {
+private fun Months(months: List<Month>) = Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 14.dp)) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
     var at by rememberSaveable { mutableIntStateOf(months.lastIndex) }
@@ -319,10 +319,10 @@ private fun Months(months: List<Month>) = Column(Modifier.padding(start = 20.dp,
 private val Month.named: String get() = "${MONTHS[month - 1]} $year"
 
 private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRetry: () -> Unit, onOpen: (Rule) -> Unit) {
-    item("settings") { Heading("Settings for files", Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp)) }
+    item("settings") { Heading("Settings for files", Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp)) }
     if (rules == null) {
         item("no settings") {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Quiet(problem ?: "Loading", size = 14.5f)
                 if (problem != null) TextAction("Try again", onRetry)
             }
@@ -330,7 +330,7 @@ private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRet
         return
     }
     item("rules") {
-        Panel(null, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+        Panel(null, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Rule.entries.filter { rules.choices(it) != null }.forEach { rule -> SheetRow(rule.title, rules.now(rule)) { onOpen(rule) } }
         }
     }

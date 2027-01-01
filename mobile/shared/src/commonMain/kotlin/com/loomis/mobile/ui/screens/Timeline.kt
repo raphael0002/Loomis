@@ -142,11 +142,11 @@ internal fun TimelinePage(project: String) {
         if (data == null || days == null) return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text("Timeline", Modifier.semantics { heading() }.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("title") { Text("Timeline", Modifier.semantics { heading() }.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
                 item("risk") { RiskCard(data) }
                 if (plan != null) item("conflicts") { Conflicts(plan) }
                 if (plan?.items.orEmpty().any { it.first != null }) {
-                    item("first") { ChipButton("First plan", first, { first = !first }, Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp)) }
+                    item("first") { ChipButton("First plan", first, { first = !first }, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp)) }
                 }
                 bars(data, days, scroll, marks, plan, first)
             }
@@ -163,7 +163,7 @@ private fun LazyListScope.bars(data: TimelineData, days: IntRange, scroll: Scrol
     item("weeks") { Weeks(data, days, scroll, marks) }
     items(data.bars, key = { it.task.id }) { bar -> BarRow(bar, data.today, days, scroll, marks, moves(), lines[bar.task.id], first) }
     item("hint") {
-        Quiet("Tap a task to open it. Hold it for its dates and links.", Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), 13f)
+        Quiet("Tap a task to open it. Hold it for its dates and links.", Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), 13f)
     }
 }
 
@@ -176,7 +176,7 @@ private fun RiskCard(data: TimelineData) {
     val next = risk?.milestone ?: data.milestones.filter { it.day >= data.today }.minByOrNull { it.day } ?: return
     val day = shortDay(next.day, data.today)
     Row(
-        Modifier.arrives().fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 14.dp).background(if (risk != null) colors.bad.fill else colors.ok.fill, Corners.Card)
+        Modifier.arrives().fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp).background(if (risk != null) colors.bad.fill else colors.ok.fill, Corners.Card)
             .padding(start = 16.dp, top = 14.dp, end = 14.dp, bottom = 14.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,

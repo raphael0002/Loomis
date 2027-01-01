@@ -163,7 +163,7 @@ internal fun GitHubPage(project: String) {
         OfflineBanner()
         if (data == null) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") { Text("GitHub", Modifier.semantics { heading() }.padding(bottom = 12.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
                 repos(data, { connecting = true }) { cut = it }
                 if (data.repos.isNotEmpty() || data.lines.isNotEmpty()) lines(data, tab) { tab = it }
@@ -267,7 +267,7 @@ private fun SignIn(why: String, byHand: String?, onIn: () -> Unit) {
         if (waited.error == null) onIn()
     }
     DisposableEffect(Unit) { onDispose { actions.send(GitHubCall.Stop) } }
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(14.dp)) {
         val asked = code
         if (asked == null) {
             Text(why, Modifier.padding(horizontal = 2.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
@@ -306,9 +306,9 @@ private fun ConnectSheet(project: String, onClosed: () -> Unit) = Sheet("Connect
         val words = rememberTextFieldState()
         val (repos, trouble) = asked(GitHubCall.Repos(project)) { read(ListSerializer(GitHubChoice.serializer())) }
         val query = words.text.trim().toString()
-        if (trouble != null) Trouble(trouble, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        if (trouble != null) Trouble(trouble, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         else if (repos == null || sending.busy) Quiet(if (repos == null) "Loading from GitHub…" else "Connecting…", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), 15f)
-        if (repos.orEmpty().size > 8) SoftField(words, "Search", Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp), one = true)
+        if (repos.orEmpty().size > 8) SoftField(words, "Search", Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), one = true)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 22.dp)) {
             items(repos.orEmpty().filter { it.name.contains(query, ignoreCase = true) }, key = { it.name }) { repo ->
                 val free = repo.admin && !repo.connected && !sending.busy
@@ -434,18 +434,18 @@ private fun LinkGitSheet(task: Task, repos: List<RepoRef>, onBack: () -> Unit, o
     SoftField(
         words,
         "Search, or paste an address",
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
         one = true,
         keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
         onDone = { if (address) link(GitHubCall.LinkAddress(task.id, text), "it") },
     )
     if (address) {
-        MainButton("Link this address", { link(GitHubCall.LinkAddress(task.id, text), "it") }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), enabled = !sending.busy)
+        MainButton("Link this address", { link(GitHubCall.LinkAddress(task.id, text), "it") }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), enabled = !sending.busy)
         return@Sheet
     }
     OnGitHub("Paste the GitHub address of a pull request, branch or commit above. Connect GitHub to choose from a list.") {
         val (found, trouble) = asked(GitHubCall.Find(task.id)) { read(ListSerializer(GitFound.serializer())) }
-        if (trouble != null) Trouble(trouble, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        if (trouble != null) Trouble(trouble, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         else if (found == null) Quiet("Loading from GitHub…", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), 15f)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 22.dp)) {
             val shown = found.orEmpty().filter { it.name().contains(text, ignoreCase = true) }

@@ -62,8 +62,8 @@ import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
-import com.loomis.mobile.ui.parts.daysBetween
 import com.loomis.mobile.ui.parts.dayOf
+import com.loomis.mobile.ui.parts.daysBetween
 import com.loomis.mobile.ui.parts.jsonSaver
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.longDay
@@ -239,7 +239,7 @@ internal fun AuditPage() {
 /** Chips in a line that runs to both edges of the page. */
 @Composable
 private fun Chips(content: @Composable RowScope.() -> Unit) =
-    Row(Modifier.layoutOut(20.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp), content = content)
+    Row(Modifier.layoutOut(20.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), content = content)
 
 private val AuditKind.title: String
     get() = when (this) {

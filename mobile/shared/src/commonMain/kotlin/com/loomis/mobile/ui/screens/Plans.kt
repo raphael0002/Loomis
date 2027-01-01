@@ -48,6 +48,7 @@ import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.arrives
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.doneWords
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
@@ -116,7 +117,7 @@ internal fun PlansPage(project: String) {
         OfflineBanner()
         if (data == null) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") { PlansHead(data, kind) { kind = it } }
                 plans(data, kind)
             }
@@ -168,7 +169,7 @@ private fun PlanCard(plan: Plan, data: PlansData, modifier: Modifier) {
     val colors = LoomisTheme.colors
     Row(
         modifier.padding(bottom = 10.dp).arrives().fillMaxWidth().press({ go.open(Over.Plan(data.project.id, plan.id)) }, Corners.Card, label = "Open")
-            .background(colors.soft, Corners.Card).padding(16.dp),
+            .card().padding(16.dp),
         Arrangement.spacedBy(15.dp),
     ) {
         PlanRing(plan)

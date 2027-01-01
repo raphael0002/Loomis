@@ -87,7 +87,6 @@ internal fun AccountPage() {
         item("look") { Appearance(gap) }
         item("told") { Told(gap) }
         item("workspace") { Workspace(gap) }
-        item("workspaces") { Workspaces(gap) }
         item("app") { TheApp(gap) }
         item("out") {
             Panel(null, gap) {
@@ -182,27 +181,29 @@ private fun Workspace(modifier: Modifier) {
     }
 }
 
-/** The workspaces one is in, to switch between them. */
+/** The workspaces one is in, to switch between them, and the way to this one's settings. */
 @Composable
-private fun Workspaces(modifier: Modifier) {
+internal fun WorkspacesSheet(onClosed: () -> Unit) {
     val go = LocalGo.current
     val session = LocalSession.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val makes = Offer.NewWorkspace in session.offers
-    if (session.workspaces.size < 2 && !makes) return
-    Panel("Your workspaces", modifier) {
+    Sheet("Your workspaces", onClosed) { close -> SheetRows {
         session.workspaces.forEach { workspace ->
             val here = workspace.id == session.workspace
             SheetRow(workspace.name, workspace.needs, chosen = here, leads = false, mark = { WorkspaceMark(workspace.mark, size = 36.dp) }, onClick = {
+                close()
                 if (!here) {
                     haptics.tick()
                     actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
                 }
             })
         }
-        if (makes) SheetRow("New workspace", mark = { Tile(Icons.Plus) }) { go.open(Over.NewWorkspace) }
-    }
+        if (session.offers.any { it != Offer.NewWorkspace }) SheetRow("Workspace settings", mark = { Tile(Icons.Settings) }) { close(); go.workspace() }
+        SheetRow("People", mark = { Tile(Icons.People) }) { close(); go.people() }
+        if (makes) SheetRow("New workspace", mark = { Tile(Icons.Plus) }) { close(); go.open(Over.NewWorkspace) }
+    } }
 }
 
 /** Its version, and the server it talks to. */
@@ -244,7 +245,7 @@ internal fun UpdateSheet(found: Event.Update, onClosed: () -> Unit) {
         onClosed()
     }
     Sheet("Loomis ${found.version} is out", closed) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Text(
                 "Your phone downloads it. Open the file once it is there: it takes the place of this version, and you stay signed in.",
                 Modifier.padding(start = 2.dp, bottom = 8.dp),
@@ -307,7 +308,7 @@ internal fun AlertsSheet(alerts: Alerts, onClosed: () -> Unit) {
     var turned by remember { mutableStateOf(false) }
     // Swiped away is a no as well; it can be turned on later under the name.
     Sheet("Know when you are needed", { if (!turned) alerts.turn(false); onClosed() }) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Sample(Icons.Tasks, "Ada mentioned you in WEB-12")
             Sample(Icons.Chat, "New message from Ben")
             Text(

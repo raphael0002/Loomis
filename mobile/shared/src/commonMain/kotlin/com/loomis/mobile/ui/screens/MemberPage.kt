@@ -96,7 +96,7 @@ internal fun MemberPage(user: String) {
         if (data == null) return@Column Skeleton()
         val theirs = data.projects.filter { it.role != null }
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") { MemberHead(data, sheets) }
                 item("projects") {
                     Row(moves().padding(start = 6.dp, top = 24.dp, bottom = 6.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {

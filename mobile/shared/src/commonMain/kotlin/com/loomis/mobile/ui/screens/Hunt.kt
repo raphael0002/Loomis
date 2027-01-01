@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import com.loomis.mobile.ui.theme.Corners
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -80,6 +79,7 @@ import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.tap
+import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
@@ -188,10 +188,10 @@ internal fun HuntPage(channel: String?) {
         val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 30.dp + under)) {
             items(named, key = { "chat ${it.id}" }) { chat -> LinkRow(chat.name, null, { go.chat(chat.id) }, height = 58.dp) { ChatMark(chat, 36.dp) } }
-            if (note != null) item("note") { Quiet(note, Modifier.padding(horizontal = 20.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, 15f) }
+            if (note != null) item("note") { Quiet(note, Modifier.padding(horizontal = 16.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, 15f) }
             val items = found?.items.orEmpty()
             if (items.isNotEmpty()) {
-                item("messages") { Quiet("Messages", Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp).semantics { heading() }) }
+                item("messages") { Quiet("Messages", Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp).semantics { heading() }) }
             }
             items(items, key = { it.place.message.orEmpty() }) { one -> FoundRow(one, here) { go.chat(one.place.channel, one.place.thread, one.place.message) } }
             if (found?.more == true) item("more") { TextAction(if (asking) "Looking…" else "Show older messages", { if (!asking) parts++ }, Modifier.padding(horizontal = 8.dp)) }
@@ -235,7 +235,7 @@ private fun SieveSheet(sieve: Sieve?, narrow: Narrow, onChange: (Narrow) -> Unit
 @Composable
 private fun FoundRow(one: FoundMessage, here: Here, onOpen: () -> Unit) {
     val colors = LoomisTheme.colors
-    Row(Modifier.fillMaxWidth().tap(onOpen, label = "Go to the message").heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().tap(onOpen, label = "Go to the message").heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp)) {
         Avatar(one.author, size = 36.dp)
         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

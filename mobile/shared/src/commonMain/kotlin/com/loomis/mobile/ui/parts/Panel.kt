@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +21,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -41,33 +48,55 @@ import com.loomis.mobile.ui.theme.type
 /** Rows on a card show that they lead on. */
 internal val LocalPanel = staticCompositionLocalOf { false }
 
-/** The card that rows of a page stand on. Its corners run along those of a pressed row. */
+/** The card that rows of a page stand on. */
 @Composable
-internal fun Modifier.panel(): Modifier = fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(6.dp)
+internal fun Modifier.panel(): Modifier = fillMaxWidth().card()
+
+/** A hairline over a row on a card, [inset] so that it starts where the words do. That of the first row lies under the card's edge. */
+@Composable
+internal fun Modifier.parted(inset: Dp = WORDS): Modifier {
+    val line = LoomisTheme.colors.line
+    return if (!LocalPanel.current) this else drawWithContent {
+        drawContent()
+        val y = 0.5.dp.toPx()
+        drawLine(line, Offset(inset.toPx(), y), Offset(size.width, y), 1.dp.toPx())
+    }
+}
+
+/** Where the words of a row start: all signs stand in one column before that. */
+internal val WORDS = 54.dp
+private val SIGNS = 28.dp
 
 /** Rows that belong together, on one card under their name. [note] says what holds for all of them. */
 @Composable
 internal fun Panel(name: String?, modifier: Modifier = Modifier, note: String? = null, content: @Composable ColumnScope.() -> Unit) = Column(modifier.fillMaxWidth()) {
-    if (name != null) Text(name, Modifier.padding(start = 6.dp, bottom = 8.dp).semantics { heading() }, LoomisTheme.colors.quiet, style = type(13.5f, Medium))
+    if (name != null) Heading(name, Modifier.padding(start = 4.dp, bottom = 8.dp))
     Column(Modifier.panel()) { CompositionLocalProvider(LocalPanel provides true) { content() } }
-    if (note != null) Quiet(note, Modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp), 13f)
+    if (note != null) Quiet(note, Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp), 13f)
 }
 
 /** A row of a long list that looks like part of one card with its neighbours. */
 @Composable
 internal fun PanelRow(at: Int, of: Int, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val (top, bottom) = (if (at == 0) 24.dp else 0.dp) to (if (at == of - 1) 24.dp else 0.dp)
+    val (top, bottom) = (if (at == 0) 18.dp else 0.dp) to (if (at == of - 1) 18.dp else 0.dp)
+    val line = LoomisTheme.colors.line
     Box(
-        modifier.fillMaxWidth().background(LoomisTheme.colors.soft, RoundedCornerShape(top, top, bottom, bottom))
-            .padding(start = 6.dp, end = 6.dp, top = if (at == 0) 6.dp else 0.dp, bottom = if (at == of - 1) 6.dp else 0.dp),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(LoomisTheme.colors.card).drawWithContent {
+            drawContent()
+            // The edge of the whole card, of which this row shows its part.
+            val (thin, far) = 1.dp.toPx() to 40.dp.toPx()
+            val from = if (at == 0) thin / 2 else -far
+            val to = if (at == of - 1) size.height - thin / 2 else size.height + far
+            drawRoundRect(line, Offset(thin / 2, from), Size(size.width - thin, to - from), CornerRadius(18.dp.toPx()), Stroke(thin))
+        },
     ) { CompositionLocalProvider(LocalPanel provides true, content = content) }
 }
 
-/** The sign of a row, on a square in its colour. */
+/** The sign of a row, bare, in the column where all signs stand. */
 @Composable
 internal fun Tile(icon: ImageVector, tone: Tone = LoomisTheme.colors.neutral) =
-    Box(Modifier.size(36.dp).background(if (tone == LoomisTheme.colors.neutral) LoomisTheme.colors.edge.copy(alpha = 0.7f) else tone.fill, round(11)), Alignment.Center) {
-        Icon(icon, null, Modifier.size(19.dp), tint = tone.text)
+    Box(Modifier.width(SIGNS), Alignment.Center) {
+        Icon(icon, null, Modifier.size(23.dp), tint = if (tone == LoomisTheme.colors.neutral) LoomisTheme.colors.text2 else tone.mark)
     }
 
 /** One fact of a task: its sign and name, and what it is now. A press changes it. */
@@ -75,12 +104,12 @@ internal fun Tile(icon: ImageVector, tone: Tone = LoomisTheme.colors.neutral) =
 internal fun FactRow(name: String, value: String, onClick: (() -> Unit)?, color: Color = LoomisTheme.colors.text, mark: @Composable () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
-        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.tap(onClick, Corners.Control, label = "Change") else Modifier.semantics(mergeDescendants = true) { })
-            .heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.tap(onClick, label = "Change") else Modifier.semantics(mergeDescendants = true) { }).parted()
+            .heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(24.dp), Alignment.Center) { mark() }
+        Box(Modifier.size(SIGNS, 24.dp), Alignment.Center) { mark() }
         Text(name, color = colors.quiet, style = type(15f), maxLines = 1)
         Text(value, Modifier.weight(1f), color, textAlign = TextAlign.End, style = type(15f, Medium, figures = true), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (onClick != null) Icon(Icons.Next, null, Modifier.size(15.dp), tint = colors.faint)
@@ -89,7 +118,7 @@ internal fun FactRow(name: String, value: String, onClick: (() -> Unit)?, color:
 
 /** The sign of a [FactRow] that has no picture of its own. */
 @Composable
-internal fun FactSign(icon: ImageVector, tint: Color = LoomisTheme.colors.quiet) = Icon(icon, null, Modifier.size(20.dp), tint = tint)
+internal fun FactSign(icon: ImageVector, tint: Color = LoomisTheme.colors.quiet) = Icon(icon, null, Modifier.size(21.dp), tint = tint)
 
 /** Who a page is about: their picture, name and what they do. [onPicture] changes the picture. */
 @Composable
@@ -104,7 +133,7 @@ internal fun Hero(person: Person, about: String, modifier: Modifier = Modifier, 
                 }
             }
         }
-        Text(person.name, Modifier.padding(top = 10.dp).semantics { heading() }, textAlign = TextAlign.Center, style = type(25f, Strong, -0.03f, 1.2f))
+        Text(person.name, Modifier.padding(top = 10.dp).semantics { heading() }, textAlign = TextAlign.Center, style = type(23f, Strong, -0.025f, 1.2f))
         if (about.isNotEmpty()) Text(about, Modifier.widthIn(max = 320.dp), colors.quiet, textAlign = TextAlign.Center, style = type(14.5f))
         below()
     }
@@ -115,12 +144,12 @@ internal fun Hero(person: Person, about: String, modifier: Modifier = Modifier, 
 internal fun ActTile(icon: ImageVector, name: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     Column(
-        modifier.press(onClick, Corners.Control).background(colors.soft, Corners.Control).heightIn(min = 68.dp).padding(horizontal = 6.dp, vertical = 10.dp),
+        modifier.press(onClick, Corners.Control).card(Corners.Control).heightIn(min = 68.dp).padding(horizontal = 6.dp, vertical = 10.dp),
         Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally,
     ) {
-        Icon(icon, null, Modifier.size(21.dp), tint = colors.accent)
-        OneLine(name, style = type(13f, Medium), color = colors.text)
+        Icon(icon, null, Modifier.size(23.dp), tint = colors.text)
+        OneLine(name, style = type(12.5f, Medium), color = colors.text)
     }
 }
 
@@ -129,7 +158,7 @@ internal fun ActTile(icon: ImageVector, name: String, modifier: Modifier = Modif
 internal fun StatusPill(presence: Presence, words: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
-        modifier.press(onClick, CircleShape, label = "Change your status").background(colors.soft, CircleShape).heightIn(min = 48.dp).padding(horizontal = 18.dp),
+        modifier.press(onClick, Corners.Control, label = "Change your status").card(Corners.Control).heightIn(min = 46.dp).padding(horizontal = 16.dp),
         Arrangement.spacedBy(8.dp),
         Alignment.CenterVertically,
     ) {

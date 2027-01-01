@@ -72,6 +72,7 @@ import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.planDay
@@ -118,7 +119,7 @@ private fun TriageFrame(project: String, title: String, about: String, content: 
         OfflineBanner()
         if (data == null) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
                     Column(Modifier.padding(bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
                         Text(title, Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
@@ -160,7 +161,7 @@ private fun WaitingCard(one: Triaged, modifier: Modifier) {
     val colors = LoomisTheme.colors
     Column(
         modifier.padding(bottom = 10.dp).arrives().fillMaxWidth().press({ go.task(one.task.id) }, Corners.Card, label = "Open")
-            .background(colors.soft, Corners.Card).padding(16.dp),
+            .card().padding(16.dp),
         Arrangement.spacedBy(3.dp),
     ) {
         Text(one.task.title, style = type(16.5f, Strong, -0.01f, 1.3f), maxLines = 3, overflow = TextOverflow.Ellipsis)

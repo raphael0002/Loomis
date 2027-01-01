@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
@@ -20,17 +22,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Setup
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Plain
@@ -51,17 +56,18 @@ internal fun SetupPage(
     offered: Boolean = true,
     problem: String? = null,
     onAgain: () -> Unit = {},
+    end: @Composable () -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead { Spacer(Modifier.weight(1f)) }
+    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground), horizontalAlignment = Alignment.CenterHorizontally) {
+        PageHead(end = end) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
         if (!offered) return@Column Message(Icons.Lock, "Not for your role", "An admin of the workspace can give you a role that opens this page.")
         if (!ready && problem != null) return@Column Message(Icons.Offline, "Not loaded", problem, action = "Try again", onAction = onAgain)
         if (!ready) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxHeight().widthIn(max = READS).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = max(under + 28.dp, LocalBottomSpace.current))) {
                 if (title != null) item("title") { Text(title, Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
                 content()
             }

@@ -13,15 +13,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -40,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -51,7 +48,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,43 +57,60 @@ import com.loomis.mobile.ui.model.Entry
 import com.loomis.mobile.ui.model.TimeData
 import com.loomis.mobile.ui.model.TimeWeek
 import com.loomis.mobile.ui.model.WeekApproval
+import com.loomis.mobile.ui.parts.ChartCard
+import com.loomis.mobile.ui.parts.ColumnChart
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Counted
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.DayTile
-import com.loomis.mobile.ui.parts.Figure
+import com.loomis.mobile.ui.parts.Donut
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Layer
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Meter
 import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.SliceRows
+import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.SoftField
+import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.Wedge
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.arrives
+import com.loomis.mobile.ui.parts.card
+import com.loomis.mobile.ui.parts.civil
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.inside
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.longDay
+import com.loomis.mobile.ui.parts.marksOf
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.namesOf
 import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.press
+import com.loomis.mobile.ui.parts.rememberWeek
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.spokenDuration
 import com.loomis.mobile.ui.parts.stands
 import com.loomis.mobile.ui.parts.target
 import com.loomis.mobile.ui.parts.weekSpan
+import com.loomis.mobile.ui.parts.weekday
 import com.loomis.mobile.ui.parts.weekdayName
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.Glide
@@ -106,6 +119,8 @@ import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.mono
+import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlin.math.max
 import kotlin.math.min
@@ -127,7 +142,9 @@ internal fun TimeScreen(place: Place) {
     }
     val day = place.day ?: time?.today ?: 0
     val week = time?.weeks?.let { weeks -> weeks.find { day in it.monday..it.monday + 6 } ?: weeks.firstOrNull() }
-    TabPage("Time", loaded = time != null && LocalSession.current.loaded, fresh = week?.monday ?: 0) {
+    val timer = time?.timer
+    val head: @Composable () -> Unit = { if (time?.canTrack == true) SmallButton(if (timer == null) "Start timer" else "Timer", { if (timer == null) go.open(Over.Switch) else go.timer() }, main = false) }
+    TabPage("Time", loaded = time != null && LocalSession.current.loaded, fresh = week?.monday ?: 0, end = head) {
         if (time == null || week == null) return@TabPage
         if (!time.canTrack && week.total == 0) {
             item("none") { Message(Icons.Clock, "No time to show", "Your role does not track time here.") }
@@ -135,24 +152,27 @@ internal fun TimeScreen(place: Place) {
         }
         val shown = week.days.find { it.day == day }
         item("week") {
-            Column(Modifier.arrives()) {
-                Total(week, time) { if (time.weeks.size > 1) sheets.show(TimeOver.Weeks) }
-                Days(week, day) { place.day = it }
+            Column(Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 24.dp).card().padding(top = 6.dp, bottom = 10.dp)) {
+                Total(week, time, { sheets.show(TimeOver.Weeks) }) { place.day = it }
+                Days(week, day, time.today) { place.day = it }
             }
         }
         item("day") {
-            Row(Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 6.dp)) {
-                Heading(if (day == time.today) "Today" else longDay(day), Modifier.weight(1f).alignByBaseline())
-                Text(hm(shown?.minutes ?: 0), Modifier.alignByBaseline(), style = type(15f, Medium, figures = true))
+            Row(Modifier.arrives().padding(start = 20.dp, end = 8.dp, bottom = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Heading(if (day == time.today) "Today" else longDay(day))
+                Counted(hm(shown?.minutes ?: 0), type(15f, Medium, figures = true), Modifier.weight(1f), LoomisTheme.colors.quiet)
+                if (time.canTrack) TextAction("Add", { go.open(Over.Make(time = true)) })
             }
         }
         val entries = shown?.entries.orEmpty()
-        items(entries, key = { it.id }) { entry ->
-            EntryRow(entry, moves(), { go.task(entry.task) }, if (entry.locked) null else ({ sheets.show(TimeOver.Change(entry, shown?.day ?: day)) }))
+        itemsIndexed(entries, key = { _, it -> it.id }) { at, entry ->
+            PanelRow(at, entries.size, moves().arrives().padding(horizontal = 16.dp)) { EntryRow(entry, Modifier, { go.task(entry.task) }, if (entry.locked) null else ({ sheets.show(TimeOver.Change(entry, shown?.day ?: day)) })) }
         }
-        if (entries.isEmpty()) item("empty") { Quiet("Nothing logged. Use the plus button to add time.", Modifier.padding(horizontal = 20.dp, vertical = 14.dp), 14.5f) }
-        if (entries.any { !it.locked }) item("hint") { Quiet("Hold an entry to change its time or day, or to remove it.", Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 10.dp), 13f) }
-        item("send") { Approval(week, Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 18.dp)) }
+        if (entries.isEmpty()) item("empty") { Quiet("Nothing logged. Use the plus button to add time.", Modifier.arrives().padding(horizontal = 20.dp, vertical = 8.dp), 14.5f) }
+        if (entries.any { !it.locked }) item("hint") { Quiet("Hold an entry to change its time or day, or to remove it.", Modifier.arrives().padding(start = 20.dp, end = 16.dp, top = 10.dp), 13f) }
+        item("send") { Approval(week, Modifier.arrives().padding(start = 16.dp, end = 16.dp, top = 20.dp)) }
+        if (week.total > 0) item("went") { Went(week, Modifier.arrives().padding(start = 16.dp, end = 16.dp, top = 24.dp)) }
+        if (time.weeks.size > 1) item("weeks") { Weeks(time, Modifier.arrives().padding(start = 16.dp, end = 16.dp, top = 14.dp)) }
     }
     key(sheets.open) {
         when (val sheet = sheets.open) {
@@ -184,65 +204,104 @@ private val WeekApproval.said: String?
         WeekApproval.Returned -> "Sent back"
     }
 
+/** The week that shows, with the ones before and after it, and how much of it is logged. */
 @Composable
-private fun Total(week: TimeWeek, time: TimeData, onWeeks: () -> Unit) {
-    val current = time.today in week.monday..week.monday + 6
-    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.Bottom) {
-        Figure(hm(week.total), Modifier.alignByBaseline())
-        Quiet("of ${target(week.target)} " + if (current) "this week" else "that week", Modifier.weight(1f).alignByBaseline())
-        Row(
-            Modifier.alignByBaseline().press(onWeeks, CircleShape, enabled = time.weeks.size > 1, label = "Choose a week"),
-            Arrangement.spacedBy(4.dp),
-            Alignment.CenterVertically,
-        ) {
-            Quiet(weekSpan(week.monday, time.today))
-            if (time.weeks.size > 1) Icon(Icons.Down, null, Modifier.size(14.dp), tint = LoomisTheme.colors.quiet)
-        }
-    }
-}
-
-/** Seven columns, each as high as its day was long, in the colours of what it went into. */
-@Composable
-private fun Days(week: TimeWeek, chosen: Int, onChoose: (Int) -> Unit) {
+private fun Total(week: TimeWeek, time: TimeData, onWeeks: () -> Unit, onDay: (Int?) -> Unit) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
-    val most = max(week.target / 5f * 1.125f, 60f)
-    Row(Modifier.fillMaxWidth().height(193.dp).padding(start = 20.dp, end = 20.dp, top = 13.dp).selectableGroup(), Arrangement.spacedBy(6.dp)) {
+    val near = time.today - weekday(time.today) - week.monday
+    fun way(by: Int): (() -> Unit)? = time.weeks.find { it.monday == week.monday + by }?.let { to ->
+        {
+            haptics.tick()
+            onDay(if (time.today in to.monday..to.monday + 6) null else to.monday)
+        }
+    }
+    @Composable
+    fun Turn(icon: ImageVector, label: String, act: (() -> Unit)?) = Box(Modifier.size(48.dp)) { if (act != null) IconAction(icon, label, act, size = 20.dp, tint = colors.text2) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Turn(Icons.Before, "The week before", way(-7))
+        Column(
+            Modifier.weight(1f).press(onWeeks, Corners.Small, enabled = time.weeks.size > 1, label = "Choose a week").semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(if (near == 0) "This week" else if (near == 7) "Last week" else weekSpan(week.monday, time.today), style = type(15f, Strong, -0.01f))
+            Quiet((if (near == 0 || near == 7) "${weekSpan(week.monday, time.today)}, " else "") + "${hm(week.total)} of ${target(week.target)}", size = 13f)
+        }
+        Turn(Icons.Next, "The week after", way(7))
+    }
+    Meter(week.total / week.target.coerceAtLeast(1).toFloat(), if (week.total >= week.target) colors.ok.mark else colors.ownBubble, Modifier.padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth())
+}
+
+/** Seven days, each with a bar as high as it was long, in the colours of what it went into. */
+@Composable
+private fun Days(week: TimeWeek, chosen: Int, today: Int, onChoose: (Int) -> Unit) {
+    val colors = LoomisTheme.colors
+    val haptics = LocalHaptics.current
+    val most = max(week.days.maxOf { it.minutes }.toFloat(), max(week.target / 5f * 1.125f, 60f))
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).selectableGroup(), Arrangement.spacedBy(3.dp)) {
         week.days.forEachIndexed { i, day ->
             val on = day.day == chosen
-            val fill by animateColorAsState(if (on) colors.track else colors.soft, tween(150))
-            val strong by animateFloatAsState(if (on) 1f else 0.45f, tween(150))
+            val fill by animateColorAsState(if (on) colors.neutral.fill else colors.neutral.fill.copy(alpha = 0f), tween(180))
+            val high by animateFloatAsState((day.minutes / most).coerceIn(0f, 1f), moving.defaultSpatialSpec())
+            val ink = if (day.day == today) colors.link else if (on) colors.text else colors.text2
             Column(
-                Modifier.weight(1f).fillMaxHeight().press(
+                Modifier.weight(1f).press(
                     {
                         if (!on) haptics.tick()
                         onChoose(day.day)
                     },
-                    Corners.Small,
+                    round(13),
                     role = Role.Tab,
                 ).semantics {
                     selected = on
                     contentDescription = "${longDay(day.day)}, ${spokenDuration(day.minutes)}"
-                },
-                Arrangement.spacedBy(7.dp),
+                }.background(fill, round(13)).padding(vertical = 8.dp),
+                Arrangement.spacedBy(3.dp),
                 Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.fillMaxWidth().weight(1f).clip(Corners.Small).background(fill), Alignment.BottomCenter) {
-                    Column(
-                        Modifier.fillMaxWidth().fillMaxHeight((day.minutes / most).coerceIn(0f, 1f)).stands(i * 40).graphicsLayer { alpha = strong },
-                        Arrangement.spacedBy(2.dp),
-                    ) {
+                Text(weekdayName(day.day).take(1), Modifier.clearAndSetSemantics { }, colors.quiet, style = type(12f))
+                Text("${civil(day.day).third}", Modifier.clearAndSetSemantics { }, ink, style = type(15f, Strong, figures = true))
+                Box(Modifier.padding(vertical = 3.dp).size(22.dp, 52.dp).clip(round(7)).background(colors.track), Alignment.BottomCenter) {
+                    Column(Modifier.fillMaxWidth().fillMaxHeight(high).stands(i * 40), Arrangement.spacedBy(1.dp)) {
                         day.split.asReversed().forEach { Box(Modifier.fillMaxWidth().weight(it.minutes.coerceAtLeast(1).toFloat()).background(colors.chosen(it.project.color))) }
                     }
                 }
-                Text(
-                    weekdayName(day.day).take(1),
-                    Modifier.clearAndSetSemantics { },
-                    if (on) colors.text else colors.quiet,
-                    style = type(13f, if (on) Strong else FontWeight.Normal),
-                )
+                Text(if (day.minutes == 0) "–" else clock(day.minutes), Modifier.clearAndSetSemantics { }, colors.quiet, style = type(11f, figures = true).copy(fontFamily = mono), maxLines = 1)
             }
         }
+    }
+}
+
+/** Hours and minutes in few signs: 7:30. */
+internal fun clock(minutes: Int): String = "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}"
+
+/** What the week went into, as a ring. */
+@Composable
+private fun Went(week: TimeWeek, modifier: Modifier) {
+    val colors = LoomisTheme.colors
+    val wedges = week.days.flatMap { it.split }.groupBy { it.project.id }.values.map { some ->
+        val minutes = some.sumOf { it.minutes }
+        val project = some.first().project
+        Wedge(project.name, colors.chosen(project.color), minutes.toLong(), hm(minutes))
+    }.sortedByDescending { it.value }
+    Column(modifier.fillMaxWidth().card().padding(14.dp), Arrangement.spacedBy(12.dp)) {
+        Heading("Where the week went")
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Donut(wedges) { Counted(hm(week.total), type(17f, Strong, -0.02f, figures = true)) }
+            SliceRows(wedges, Modifier.weight(1f))
+        }
+    }
+}
+
+/** The hours of the last weeks beside each other, with the week's target as a line. */
+@Composable
+private fun Weeks(time: TimeData, modifier: Modifier) {
+    val weeks = remember(time.weeks) { time.weeks.sortedBy { it.monday }.takeLast(8) }
+    val mondays = weeks.map { it.monday }
+    val at = rememberWeek(mondays)
+    val logged = Layer("Logged", LoomisTheme.colors.chosen("#6366F1"), weeks.map { it.total.toLong() }, weeks.map { hm(it.total) })
+    ChartCard("Hours each week", "The dashed line is your target", namesOf(mondays, time.today), listOf(Triple(logged.name, logged.color, logged.shown)), at, modifier) {
+        ColumnChart(listOf(logged), namesOf(mondays, time.today), marksOf(mondays, time.today), at, goal = weeks.last().target.toLong())
     }
 }
 
