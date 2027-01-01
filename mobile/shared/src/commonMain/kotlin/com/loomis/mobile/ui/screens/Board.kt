@@ -48,6 +48,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -181,6 +182,17 @@ internal fun placed(columns: List<Column>, task: Task, to: String, index: Int): 
     }
 }
 
+/** A card on its way to [index] of the status [to], and whether that was [answered]. */
+internal class Sent(val task: Task, val to: String, val index: Int, var answered: Boolean = false)
+
+/** The columns with everything that was [sent] in its new place already. */
+internal fun List<Column>.with(sent: List<Sent>): List<Column> = sent.fold(this) { columns, one -> placed(columns, one.task, one.to, one.index) }
+
+/** What is still on its way now that these columns came. They know what was answered, and a card that has its new status has arrived. */
+internal fun List<Column>.waits(sent: List<Sent>): List<Sent> = sent.filter { one ->
+    !one.answered && (one.task.state.id == one.to || none { column -> column.state.id == one.to && column.tasks.any { it.id == one.task.id } })
+}
+
 /** The status a card goes to by its button: the next one, and from the end back to where work waits. */
 internal fun nextState(columns: List<Column>, at: Int): State? {
     val steps = columns.map { it.state }.filter { it.category != StatusCategory.Canceled }
@@ -249,14 +261,17 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
     val cards = HashMap<String, LayoutCoordinates>()
     var board by mutableStateOf<LayoutCoordinates?>(null)
     var lifted by mutableStateOf<Lifted?>(null)
-    var sent by mutableStateOf<List<Column>?>(null)
+    private val sent = mutableStateListOf<Sent>()
     val rise = Animatable(0f)
     val settle = Animatable(Offset.Zero, Offset.VectorConverter)
-    val columns: List<Column> get() = lanes.value.columns
+    val columns by derivedStateOf { lanes.value.columns.with(sent) }
 
-    /** What shows: a card in the air stands where it would land, and one on its way where it was dropped. */
-    val shown by derivedStateOf {
-        lifted?.let { placed(columns, it.task, ids[it.column], it.index) } ?: sent ?: columns
+    /** What shows: a card in the air stands where it would land. */
+    val shown by derivedStateOf { lifted?.let { placed(columns, it.task, ids[it.column], it.index) } ?: columns }
+
+    /** Other columns came from the core. */
+    fun came() {
+        sent.retainAll(lanes.value.columns.waits(sent))
     }
 
     /** Where a card or column stands on the board now. */
@@ -283,11 +298,12 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
     fun move(task: Task, column: Int, index: Int) {
         val rules = lanes.value
         val to = rules.status(task, column) ?: return actions.refuse("${task.project.name} has no status “${columns[column].state.name}”")
-        val next = placed(columns, task, columns[column].state.id, index)
+        val one = Sent(task, columns[column].state.id, index)
+        val next = placed(columns, task, one.to, index)
         val before = next[column].tasks.let { tasks -> tasks.getOrNull(tasks.indexOfFirst { it.id == task.id } + 1)?.id }.takeIf { rules.ordered }
-        sent = next
+        sent += one
         val said = if (to.category == StatusCategory.Done) "Done. Nice work" else if (to.id == task.state.id) "Order changed" else "Moved to ${to.name}"
-        actions.send(Call.MoveTask(task.id, to.id, before), said, task.id, failed = { sent = null })
+        actions.send(Call.MoveTask(task.id, to.id, before), said, task.id, failed = { sent -= one }) { one.answered = true }
     }
 
     /** The way without dragging: to the top of what is done, and to the end of anything else. */
@@ -362,7 +378,7 @@ private fun Board(lanes: Lanes, name: String, timer: Timer?, modifier: Modifier,
         // A status added or removed ends a drag: the card is back in its column at once.
         val desk = remember(ids) { Bench(rules, ids, shelf, haptics, actions) }
         desk.MARGIN_PX = with(density) { MARGIN.toPx() }
-        LaunchedEffect(lanes.columns) { desk.sent = null }
+        LaunchedEffect(lanes.columns) { desk.came() }
         val jump: (Int) -> Unit = { at -> scope.launch { desk.stops().getOrNull(at)?.let { shelf.animateScrollTo(it.roundToInt(), spring(0.9f, 380f)) } } }
         Column(Modifier.fillMaxSize()) {
             if (!several) StatusStrip(desk, { lanes.columns[it].folds(byHand) }, jump) { at -> fold(ids[at], !lanes.columns[at].folds(byHand)) }
