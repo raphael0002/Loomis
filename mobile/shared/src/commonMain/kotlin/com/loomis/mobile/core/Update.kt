@@ -61,9 +61,15 @@ sealed interface Updating {
     data class Failed(val why: String) : Updating
 }
 
+/** What [now], the state of an update to [wanted], says to someone who is offered [file]: nothing when that is another one. */
+fun about(now: Updating, wanted: NewerFile?, file: NewerFile?): Updating = if (wanted == file) now else Updating.No
+
 /** Fetches a newer app, checks it, and hands it to Android, which asks the person. Nothing is ever installed without that. */
 interface Updates {
     val state: StateFlow<Updating>
+
+    /** The file [state] is about. */
+    val wanted: NewerFile?
 
     /** Whether the network in use counts what it carries, as mobile data does. */
     val metered: Boolean

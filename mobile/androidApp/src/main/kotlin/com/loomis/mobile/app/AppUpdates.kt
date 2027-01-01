@@ -60,7 +60,8 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
     private var work: Job = scope.launch(Dispatchers.IO) { clear() }
 
     /** What the file has to be. */
-    private var wanted: NewerFile? = null
+    override var wanted: NewerFile? = null
+        private set
 
 
     /** Cut when the person stops: a read waits for the network, and does not hear of it otherwise. */

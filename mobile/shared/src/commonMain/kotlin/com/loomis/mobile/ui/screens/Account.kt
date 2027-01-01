@@ -36,6 +36,7 @@ import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Looked
 import com.loomis.mobile.core.NewerFile
 import com.loomis.mobile.core.Updating
+import com.loomis.mobile.core.about
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Offer
@@ -250,7 +251,9 @@ internal fun UpdateSheet(found: Event.Update, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val browser = LocalUriHandler.current
     val updates = LocalPhone.current.updates
-    val now by updates.state.collectAsStateWithLifecycle()
+    val state by updates.state.collectAsStateWithLifecycle()
+    // An older one may still wait: this page is about the newer one.
+    val now = about(state, updates.wanted, found.file)
     val closed = {
         actions.send(Call.PutOffUpdate(found.version))
         onClosed()
