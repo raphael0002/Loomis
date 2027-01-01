@@ -162,6 +162,7 @@ impl Model {
             rows.rates.len()
                 + rows.costs.len()
                 + rows.expenses.len()
+                + rows.subscriptions.len()
                 + rows.billing.len()
                 + usize::from(rows.currency.is_some())
                 + rows

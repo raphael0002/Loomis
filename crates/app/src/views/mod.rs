@@ -47,6 +47,7 @@ mod shapes;
 mod sidebar;
 mod sprints;
 mod status;
+mod subscriptions;
 mod team;
 mod thread;
 mod time;
@@ -198,6 +199,8 @@ actions!(
         ToggleExpenseBillable,
         SetBilling,
         ExportProfit,
+        OpenSubscriptions,
+        AddSubscription,
         ToggleFinance,
         ChangeTimeZone,
         OpenInsights,
@@ -423,6 +426,8 @@ pub(crate) struct Workspace {
     calls: call::Calls,
     /// Time & budget, shown instead of the issues while open.
     budget: Option<budget::Budget>,
+    /// What the project pays for again and again, shown instead of the issues while open.
+    subscriptions: Option<subscriptions::Screen>,
     /// The open rate, budget or expense form, over any page.
     form: Option<people::forms::Form>,
     /// Insights, shown instead of the issues while open.
@@ -642,6 +647,7 @@ impl Workspace {
             mutes: None,
             calls: call::Calls::new(),
             budget: None,
+            subscriptions: None,
             form: None,
             insights: None,
             mine: None,
@@ -1346,6 +1352,7 @@ impl Workspace {
         self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_subscriptions(window, cx);
         self.close_insights(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
@@ -1413,6 +1420,8 @@ impl Workspace {
             ("inbox", shown)
         } else if let Some(shown) = budget::render(self, window, cx) {
             ("budget", shown)
+        } else if let Some(shown) = subscriptions::render(self, window, cx) {
+            ("subscriptions", shown)
         } else if let Some(shown) = insights::render(self, window, cx) {
             ("insights", shown)
         } else if let Some(shown) = mine::render(self, window, cx) {
@@ -1519,6 +1528,7 @@ impl Workspace {
             || self.work.is_some()
             || self.inbox.is_some()
             || self.budget.is_some()
+            || self.subscriptions.is_some()
             || self.insights.is_some()
             || self.mine.is_some()
             || self.reports.is_some()
@@ -1540,6 +1550,7 @@ impl Workspace {
             self.work.as_ref().map(|page| &page.focus),
             self.inbox.as_ref().map(|page| &page.focus),
             self.budget.as_ref().map(|page| &page.focus),
+            self.subscriptions.as_ref().map(|page| &page.focus),
             self.insights.as_ref().map(|page| &page.focus),
             self.mine.as_ref().map(|page| &page.focus),
             self.reports.as_ref().map(|page| &page.focus),
@@ -1579,6 +1590,9 @@ impl Workspace {
         }
         if self.budget.is_some() {
             return self.step_budget(rows, window, cx);
+        }
+        if self.subscriptions.is_some() {
+            return self.step_subscriptions(rows, window, cx);
         }
         if self.insights.is_some() {
             return;
@@ -1730,6 +1744,7 @@ impl Workspace {
             || self.leave_details(window, cx)
             || self.close_inbox(window, cx)
             || self.close_budget(window, cx)
+            || self.close_subscriptions(window, cx)
             || self.close_insights(window, cx)
             || self.close_mine(window, cx)
             || self.close_reports(window, cx)
@@ -1849,6 +1864,9 @@ fn refused_by_rule(model: &client::Model, op: &Op) -> Option<&'static str> {
         | Op::SetFinanceAccess { .. }
         | Op::AddExpense { .. }
         | Op::UpdateExpense { .. }
+        | Op::AddSubscription { .. }
+        | Op::UpdateSubscription { .. }
+        | Op::RenewSubscription { .. }
         | Op::SetBilling { .. }
         | Op::SetProjectDates { .. }
         | Op::UpdateProject { .. }
@@ -2026,7 +2044,11 @@ fn still_there(model: &client::Model, op: &Op) -> bool {
         Op::LinkTasks { link, .. } => all_plannable(model, [link.before, link.after]),
         Op::UnlinkTasks { before, after } => all_plannable(model, [*before, *after]),
         Op::ArchiveRepo { id, .. } => repo_open(model, *id),
-        Op::SetRate { .. }
+        Op::UpdateSubscription { id, .. } | Op::RenewSubscription { id, .. } => {
+            model.subscription(*id).is_some()
+        }
+        Op::AddSubscription { .. }
+        | Op::SetRate { .. }
         | Op::ArchiveRate { .. }
         | Op::AddExpense { .. }
         | Op::UpdateExpense { .. }
@@ -2549,6 +2571,7 @@ fn screen_actions(
         call::actions,
         status::actions,
         budget::actions,
+        subscriptions::actions,
         insights::actions,
         planning::actions,
         mine::actions,

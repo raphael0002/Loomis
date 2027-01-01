@@ -41,6 +41,7 @@ pub(super) enum Place {
     /// One project's, or everything's.
     Insights(Option<ProjectId>),
     Budget(ProjectId),
+    Subscriptions(ProjectId),
     Github(ProjectId),
 }
 
@@ -125,6 +126,8 @@ impl Workspace {
             Place::Insights(scope.project())
         } else if self.budget.is_some() {
             on(Place::Budget)
+        } else if self.subscriptions.is_some() {
+            on(Place::Subscriptions)
         } else if self.github.is_some() {
             on(Place::Github)
         } else {
@@ -155,6 +158,7 @@ impl Workspace {
             Place::Issues(Some(id))
             | Place::Insights(Some(id))
             | Place::Budget(id)
+            | Place::Subscriptions(id)
             | Place::Github(id) => !live(id),
             Place::Issues(None)
             | Place::Insights(None)
@@ -191,6 +195,10 @@ impl Workspace {
                 self.select_project(project, window, cx);
                 self.open_budget(window, cx);
             }
+            Place::Subscriptions(project) => {
+                self.select_project(project, window, cx);
+                self.open_subscriptions(window, cx);
+            }
             Place::Github(project) => {
                 self.select_project(project, window, cx);
                 self.open_github(window, cx);
@@ -206,6 +214,7 @@ impl Workspace {
         self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_subscriptions(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_docs(window, cx);

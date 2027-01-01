@@ -34,6 +34,7 @@ mod schedule;
 mod sort_key;
 mod spoken;
 mod status;
+mod subscription;
 mod time;
 mod timeline;
 mod update;
@@ -95,8 +96,8 @@ pub use home::{
 pub use id::{
     AttachmentId, ChannelId, CommentId, CycleId, ExpenseId, FolderId, GitLinkId, InvitationId,
     IssueId, LabelId, MessageId, MilestoneId, NotificationId, PictureId, ProjectId, RateId,
-    RecurringId, RepoId, RoleId, TemplateId, TimeEntryId, UserId, ViewId, WebhookId,
-    WorkflowStateId, WorkspaceId,
+    RecurringId, RepoId, RoleId, SubscriptionId, TemplateId, TimeEntryId, UserId, ViewId,
+    WebhookId, WorkflowStateId, WorkspaceId,
 };
 pub use import::{
     EXPORT_ROWS_MAX, Export, ImportFormat, ImportedIssue, Record, csv_cell, csv_rows, import,
@@ -185,6 +186,14 @@ pub use spoken::{
 pub use status::{
     Choice, ChosenStatus, IDLE_AWAY_S, OFFLINE_AFTER_MS, POCKET_GONE_S, Presence, QUICK_STATUS,
     STATUS_MAX_MS, STATUS_TEXT_MAX, Shown, Whereabouts,
+};
+pub use subscription::{
+    CADENCE_MAX, Cadence, CadenceUnit, RENEWAL_REMINDERS, RENEWS_SOON_DAYS, Renewal, Renewed,
+    SUBSCRIPTION_CATEGORY, SUBSCRIPTION_NAME_MAX, SUBSCRIPTION_NOTE_MAX, SUBSCRIPTION_URL_MAX,
+    SubscriptionCost, SubscriptionKind, SubscriptionState, renew, renewal, renewal_after,
+    renewal_anchor, renewal_hearers, renewal_reminder, subscription_costs, subscription_days,
+    subscription_name, subscription_note, subscription_provider, subscription_url, typed_url,
+    unrenew,
 };
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,

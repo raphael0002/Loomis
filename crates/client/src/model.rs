@@ -10,7 +10,8 @@ use domain::{
     AttachmentId, ChannelId, CommentId, CycleId, DEFAULT_STATES, Day, ExpenseId, FolderId,
     GitLinkId, InvitationId, IssueId, LabelId, LinkedMoves, MessageId, MilestoneId, NotificationId,
     PlanItem, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, RingsFrom, RoleId,
-    SortKey, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId, WorkflowStateId,
+    SortKey, SubscriptionId, TemplateId, TimeEntryId, UserId, VIEWS_MAX, ViewId, WebhookId,
+    WorkflowStateId,
 };
 use protocol::{
     Assignee, AttachmentRow, BillingRow, BudgetKind, BudgetRow, CalendarRow, Change, ChannelBanRow,
@@ -18,9 +19,9 @@ use protocol::{
     FolderRow, GitLinkRow, InvitationRow, IssuePatch, IssueRow, LabelRow, MemberRow, MessageFile,
     MessageRow, MilestoneLinkRow, MilestonePatch, MilestoneRow, Mutation, NotificationRow, Op,
     ProjectCostRow, ProjectMemberRow, ProjectPatch, ProjectProfitRow, ProjectRow, RateRow,
-    RecurringRow, ReminderRow, RepoRow, RoleRow, Row, SavedMessageRow, ScheduledMessageRow, Set,
-    StateRow, TemplateRow, TimeEntryRow, TimeOutRow, ViewRow, WebhookRow, WeekApprovalRow,
-    WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
+    RecurringRow, ReminderRow, RenewalNoticeRow, RepoRow, RoleRow, Row, SavedMessageRow,
+    ScheduledMessageRow, Set, StateRow, SubscriptionRow, TemplateRow, TimeEntryRow, TimeOutRow,
+    ViewRow, WebhookRow, WeekApprovalRow, WeekNoticeRow, WorkspaceBanRow, WorkspaceRow,
 };
 use uuid::Uuid;
 
@@ -40,6 +41,7 @@ mod ring;
 mod schedule;
 mod search;
 mod status;
+mod subscriptions;
 mod thread;
 mod time;
 mod told;
@@ -89,6 +91,7 @@ struct Rows {
     budgets: HashMap<(ProjectId, BudgetKind), BudgetRow>,
     costs: HashMap<ProjectId, ProjectCostRow>,
     expenses: HashMap<ExpenseId, ExpenseRow>,
+    subscriptions: HashMap<SubscriptionId, SubscriptionRow>,
     billing: HashMap<ProjectId, BillingRow>,
     profits: HashMap<ProjectId, ProjectProfitRow>,
     currency: Option<String>,
@@ -132,6 +135,7 @@ struct Rows {
     saved: HashMap<MessageId, SavedMessageRow>,
     chat_notices: HashMap<NotificationId, ChatNoticeRow>,
     week_notices: HashMap<NotificationId, WeekNoticeRow>,
+    renewal_notices: HashMap<NotificationId, RenewalNoticeRow>,
     /// Files this device sent, for messages the server has not answered yet.
     uploads: HashMap<AttachmentId, MessageFile>,
 }
@@ -166,6 +170,11 @@ impl Rows {
                 self.billing.insert(project, billing);
                 Some(Entity::Billing(project))
             }
+            Row::Subscription(paid) => Some(Entity::Subscription(keep(
+                &mut self.subscriptions,
+                paid.id,
+                paid,
+            ))),
             // No write here changes these two.
             Row::ProjectCost(cost) => {
                 self.costs.insert(cost.project, cost);
@@ -237,9 +246,8 @@ impl Rows {
                 comment,
             ))),
             Row::Reaction(reaction) => Some(set_reaction(&mut self.reactions, &reaction)),
-            Row::Notification(notification) => {
-                self.notifications.insert(notification.id, notification);
-                Some(Entity::Inbox)
+            Row::Notification(_) | Row::WeekNotice(_) | Row::RenewalNotice(_) => {
+                self.put_notice(row)
             }
             Row::Label(label) => Some(Entity::Label(keep(&mut self.labels, label.id, label))),
             Row::Milestone(milestone) => Some(Entity::Milestone(keep(
@@ -266,7 +274,10 @@ impl Rows {
                 expense.id,
                 expense,
             ))),
-            Row::Billing(_) | Row::ProjectCost(_) | Row::ProjectProfit(_) => self.put_finance(row),
+            Row::Billing(_)
+            | Row::ProjectCost(_)
+            | Row::ProjectProfit(_)
+            | Row::Subscription(_) => self.put_finance(row),
             Row::Currency(_) | Row::TimeZone(_) | Row::Calendar(_) | Row::Workspace(_) => {
                 self.put_setting(row)
             }
@@ -305,12 +316,18 @@ impl Rows {
                 self.put_later(row)
             }
             Row::TimeOut(_) | Row::ChannelBan(_) | Row::WorkspaceBan(_) => self.put_moderation(row),
-            Row::WeekNotice(notice) => {
-                self.week_notices.insert(notice.id, notice);
-                Some(Entity::Inbox)
-            }
             Row::Unknown => None,
         }
+    }
+
+    fn put_notice(&mut self, row: Row) -> Option<Entity> {
+        match row {
+            Row::Notification(row) => drop(self.notifications.insert(row.id, row)),
+            Row::WeekNotice(row) => drop(self.week_notices.insert(row.id, row)),
+            Row::RenewalNotice(row) => drop(self.renewal_notices.insert(row.id, row)),
+            _ => return None,
+        }
+        Some(Entity::Inbox)
     }
 }
 
@@ -339,6 +356,7 @@ enum Entity {
     Rate(RateId),
     Budget(ProjectId, BudgetKind),
     Expense(ExpenseId),
+    Subscription(SubscriptionId),
     Billing(ProjectId),
     /// One person's week, by its Monday.
     Week(UserId, Day),
@@ -459,6 +477,9 @@ fn entity(me: UserId, op: &Op) -> Option<Entity> {
         Op::SetRate { id, .. } | Op::ArchiveRate { id, .. } => Some(Entity::Rate(*id)),
         Op::SetBudget { project, kind, .. } => Some(Entity::Budget(*project, *kind)),
         Op::AddExpense { id, .. } | Op::UpdateExpense { id, .. } => Some(Entity::Expense(*id)),
+        Op::AddSubscription { id, .. }
+        | Op::UpdateSubscription { id, .. }
+        | Op::RenewSubscription { id, .. } => Some(Entity::Subscription(*id)),
         Op::SetBilling { project, .. } => Some(Entity::Billing(*project)),
         Op::SubmitWeek { week_start, .. } | Op::WithdrawWeek { week_start } => {
             Some(Entity::Week(me, domain::week_start(*week_start)))
@@ -717,6 +738,9 @@ impl Model {
             | Op::ConnectWebhook { .. }
             | Op::ArchiveWebhook { .. }
             | Op::SetCurrency { .. } => self.money_inverse(op),
+            Op::AddSubscription { .. }
+            | Op::UpdateSubscription { .. }
+            | Op::RenewSubscription { .. } => self.subscription_inverse(op),
             Op::ConnectRepo { .. }
             | Op::ArchiveRepo { .. }
             | Op::LinkGit { .. }
@@ -1175,12 +1199,7 @@ impl Model {
                 let confirmed = self.confirmed.reactions.contains(&key);
                 restore_set(&mut self.shown.reactions, key, confirmed);
             }
-            Entity::Inbox => {
-                let (shown, confirmed) = (&mut self.shown, &self.confirmed);
-                shown.notifications.clone_from(&confirmed.notifications);
-                shown.chat_notices.clone_from(&confirmed.chat_notices);
-                shown.week_notices.clone_from(&confirmed.week_notices);
-            }
+            Entity::Inbox => self.restore_inbox(),
             Entity::Label(id) => restore_map(&mut self.shown.labels, &self.confirmed.labels, id),
             Entity::Milestone(id) => {
                 restore_map(&mut self.shown.milestones, &self.confirmed.milestones, id);
@@ -1203,6 +1222,10 @@ impl Model {
             }
             Entity::Expense(id) => {
                 restore_map(&mut self.shown.expenses, &self.confirmed.expenses, id);
+            }
+            Entity::Subscription(id) => {
+                let confirmed = &self.confirmed.subscriptions;
+                restore_map(&mut self.shown.subscriptions, confirmed, id);
             }
             Entity::Billing(project) => {
                 restore_map(&mut self.shown.billing, &self.confirmed.billing, project);
@@ -1244,6 +1267,14 @@ impl Model {
                 apply_op(self.me, &mut self.shown, &pending.mutation.op);
             }
         }
+    }
+
+    fn restore_inbox(&mut self) {
+        let (shown, confirmed) = (&mut self.shown, &self.confirmed);
+        shown.notifications.clone_from(&confirmed.notifications);
+        shown.chat_notices.clone_from(&confirmed.chat_notices);
+        shown.week_notices.clone_from(&confirmed.week_notices);
+        (shown.renewal_notices).clone_from(&confirmed.renewal_notices);
     }
 }
 
@@ -1448,6 +1479,9 @@ fn apply_op(me: UserId, rows: &mut Rows, op: &Op) {
         | Op::ConnectWebhook { .. }
         | Op::ArchiveWebhook { .. }
         | Op::SetCurrency { .. } => money::apply_op(rows, op),
+        Op::AddSubscription { .. }
+        | Op::UpdateSubscription { .. }
+        | Op::RenewSubscription { .. } => subscriptions::apply_op(rows, op),
         Op::Reschedule { .. }
         | Op::LinkTasks { .. }
         | Op::UnlinkTasks { .. }

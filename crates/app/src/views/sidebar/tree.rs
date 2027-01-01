@@ -7,7 +7,7 @@ use crate::ui::tokens;
 use std::collections::HashMap;
 
 use crate::scale::px;
-use domain::{MilestoneId, ProjectId};
+use domain::{Action, MilestoneId, ProjectId};
 use gpui_kit::{
     AnimationExt, AnyElement, ClickEvent, Div, FocusHandle, FontWeight, Rgba, Role, SharedString,
     Window, div, prelude::*,
@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The pages every project has.
-const PAGES: usize = 9;
+const PAGES: usize = 10;
 
 /// A page of a project, as the tree lists it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +42,8 @@ pub(super) enum Page {
     Docs,
     Github,
     Budget,
+    /// Only for those who see money.
+    Subscriptions,
     Reports,
     /// Opens on the milestones page.
     Milestone(MilestoneId),
@@ -59,6 +61,7 @@ impl Page {
             Self::Docs => ("docs", Icon::Doc),
             Self::Github => ("github", Icon::Github),
             Self::Budget => ("budget", Icon::NavRates),
+            Self::Subscriptions => ("subscriptions", Icon::Reset),
             Self::Reports => ("reports", Icon::Reports),
             Self::Milestone(_) => ("milestone", Icon::Due),
         }
@@ -81,6 +84,8 @@ fn current_page(this: &Workspace) -> Option<Page> {
         Some(Page::Timeline)
     } else if this.budget.is_some() {
         Some(Page::Budget)
+    } else if this.subscriptions.is_some() {
+        Some(Page::Subscriptions)
     } else if this.screen_open() {
         None
     } else {
@@ -112,6 +117,7 @@ impl Workspace {
             Page::Docs => self.open_docs(window, cx),
             Page::Github => self.open_github(window, cx),
             Page::Budget => self.open_budget(window, cx),
+            Page::Subscriptions => self.open_subscriptions(window, cx),
             Page::Reports => self.open_reports(window, cx),
             Page::Timeline => self.open_timeline(window, cx),
             Page::Planned => self.open_milestones(window, cx),
@@ -435,6 +441,7 @@ fn pages(
             (m.id, m.name.clone().into(), date)
         })
         .collect();
+    let money = this.may_on(project, Action::ViewFinancials);
     let list: [_; PAGES] = [
         (Page::Board, "Board"),
         (Page::Timeline, "Timeline"),
@@ -444,8 +451,12 @@ fn pages(
         (Page::Docs, "Documents"),
         (Page::Github, "GitHub"),
         (Page::Budget, "Time & budget"),
+        (Page::Subscriptions, "Subscriptions"),
         (Page::Reports, "Reports"),
     ];
+    let list: Vec<_> = (list.into_iter())
+        .filter(|(page, _)| money || *page != Page::Subscriptions)
+        .collect();
     let total = list.len() + milestones.len();
     let mut at = 0;
     let mut page = |page: Page, label: SharedString, date: Option<String>| {

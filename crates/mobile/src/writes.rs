@@ -30,6 +30,7 @@ mod schedule;
 mod setup;
 mod shelves;
 mod sprints;
+mod subscriptions;
 mod tasks;
 mod team;
 mod time;
@@ -175,6 +176,10 @@ pub(crate) fn ops(engine: &Engine, call: Call) -> Result<Vec<Op>, String> {
         | Call::RemoveExpense { .. }
         | Call::SaveRate { .. }
         | Call::RemoveRate { .. }) => money::ops(&model, &view, call)?,
+        call @ (Call::SaveSubscription { .. }
+        | Call::TurnSubscription { .. }
+        | Call::ArchiveSubscription { .. }
+        | Call::RenewSubscription { .. }) => subscriptions::ops(&model, &view, call)?,
         other => time::ops(&model, &view, other)?,
     })
 }

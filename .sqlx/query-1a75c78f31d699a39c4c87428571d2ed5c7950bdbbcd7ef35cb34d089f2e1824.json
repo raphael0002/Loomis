@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jobs (id, workspace_id, kind, run_at) SELECT $1, w.id, 'renewals', (date_trunc('day', now() AT TIME ZONE w.time_zone - make_interval(hours => $3)) + make_interval(days => 1, hours => $3)) AT TIME ZONE w.time_zone FROM workspaces w WHERE w.id = $2 ON CONFLICT (workspace_id, kind) DO UPDATE SET run_at = CASE WHEN $4 THEN EXCLUDED.run_at ELSE jobs.run_at END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a75c78f31d699a39c4c87428571d2ed5c7950bdbbcd7ef35cb34d089f2e1824"
+}
