@@ -286,7 +286,7 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
     fun aim(card: Lifted) {
         val middle = card.finger - card.grab + Offset(card.width / 2f, card.height / 2f)
         val column = places.indices.filter { spot(places[it]) != null }.minByOrNull { at -> spot(places[at])?.let { maxOf(it.left - middle.x, middle.x - it.right, 0f) } ?: Float.MAX_VALUE } ?: return
-        val rest = columns[column].tasks.filter { it.id != card.task.id }
+        val rest = columns.getOrNull(column)?.tasks.orEmpty().filter { it.id != card.task.id }
         val index = rest.indexOfFirst { task -> spot(cards[task.id])?.let { it.center.y > middle.y } == true }.let { if (it < 0) rest.size else it }
         if (column to index != card.column to card.index) {
             card.column = column
@@ -295,11 +295,14 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
         }
     }
 
-    fun move(task: Task, column: Int, index: Int) {
+    /** Puts [task] at [index] of the status [id]. Nothing happens when that was removed meanwhile. */
+    fun move(task: Task, id: String, index: Int) {
         val rules = lanes.value
+        val column = columns.indexOfFirst { it.state.id == id }
+        if (column < 0) return
         val to = rules.status(task, column) ?: return actions.refuse("${task.project.name} has no status “${columns[column].state.name}”")
-        val one = Sent(task, columns[column].state.id, index)
-        val next = placed(columns, task, one.to, index)
+        val one = Sent(task, id, index)
+        val next = placed(columns, task, id, index)
         val before = next[column].tasks.let { tasks -> tasks.getOrNull(tasks.indexOfFirst { it.id == task.id } + 1)?.id }.takeIf { rules.ordered }
         sent += one
         val said = if (to.category == StatusCategory.Done) "Done. Nice work" else if (to.id == task.state.id) "Order changed" else "Moved to ${to.name}"
@@ -307,7 +310,7 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
     }
 
     /** The way without dragging: to the top of what is done, and to the end of anything else. */
-    fun moveTo(task: Task, column: Int) = move(task, column, if (columns[column].state.category == StatusCategory.Done) 0 else Int.MAX_VALUE)
+    fun moveTo(task: Task, to: State) = move(task, to.id, if (to.category == StatusCategory.Done) 0 else Int.MAX_VALUE)
 
     fun lift(at: Offset): Boolean {
         val task = columns.flatMap { it.tasks }.find { spot(cards[it.id], seen = true)?.contains(at) == true }
@@ -327,7 +330,7 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
         settle.animateTo(spot(cards[up.task.id])?.topLeft ?: now, glide)
         if (up.from != up.column to up.index && (lanes.value.ordered || up.from.first != up.column)) {
             haptics.dragEnd()
-            move(up.task, up.column, up.index)
+            move(up.task, ids[up.column], up.index)
         } else if (!up.moved) {
             onHeld()
         } else if (!up.task.canEdit) {
@@ -424,7 +427,7 @@ private fun Columns(desk: Bench, scrolls: List<ScrollState>, wide: Dp, several: 
     val actions = LocalActions.current
     val still = LocalReducedMotion.current
     val card = desk.lifted
-    var moving by remember { mutableStateOf<Pair<Task, Int>?>(null) }
+    var moving by remember { mutableStateOf<Pair<Task, String>?>(null) }
     val slide: FiniteAnimationSpec<Rect> = if (still) snap() else spring(0.82f, 520f)
     LookaheadScope {
         Shelf(wide + GAP, Modifier.fillMaxHeight(), desk.shelf, PaddingValues(horizontal = MARGIN), GAP, card == null, desk::stops) {
@@ -447,7 +450,7 @@ private fun Columns(desk: Bench, scrolls: List<ScrollState>, wide: Dp, several: 
                                     timer,
                                     Modifier.onGloballyPositioned { desk.cards[task.id] = it }.graphicsLayer { alpha = if (hole) 0f else 1f }.shakes(actions.refused[task.id]),
                                     onOpen = { if (desk.lifted == null) go.task(task.id) },
-                                    onMove = { if (desk.lifted == null) moving = task to at }.takeIf { task.canEdit },
+                                    onMove = { if (desk.lifted == null) moving = task to column.state.id }.takeIf { task.canEdit },
                                 )
                             }
                         }
@@ -456,7 +459,10 @@ private fun Columns(desk: Bench, scrolls: List<ScrollState>, wide: Dp, several: 
             }
         }
     }
-    moving?.let { (task, at) -> MoveSheet(task, at, desk) { moving = null } }
+    val from = desk.ids.indexOf(moving?.second)
+    // Its status was removed while the sheet was open.
+    if (from < 0) LaunchedEffect(moving) { moving = null }
+    moving?.takeIf { from >= 0 }?.let { (task) -> MoveSheet(task, from, desk) { moving = null } }
 }
 
 /** Where the card in the air would land. */
@@ -694,7 +700,7 @@ private fun MoveSheet(task: Task, at: Int, desk: Bench, onClosed: () -> Unit) {
         { to ->
             if (to != at) {
                 haptics.confirm()
-                desk.moveTo(task, to)
+                desk.moveTo(task, rules.columns[to].state)
             }
         },
         onClosed,
