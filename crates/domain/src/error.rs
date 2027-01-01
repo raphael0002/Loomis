@@ -75,6 +75,10 @@ pub enum DomainError {
     ExportTooLarge,
     #[error("not an https address")]
     InvalidUrl,
+    #[error("not a number of weeks, months or years")]
+    InvalidCadence,
+    #[error("not the renewal that waits")]
+    NotToRenew,
     #[error("not rules for files")]
     InvalidFileRules,
     #[error("not a name for this file")]

@@ -68,6 +68,7 @@ ids!(
     GitLinkId,
     CycleId,
     ExpenseId,
+    SubscriptionId,
     TemplateId,
     RecurringId,
     WebhookId,
