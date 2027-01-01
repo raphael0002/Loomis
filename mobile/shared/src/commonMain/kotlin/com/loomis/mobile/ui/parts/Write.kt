@@ -142,3 +142,8 @@ internal fun Modifier.layoutOut(out: Dp): Modifier = layout { measurable, limits
     val placed = measurable.measure(limits.copy(minWidth = limits.maxWidth + 2 * more, maxWidth = limits.maxWidth + 2 * more))
     layout(limits.maxWidth, placed.height) { placed.place(-more, 0) }
 }
+
+/** Chips in a line that runs to both edges of the page. */
+@Composable
+internal fun Chips(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) =
+    Row(modifier.layoutOut(16.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), content = content)

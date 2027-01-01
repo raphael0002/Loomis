@@ -141,8 +141,9 @@ internal fun RolesPage() {
                 item("title") { SetupTitle("Roles", "What each group of people may do") }
                 itemsIndexed(shown.roles, { _, role -> role.id }) { at, role ->
                     val held = if (role.holders.isEmpty()) "Nobody has it" else count(role.holders.size, "person", "people")
+                    val about = listOfNotNull(role.about.takeIf(String::isNotEmpty), if (role.custom) "$held, custom" else held).joinToString("\n")
                     PanelRow(at, shown.roles.size, moves()) {
-                        SheetRow(role.name, role.about, end = if (role.custom) "$held, custom" else held, mark = { Tile(Icons.Shield) }) { go.role(role.id) }
+                        SheetRow(role.name, about, mark = { Tile(Icons.Shield) }) { go.role(role.id) }
                     }
                 }
             }

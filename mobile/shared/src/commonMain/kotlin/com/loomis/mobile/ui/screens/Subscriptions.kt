@@ -2,7 +2,6 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -34,6 +33,7 @@ import com.loomis.mobile.ui.model.SubscriptionState
 import com.loomis.mobile.ui.model.SubscriptionsData
 import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ChipButton
+import com.loomis.mobile.ui.parts.Chips
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -122,7 +122,7 @@ private fun numbers(data: SubscriptionsData, sheets: Sheets<SubscriptionOver>): 
 /** A choice of one kind, or of all of them. */
 @Composable
 private fun Kinds(kinds: List<SubscriptionKind>, chosen: SubscriptionKind?, onChoose: (SubscriptionKind?) -> Unit) =
-    FlowRow(Modifier.arrives().padding(top = 20.dp), Arrangement.spacedBy(8.dp)) {
+    Chips(Modifier.arrives().padding(top = 20.dp)) {
         ChipButton("All", chosen == null, { onChoose(null) })
         kinds.forEach { ChipButton(it.name, it == chosen, { onChoose(it) }, icon = it.icon) }
     }
