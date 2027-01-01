@@ -89,6 +89,7 @@ import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.weekSpan
@@ -120,12 +121,16 @@ internal val InboxItem.said: String
             InboxKind.WeekSent -> "$who sent a week for approval"
             InboxKind.WeekApproved -> "$who approved your week"
             InboxKind.WeekReturned -> "$who sent back your week"
+            InboxKind.Renewal -> renewal?.let { "${it.name} renews on ${shortDay(it.day, it.day)}" } ?: "Something renews soon"
+            InboxKind.Unknown -> if (actor == null) "Something new" else "Something new from $who"
         }
     }
 
 /** The words themselves, or else what they are about. */
 internal fun InboxItem.about(today: Int): String {
     if (text.isNotEmpty()) return text
+    if (renewal != null) return renewal.project.name
+    if (kind == InboxKind.Unknown) return "Update Loomis to see what it is"
     if (week == null) return task?.title.orEmpty()
     val now = when (week.approval) {
         WeekApproval.Sent -> "waits for you"
@@ -142,6 +147,8 @@ internal fun InboxItem.open(go: Go, actions: Actions) {
     when {
         message != null -> go.chat(message.channel, message.thread, message.message)
         task != null -> go.task(task.id)
+        renewal != null -> go.budget(renewal.project.id)
+        kind == InboxKind.Unknown -> Unit
         kind == InboxKind.WeekSent -> go.spot(Spot.Approvals)
         else -> go.spot(Spot.Timesheet, week?.monday)
     }

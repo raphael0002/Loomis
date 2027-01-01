@@ -610,6 +610,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
         when {
             to.channel != null -> go.chat(to.channel, to.thread)
             to.spot != null -> go.spot(to.spot, to.day)
+            to.subscriptions != null -> go.budget(to.subscriptions)
             task != null -> go.task(task)
         }
     }

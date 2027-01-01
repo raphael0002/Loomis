@@ -87,6 +87,8 @@ val LoomisJson = Json {
     classDiscriminator = "t"
     ignoreUnknownKeys = true
     explicitNulls = false
+    // A value of a newer Loomis counts as left out, so that it does not take all it came with away.
+    coerceInputValues = true
 }
 
 @Serializable
