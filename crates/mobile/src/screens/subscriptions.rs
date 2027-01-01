@@ -30,7 +30,9 @@ impl View<'_> {
         let costs = self.model.subscription_costs(id).into_iter();
         let kinds = self.model.subscription_kinds(id);
         let kinds = |currency| {
-            let of = kinds.iter().filter(move |(_, cost)| cost.month.currency() == currency);
+            let of = kinds
+                .iter()
+                .filter(move |(_, cost)| cost.month.currency() == currency);
             of.map(|(kind, cost)| KindCost {
                 kind: *kind,
                 month: cost.month.minor(),
