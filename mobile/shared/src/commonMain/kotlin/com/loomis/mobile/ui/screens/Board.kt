@@ -164,11 +164,23 @@ import kotlinx.coroutines.launch
 @Stable
 private class Lifted(val task: Task, val width: Int, val height: Int, val grab: Offset, start: Offset, column: Int, index: Int) {
     val from = column to index
+    private val start = start
+    private var travel = Offset.Zero
     var finger by mutableStateOf(start)
     var column by mutableIntStateOf(column)
     var index by mutableIntStateOf(index)
     var landing by mutableStateOf(false)
+
+    /** Whether it was carried, and not only held by a finger that trembles. */
     var moved = false
+        private set
+
+    /** The finger went on [by]. Less than [slop] in all is no way. */
+    fun goes(by: Offset, slop: Float) {
+        travel += by
+        moved = moved || travel.getDistance() > slop
+        if (moved && task.canEdit) finger = start + travel
+    }
 }
 
 /** The columns with [task] taken out and put at [index] of the status [to]. Nothing moves when that status is gone. */
@@ -402,10 +414,8 @@ private fun Board(lanes: Lanes, name: String, timer: Timer?, modifier: Modifier,
                         onDrag = { change, by ->
                             desk.lifted?.takeIf { !it.landing }?.let {
                                 change.consume()
-                                it.moved = true
-                                if (!it.task.canEdit) return@let
-                                it.finger += by
-                                desk.aim(it)
+                                it.goes(by, viewConfiguration.touchSlop)
+                                if (it.moved && it.task.canEdit) desk.aim(it)
                             }
                         },
                         onDragEnd = {
