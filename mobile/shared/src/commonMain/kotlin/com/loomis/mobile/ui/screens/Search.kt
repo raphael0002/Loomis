@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,12 +46,13 @@ import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
-import com.loomis.mobile.ui.parts.ProjectMark
+import com.loomis.mobile.ui.parts.ProjectSign
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -109,7 +109,7 @@ internal fun SearchPage() {
             }
             if (found.projects.isNotEmpty()) item("projects") { Head("Projects") }
             itemsIndexed(found.projects, { _, it -> it.id }) { at, project ->
-                PanelRow(at, found.projects.size, moves()) { LinkRow(project.name, project.key, { go.open(Over.Facts(project)) }, height = 54.dp) { ProjectMark(project) } }
+                PanelRow(at, found.projects.size, moves()) { LinkRow(project.name, project.key, { go.open(Over.Facts(project)) }, height = 54.dp) { ProjectSign(project) } }
             }
             if (found.people.isNotEmpty()) item("people") { Head("People") }
             itemsIndexed(found.people, { _, it -> it.person.id }) { at, one ->
@@ -130,7 +130,7 @@ private fun Head(text: String) = Heading(text, Modifier.padding(start = 4.dp, to
 private fun DoSomething(tracks: Boolean) {
     val go = LocalGo.current
     @Composable
-    fun Act(icon: ImageVector, text: String, act: () -> Unit) = SheetRow(text, mark = { Icon(icon, null, Modifier.size(20.dp), tint = LoomisTheme.colors.accent) }, onClick = act)
+    fun Act(icon: ImageVector, text: String, act: () -> Unit) = SheetRow(text, mark = { Tile(icon, LoomisTheme.colors.info) }, onClick = act)
     Panel("Do something", Modifier.padding(top = 8.dp)) {
         Act(Icons.Plus, "New task") { go.open(Over.Make(time = false)) }
         if (tracks) Act(Icons.Timer, "Start a timer", go::timer)

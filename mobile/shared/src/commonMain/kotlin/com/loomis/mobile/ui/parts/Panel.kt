@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Presence
+import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -100,6 +101,10 @@ internal fun Tile(icon: ImageVector, tone: Tone = LoomisTheme.colors.neutral) =
         Icon(icon, null, Modifier.size(23.dp), tint = if (tone == LoomisTheme.colors.neutral) LoomisTheme.colors.text2 else tone.mark)
     }
 
+/** A project's colour at the head of a row, in the middle of the place a sign has there. */
+@Composable
+internal fun ProjectSign(project: ProjectRef) = Box(Modifier.width(SIGNS), Alignment.Center) { ProjectMark(project) }
+
 /** What needs a look before the rest of a page does: what it is, what that means, and what can be done about it, on a tint. */
 @Composable
 internal fun Notice(icon: ImageVector, title: String, text: String, tone: Tone, modifier: Modifier = Modifier, acts: (@Composable RowScope.() -> Unit)? = null) = Row(
@@ -153,20 +158,6 @@ internal fun Hero(person: Person, about: String, modifier: Modifier = Modifier, 
         Text(person.name, Modifier.padding(top = 10.dp).semantics { heading() }, textAlign = TextAlign.Center, style = type(23f, Strong, -0.025f, 1.2f))
         if (about.isNotEmpty()) Text(about, Modifier.widthIn(max = 320.dp), colors.quiet, textAlign = TextAlign.Center, style = type(14.5f))
         below()
-    }
-}
-
-/** One of a few things to do side by side: its sign over its name. */
-@Composable
-internal fun ActTile(icon: ImageVector, name: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = LoomisTheme.colors
-    Column(
-        modifier.press(onClick, Corners.Control).card(Corners.Control).heightIn(min = 68.dp).padding(horizontal = 6.dp, vertical = 10.dp),
-        Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
-        Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, null, Modifier.size(23.dp), tint = colors.text)
-        OneLine(name, style = type(12.5f, Medium), color = colors.text)
     }
 }
 

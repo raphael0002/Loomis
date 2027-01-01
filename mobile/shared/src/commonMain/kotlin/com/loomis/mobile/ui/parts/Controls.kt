@@ -196,13 +196,17 @@ fun Knob(on: Boolean) {
 
 /** The one main button of a page or sheet. */
 @Composable
-fun MainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun MainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null) {
     val colors = LoomisTheme.colors
-    Box(
+    Row(
         modifier.fillMaxWidth().press(onClick, round(16), enabled).alpha(if (enabled) 1f else 0.4f)
             .background(colors.main, round(16)).heightIn(min = 50.dp).padding(horizontal = 18.dp, vertical = 8.dp),
-        Alignment.Center,
-    ) { Text(text, color = colors.onMain, style = type(15.5f, Strong, -0.01f), textAlign = TextAlign.Center) }
+        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = colors.onMain)
+        Text(text, color = colors.onMain, style = type(15.5f, Strong, -0.01f), textAlign = TextAlign.Center)
+    }
 }
 
 /** What a card offers. */

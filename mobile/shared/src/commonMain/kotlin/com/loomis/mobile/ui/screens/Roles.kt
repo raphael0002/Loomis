@@ -242,7 +242,7 @@ private fun RoleHead(role: Role, new: Boolean, draft: RoleDraft, onChange: (Role
     if (!new) {
         val names = role.holders.take(3).joinToString { it.name }
         val more = role.holders.size - 3
-        Quiet(if (role.holders.isEmpty()) "Nobody has this role yet." else "Held by $names${if (more > 0) " and $more more" else ""}.", Modifier.padding(top = 8.dp))
+        Quiet(if (role.holders.isEmpty()) "Nobody has this role yet." else "Held by $names${if (more > 0) " and $more more" else ""}.", Modifier.padding(start = 4.dp, top = 8.dp))
     }
 }
 

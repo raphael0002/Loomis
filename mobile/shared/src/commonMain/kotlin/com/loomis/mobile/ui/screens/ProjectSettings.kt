@@ -53,7 +53,7 @@ import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.ProjectMark
+import com.loomis.mobile.ui.parts.ProjectSign
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -116,7 +116,7 @@ internal fun ProjectsPage() {
                 item("title") { SetupTitle("Projects", null, Modifier.padding(horizontal = 16.dp)) }
                 itemsIndexed(shown.projects, { _, card -> card.project.id }) { at, card ->
                     PanelRow(at, shown.projects.size, moves().padding(horizontal = 16.dp)) {
-                        LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }) { ProjectMark(card.project) }
+                        LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }) { ProjectSign(card.project) }
                     }
                 }
                 if (shown.projects.isEmpty()) item("none") { Quiet("Projects you are added to show up here.", Modifier.padding(horizontal = 16.dp), 15f) }
@@ -127,7 +127,7 @@ internal fun ProjectsPage() {
                         LinkRow(project.name, "Bring it back", {
                             haptics.confirm()
                             actions.send(Call.EditProject(project.id, ProjectChange.Archived(false)), "Restored ${project.name}")
-                        }) { ProjectMark(project) }
+                        }) { ProjectSign(project) }
                     }
                 }
             }

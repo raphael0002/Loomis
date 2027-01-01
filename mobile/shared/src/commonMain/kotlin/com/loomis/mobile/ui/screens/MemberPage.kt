@@ -37,7 +37,6 @@ import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.ProjectRole
 import com.loomis.mobile.ui.model.RoleOffer
 import com.loomis.mobile.ui.model.Teammate
-import com.loomis.mobile.ui.parts.ActTile
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
@@ -154,14 +153,12 @@ private fun Reach(person: Person) {
     val go = LocalGo.current
     val actions = LocalActions.current
     val people by actions.loomis.openPeople.collectAsStateWithLifecycle()
-    val data = people[person.id]?.takeIf { it.channel == null } ?: return Spacer(Modifier.height(84.dp))
+    val data = people[person.id]?.takeIf { it.channel == null } ?: return Spacer(Modifier.height(66.dp))
     if (!data.mayMessage && !data.mayCall) return
     Row(Modifier.padding(top = 16.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-        if (data.mayMessage) ActTile(Icons.Chat, "Message", Modifier.weight(1f)) { openDirect(person.id, go, actions) }
+        if (data.mayMessage) MainButton("Message", { openDirect(person.id, go, actions) }, Modifier.weight(1f), icon = Icons.Chat)
         if (data.mayCall) {
-            ActTile(Icons.Phone, if (data.callRuns) "Join call" else "Call", Modifier.weight(1f)) {
-                if (data.callRuns) go.open(Over.Join(data.direct)) else go.dial(person, data.status)
-            }
+            WideButton(if (data.callRuns) "Join call" else "Call", { if (data.callRuns) go.open(Over.Join(data.direct)) else go.dial(person, data.status) }, Modifier.weight(1f), outline = true, icon = Icons.Phone)
         }
     }
 }

@@ -161,7 +161,8 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
             Choice("Project", chosen.project.name, { placing = true }.takeIf { offer.projects.size > 1 }) { ProjectMark(chosen.project) }
             if (state != null) Choice("Status", state.name, { field = Field.Status }) { StatusMark(state, size = 16.dp) }
             Choice("Priority", fields.priority.label, { field = Field.Priority }) { PriorityBars(fields.priority) }
-            Choice("Labels", options.labels.filter { it.id in fields.labels }.joinToString { it.name }.ifEmpty { "Labels" }, { field = Field.Labels }) { Icon(Icons.Tag, null, Modifier.size(16.dp)) }
+            val tags = options.labels.filter { it.id in fields.labels }.joinToString { it.name }
+            Choice(if (tags.isEmpty()) "Add" else "Labels", tags.ifEmpty { "Labels" }, { field = Field.Labels }) { Icon(Icons.Tag, null, Modifier.size(16.dp)) }
         }
         if (options.canPlan) Group("Due") {
             val days = dueDays(today)
@@ -196,7 +197,7 @@ internal fun dueDays(today: Int): List<Pair<Int?, String>> {
 /** What a new task has, and the way to change it. */
 @Composable
 private fun Choice(name: String, value: String, onClick: (() -> Unit)?, mark: @Composable () -> Unit) =
-    ChipButton(value, false, { onClick?.invoke() }, Modifier.semantics { contentDescription = "$name: $value" }, mark = mark)
+    ChipButton(value, false, { onClick?.invoke() }, Modifier.semantics { contentDescription = "$name, $value" }, mark = mark)
 
 @Composable
 private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit) {
