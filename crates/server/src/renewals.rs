@@ -59,6 +59,8 @@ pub(crate) const fn unit_sql(unit: CadenceUnit) -> &'static str {
         CadenceUnit::Week => "week",
         CadenceUnit::Month => "month",
         CadenceUnit::Year => "year",
+        // Refused before it gets here; the table would refuse it too.
+        CadenceUnit::Unknown => "unknown",
     }
 }
 
@@ -196,7 +198,7 @@ async fn remind(tx: &mut Tx, workspace: WorkspaceId) -> Result<Vec<Change>, DbEr
     let first = RENEWAL_REMINDERS.into_iter().max().unwrap_or_default();
     let due = sqlx::query!(
         r#"SELECT s.id, s.project_id, s.person_id, p.visibility,
-               s.next_on - DATE '1970-01-01' AS "next!",
+               s.next_on - DATE '1970-01-01' AS "next!", s.every, s.unit,
                (now() AT TIME ZONE w.time_zone)::date - DATE '1970-01-01' AS "today!"
            FROM subscriptions s JOIN projects p ON p.id = s.project_id
                JOIN workspaces w ON w.id = s.workspace_id
@@ -211,7 +213,12 @@ async fn remind(tx: &mut Tx, workspace: WorkspaceId) -> Result<Vec<Change>, DbEr
     let mut people = HashMap::new();
     for paid in due {
         let next = Day::from_days(paid.next);
-        let Some(before) = renewal_reminder(next, Day::from_days(paid.today)) else {
+        let cadence = Cadence {
+            every: u16::try_from(paid.every)
+                .map_err(|_| DbError::Stored("subscription cadence"))?,
+            unit: unit(&paid.unit)?,
+        };
+        let Some(before) = renewal_reminder(next, Day::from_days(paid.today), cadence) else {
             continue;
         };
         let project = ProjectId::from_uuid(paid.project_id);

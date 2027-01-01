@@ -2,8 +2,8 @@
 //! may write them is who may log the project's expenses.
 use domain::{
     AMOUNT_MAX_MINOR, Day, DomainError, ExpenseId, ProjectId, Renewed, SUBSCRIPTION_CATEGORY,
-    SubscriptionId, SubscriptionState, UserId, renew, subscription_days, subscription_name,
-    subscription_note, subscription_provider, subscription_url, unrenew,
+    SubscriptionId, SubscriptionState, UserId, renew, renewal_payable, subscription_days,
+    subscription_name, subscription_note, subscription_provider, subscription_url, unrenew,
 };
 use protocol::{Op, RejectCode, Row, SubscriptionFields, SubscriptionPatch, SubscriptionRow};
 
@@ -87,6 +87,9 @@ impl Write {
         }
         let before = self.payable(id).await?;
         let currency = money::currency(&mut self.tx).await?;
+        if patch.amount_minor.is_some() && !patch.meant_in(currency.as_str()) {
+            return Err(reject(RejectCode::Invalid));
+        }
         let mut row = before.clone();
         patch.apply(&mut row, currency.as_str());
         let row = self.checked(row, before.person).await?;
@@ -115,9 +118,7 @@ impl Write {
     ) -> Result<(), MutationError> {
         let row = self.payable(id).await?;
         let currency = money::currency(&mut self.tx).await?;
-        let payable = row.state == SubscriptionState::Active
-            && !row.archived
-            && row.currency == currency.as_str();
+        let payable = renewal_payable(row.state, row.archived, &row.currency, currency.as_str());
         let rhythm = (row.cadence, row.anchor);
         let next = match renew(due, (row.renewed, row.next), payable, rhythm).map_err(refused)? {
             Renewed::Until(next) => next,
