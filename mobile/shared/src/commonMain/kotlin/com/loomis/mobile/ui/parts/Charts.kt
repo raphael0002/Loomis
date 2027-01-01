@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,10 +100,14 @@ internal class Week(chosen: MutableIntState, private val haptics: Haptics) {
     fun name(weeks: List<Int>, today: Int): String = if (at == weeks.lastIndex) "This week" else "Week of ${shortDay(weeks[at], today)}"
 }
 
+/** Where the week that was [chosen] stands now. The chart may have other weeks than when it was last in view: without that one it opens at its [start]. */
+internal fun placeOf(chosen: Int?, weeks: List<Int>, start: Int): Int = weeks.indexOf(chosen).let { if (it < 0) start else it }
+
 @Composable
 internal fun rememberWeek(weeks: List<Int>, start: Int = weeks.lastIndex): Week {
     val haptics = LocalHaptics.current
-    val chosen = rememberSaveable(weeks) { mutableIntStateOf(start) }
+    val kept = Saver<MutableIntState, Int>({ weeks.getOrNull(it.intValue) }, { mutableIntStateOf(placeOf(it, weeks, start)) })
+    val chosen = rememberSaveable(weeks, saver = kept) { mutableIntStateOf(start) }
     return remember(chosen, haptics) { Week(chosen, haptics) }
 }
 
