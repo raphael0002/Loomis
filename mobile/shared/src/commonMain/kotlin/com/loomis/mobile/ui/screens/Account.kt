@@ -36,6 +36,7 @@ import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Looked
 import com.loomis.mobile.core.NewerFile
 import com.loomis.mobile.core.Updating
+import com.loomis.mobile.core.about
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Offer
@@ -250,7 +251,9 @@ internal fun UpdateSheet(found: Event.Update, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val browser = LocalUriHandler.current
     val updates = LocalPhone.current.updates
-    val now by updates.state.collectAsStateWithLifecycle()
+    val state by updates.state.collectAsStateWithLifecycle()
+    // An older one may still wait: this page is about the newer one.
+    val now = about(state, updates.wanted, found.file)
     val closed = {
         actions.send(Call.PutOffUpdate(found.version))
         onClosed()
@@ -278,7 +281,7 @@ private fun UpdateStep(step: Updating, file: NewerFile, close: () -> Unit) {
     val updates = LocalPhone.current.updates
     when (step) {
         Updating.No -> {
-            Told("Loomis fetches it and checks it, then Android asks you to install it. It takes the place of this version, and you stay signed in.")
+            Told("${weight(file.size, updates.metered)} Loomis checks it, then Android asks you to install it. You stay signed in.")
             MainButton("Update now", { updates.fetch(file) })
             WideButton("Later", close)
         }
@@ -304,6 +307,9 @@ private fun UpdateStep(step: Updating, file: NewerFile, close: () -> Unit) {
         }
     }
 }
+
+/** What fetching [size] bytes means for the person. */
+internal fun weight(size: Long, metered: Boolean): String = "It is ${fileSize(size)}${if (metered) " and uses your mobile data" else ""}."
 
 @Composable
 private fun Told(text: String) = Text(

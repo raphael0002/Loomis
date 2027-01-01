@@ -41,15 +41,19 @@ struct Signed {
     file: &'static str,
     /// It keeps the file for one system from vouching for the app of another.
     first_line: &'static str,
+    /// Whether it comes after the release itself.
+    late: bool,
 }
 
 const WINDOWS: Signed = Signed {
     file: "Loomis-update.txt",
     first_line: "loomis-update 1",
+    late: false,
 };
 const PHONE: Signed = Signed {
     file: "Loomis-phone-update.txt",
     first_line: "loomis-phone-update 1",
+    late: true,
 };
 const SIGNED_MAX: usize = 4 * 1024;
 /// No installer is this large; a wrong size must not fill the disk.
@@ -73,6 +77,9 @@ pub enum UpdateError {
         "Loomis {0} is out, but it is not signed with a key this Loomis knows, so it was not used"
     )]
     Signature(Version),
+    /// Releases come out before their file for phones does.
+    #[error("Loomis {0} is out, but not for phones yet")]
+    NotYet(Version),
     #[error("the download is not the file that was signed, so it was deleted")]
     Changed,
     #[error("the update could not be saved or started: {0}")]
@@ -305,7 +312,11 @@ impl Updates {
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(UpdateError::Signature(version));
+            return Err(if self.signed.late {
+                UpdateError::NotYet(version)
+            } else {
+                UpdateError::Signature(version)
+            });
         }
         let text = short(answered(response)?).await?.unwrap_or_default();
         let signed = signed(&text, &self.keys, self.signed.first_line)
