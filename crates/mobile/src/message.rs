@@ -1969,6 +1969,9 @@ pub struct ChatData {
     pub chosen: bool,
     /// How many messages are pinned.
     pub pins: usize,
+    /// What the message says that was pinned last, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
     /// How many messages here this person has not read, muted or not, and the first of them.
     pub news: usize,
     pub first_new: Option<MessageId>,

@@ -157,10 +157,10 @@ fun Sheet(title: String?, onClosed: () -> Unit, content: @Composable ColumnScope
 }
 
 @Composable
-private fun SheetHead(title: String, close: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SheetHead(title: String, close: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     Text(title, Modifier.weight(1f).semantics { heading() }, style = type(20f, Strong, -0.02f, 1.25f))
     Box(Modifier.press(close, CircleShape).semantics { contentDescription = "Close" }.size(48.dp), Alignment.Center) {
-        Box(Modifier.size(30.dp).background(LoomisTheme.colors.neutral.fill, CircleShape), Alignment.Center) { Icon(Icons.Close, null, Modifier.size(15.dp), tint = LoomisTheme.colors.text2) }
+        Icon(Icons.Close, null, Modifier.size(20.dp), tint = LoomisTheme.colors.text2)
     }
 }
 

@@ -453,9 +453,9 @@ internal fun TapeButton(tape: Tape, hold: Hold, onSend: (sent: () -> Unit) -> Un
                 hold.finger = false
                 if (hold.on) letGo()
             }
-        }.size(48.dp).padding(2.dp).background(if (tape.on) colors.ownBubble else colors.neutral.fill, round(16)),
+        }.size(48.dp).padding(2.dp).background(if (tape.on) colors.ownBubble else Color.Transparent, round(16)),
         Alignment.Center,
-    ) { Icon(if (tape.on) Icons.Send else Icons.Mic, null, Modifier.size(21.dp), tint = if (tape.on) Color.White else colors.text2) }
+    ) { Icon(if (tape.on) Icons.Send else Icons.Mic, null, Modifier.size(if (tape.on) 21.dp else 23.dp), tint = if (tape.on) Color.White else colors.text2) }
 }
 
 /** A finger that stays on the microphone, and whether it slid [away] from it. */

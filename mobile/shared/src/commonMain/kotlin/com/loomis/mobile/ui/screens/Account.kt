@@ -414,7 +414,7 @@ private fun Sample(icon: ImageVector, text: String) {
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).background(colors.info.fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(19.dp), tint = colors.info.text) }
+        Icon(icon, null, Modifier.size(22.dp), tint = colors.info.text)
         Text(text, style = type(15f, Medium))
     }
 }

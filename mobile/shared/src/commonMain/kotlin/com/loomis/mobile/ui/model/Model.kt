@@ -597,6 +597,7 @@ data class ChatData(
     /** Only chosen people write here. */
     val chosen: Boolean = false,
     val pins: Int = 0,
+    val pin: String? = null,
     /** How many messages were not read yet, and the first of them. */
     val news: Int = 0,
     val firstNew: String? = null,
