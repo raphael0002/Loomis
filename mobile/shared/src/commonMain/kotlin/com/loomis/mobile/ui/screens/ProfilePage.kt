@@ -183,7 +183,7 @@ private fun MinuteSheet(title: String, start: Int, act: String, onClosed: () -> 
     val state = rememberTimePickerState(start / 60, start % 60, LocalHere.current.fullDay)
     Sheet(title, onClosed) { close ->
         Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+            Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
             Arrangement.spacedBy(10.dp),
             Alignment.CenterHorizontally,
         ) {

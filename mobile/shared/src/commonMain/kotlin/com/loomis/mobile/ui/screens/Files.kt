@@ -394,7 +394,7 @@ private fun Words(file: File) {
     SelectionContainer {
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = edges.calculateTopPadding() + BAR + 16.dp, bottom = edges.calculateBottomPadding() + 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = edges.calculateTopPadding() + BAR + 16.dp, bottom = edges.calculateBottomPadding() + 24.dp),
         ) {
             items(lines) { Text(it, color = Color.White, fontFamily = mono, style = type(14f, line = 1.5f)) }
             if (words.cut) item { Text("There is more. Download the file to read all of it.", Modifier.padding(top = 16.dp), Color.White.copy(alpha = 0.75f), style = type(14.5f)) }

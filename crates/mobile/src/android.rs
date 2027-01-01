@@ -134,7 +134,7 @@ pub(crate) extern "system" fn Java_com_loomis_mobile_core_Native_open<'local>(
         match App::open(dir, device, host) {
             Ok(app) => {
                 if let Some(updates) = client::Updates::new() {
-                    app.follow_updates(updates);
+                    app.follow_updates(updates.for_phones());
                 }
                 let _ = APP.set(app);
                 Ok(())

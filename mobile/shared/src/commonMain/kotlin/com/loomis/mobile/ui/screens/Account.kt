@@ -24,16 +24,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Looked
+import com.loomis.mobile.core.NewerFile
+import com.loomis.mobile.core.Updating
 import com.loomis.mobile.ui.model.EmailChoices
 import com.loomis.mobile.ui.model.Link
 import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.parts.Alerts
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Figure
 import com.loomis.mobile.ui.parts.Hero
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -42,6 +50,7 @@ import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Meter
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
@@ -53,6 +62,7 @@ import com.loomis.mobile.ui.parts.StatusPill
 import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.WorkspaceMark
+import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
@@ -87,7 +97,6 @@ internal fun AccountPage() {
         item("look") { Appearance(gap) }
         item("told") { Told(gap) }
         item("workspace") { Workspace(gap) }
-        item("workspaces") { Workspaces(gap) }
         item("app") { TheApp(gap) }
         item("out") {
             Panel(null, gap) {
@@ -182,27 +191,29 @@ private fun Workspace(modifier: Modifier) {
     }
 }
 
-/** The workspaces one is in, to switch between them. */
+/** The workspaces one is in, to switch between them, and the way to this one's settings. */
 @Composable
-private fun Workspaces(modifier: Modifier) {
+internal fun WorkspacesSheet(onClosed: () -> Unit) {
     val go = LocalGo.current
     val session = LocalSession.current
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val makes = Offer.NewWorkspace in session.offers
-    if (session.workspaces.size < 2 && !makes) return
-    Panel("Your workspaces", modifier) {
+    Sheet("Your workspaces", onClosed) { close -> SheetRows {
         session.workspaces.forEach { workspace ->
             val here = workspace.id == session.workspace
             SheetRow(workspace.name, workspace.needs, chosen = here, leads = false, mark = { WorkspaceMark(workspace.mark, size = 36.dp) }, onClick = {
+                close()
                 if (!here) {
                     haptics.tick()
                     actions.send(Call.SwitchWorkspace(workspace.id), "Switched to ${workspace.name}")
                 }
             })
         }
-        if (makes) SheetRow("New workspace", mark = { Tile(Icons.Plus) }) { go.open(Over.NewWorkspace) }
-    }
+        if (session.offers.any { it != Offer.NewWorkspace }) SheetRow("Workspace settings", mark = { Tile(Icons.Settings) }) { close(); go.workspace() }
+        SheetRow("People", mark = { Tile(Icons.People) }) { close(); go.people() }
+        if (makes) SheetRow("New workspace", mark = { Tile(Icons.Plus) }) { close(); go.open(Over.NewWorkspace) }
+    } }
 }
 
 /** Its version, and the server it talks to. */
@@ -238,23 +249,83 @@ private const val LOOKING = "Looking…"
 internal fun UpdateSheet(found: Event.Update, onClosed: () -> Unit) {
     val actions = LocalActions.current
     val browser = LocalUriHandler.current
-    val colors = LoomisTheme.colors
+    val updates = LocalPhone.current.updates
+    val now by updates.state.collectAsStateWithLifecycle()
     val closed = {
         actions.send(Call.PutOffUpdate(found.version))
         onClosed()
     }
+    // Android asks as soon as the file is good, but never while nobody looks at this.
+    LaunchedEffect(now) { if (now == Updating.Ready) updates.install() }
     Sheet("Loomis ${found.version} is out", closed) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
-            Text(
-                "Your phone downloads it. Open the file once it is there: it takes the place of this version, and you stay signed in.",
-                Modifier.padding(start = 2.dp, bottom = 8.dp),
-                colors.text2,
-                style = type(15.5f, line = 1.5f),
-            )
-            MainButton("Update now", { browser.openUri(found.file); close() })
-            WideButton("Later", close)
-            WideButton("What’s new", { browser.openUri(found.page) }, outline = true)
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            val file = found.file
+            if (file == null) {
+                Told("You get this version from its page.")
+                MainButton("Open its page", { browser.openUri(found.page) })
+                WideButton("Later", close)
+            } else {
+                UpdateStep(now, file, close)
+                WideButton("What’s new", { browser.openUri(found.page) }, outline = true)
+            }
         }
+    }
+}
+
+/** Where the update is, and what the person can do there. */
+@Composable
+private fun UpdateStep(step: Updating, file: NewerFile, close: () -> Unit) {
+    val updates = LocalPhone.current.updates
+    when (step) {
+        Updating.No -> {
+            Told("Loomis fetches it and checks it, then Android asks you to install it. It takes the place of this version, and you stay signed in.")
+            MainButton("Update now", { updates.fetch(file) })
+            WideButton("Later", close)
+        }
+        is Updating.Fetching -> {
+            Fetched(step)
+            WideButton("Cancel", updates::stop)
+        }
+        Updating.Checking, Updating.Ready -> Told("Checking that the file is a newer Loomis from the same makers.")
+        Updating.NeedsLeave -> {
+            Told("Android has to allow Loomis to install updates. Turn it on for Loomis, then come back here.")
+            MainButton("Open Android’s settings", updates::allow)
+            WideButton("Cancel", updates::stop)
+        }
+        Updating.Asking, Updating.Declined -> {
+            Told(if (step == Updating.Asking) "Android asks you now. Loomis closes while it is replaced: open it again afterwards." else "It was not installed. The file is here, should you want it after all.")
+            MainButton("Install", updates::install)
+            WideButton("Delete the file", updates::stop)
+        }
+        is Updating.Failed -> {
+            Told(step.why)
+            MainButton("Try again", { updates.fetch(file) })
+            WideButton("Later", close)
+        }
+    }
+}
+
+@Composable
+private fun Told(text: String) = Text(
+    text,
+    Modifier.padding(start = 2.dp, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    LoomisTheme.colors.text2,
+    style = type(15.5f, line = 1.5f),
+)
+
+/** How much of the file is here. */
+@Composable
+private fun Fetched(step: Updating.Fetching) {
+    val part = if (step.all > 0) step.got.toFloat() / step.all else 0f
+    Column(
+        Modifier.padding(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 12.dp).semantics(mergeDescendants = true) { progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) },
+        Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Figure("${(part * 100).toInt()}%", Modifier.weight(1f))
+            Quiet(if (step.all > 0) "${fileSize(step.got)} of ${fileSize(step.all)}" else fileSize(step.got), size = 13.5f)
+        }
+        Meter(part, LoomisTheme.colors.accent, Modifier.fillMaxWidth())
     }
 }
 
@@ -307,7 +378,7 @@ internal fun AlertsSheet(alerts: Alerts, onClosed: () -> Unit) {
     var turned by remember { mutableStateOf(false) }
     // Swiped away is a no as well; it can be turned on later under the name.
     Sheet("Know when you are needed", { if (!turned) alerts.turn(false); onClosed() }) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Sample(Icons.Tasks, "Ada mentioned you in WEB-12")
             Sample(Icons.Chat, "New message from Ben")
             Text(

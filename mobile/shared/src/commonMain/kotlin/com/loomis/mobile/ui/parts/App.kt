@@ -20,6 +20,7 @@ import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.core.Updates
 import com.loomis.mobile.ui.model.KeptVoices
 import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Task
@@ -29,6 +30,8 @@ import com.loomis.mobile.ui.theme.Look
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 
 /** This phone's own choices, kept by whatever small store the platform gives. */
 class Prefs(private val read: (String) -> String?, private val write: (String, String) -> Unit) {
@@ -50,6 +53,12 @@ class Prefs(private val read: (String) -> String?, private val write: (String, S
         read("documents $project")?.let { runCatching { LoomisJson.decodeFromString(Looking.serializer(), it) }.getOrNull() } ?: Looking()
 
     fun keepDocuments(project: String, looking: Looking) = write("documents $project", LoomisJson.encodeToString(Looking.serializer(), looking.at(null)))
+
+    /** The columns of a [board] this person folded or opened by hand. The others fold while they are empty. */
+    fun folded(board: String): Map<String, Boolean> =
+        read("folded $board")?.let { runCatching { LoomisJson.decodeFromString(Folded, it) }.getOrNull() } ?: emptyMap()
+
+    fun keepFolded(board: String, folded: Map<String, Boolean>) = write("folded $board", LoomisJson.encodeToString(Folded, folded))
 
     /** Spoken messages that are not sent, as Android can end the app at any time. */
     var voices: KeptVoices
@@ -81,6 +90,8 @@ class Prefs(private val read: (String) -> String?, private val write: (String, S
         write("camera", whose)
     }
 }
+
+private val Folded = MapSerializer(String.serializer(), Boolean.serializer())
 
 val LocalPrefs = staticCompositionLocalOf<Prefs> { error("no Prefs") }
 
@@ -131,6 +142,7 @@ interface Phone {
 
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
+    val updates: Updates
     val speech: Speech
 }
 

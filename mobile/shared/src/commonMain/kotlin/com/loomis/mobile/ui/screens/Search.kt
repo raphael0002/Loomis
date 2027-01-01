@@ -96,11 +96,11 @@ internal fun SearchPage() {
                 items(tasks, key = { it.id }) { TaskHit(it, go) }
                 return@LazyColumn
             }
-            trouble?.let { item("trouble") { Trouble(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) } }
+            trouble?.let { item("trouble") { Trouble(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) } }
             if (found == null) return@LazyColumn
             val named = found.projects.isNotEmpty() || found.people.isNotEmpty() || found.tasks.isNotEmpty()
             if (!named && inside.files.hits.isEmpty()) {
-                item("none") { Quiet(if (inside.busy) "Looking inside files" else "Nothing matches. Try a task ID or a name.", Modifier.padding(horizontal = 20.dp, vertical = 18.dp), 15f) }
+                item("none") { Quiet(if (inside.busy) "Looking inside files" else "Nothing matches. Try a task ID or a name.", Modifier.padding(horizontal = 16.dp, vertical = 18.dp), 15f) }
                 return@LazyColumn
             }
             if (named) item("head") { Head("Results") }
@@ -113,13 +113,13 @@ internal fun SearchPage() {
                 Hit(one.person.name, one.about(here), { openDirect(one.person.id, go, actions) }) { Avatar(one.person, size = 36.dp) }
             }
             items(found.tasks, key = { it.id }) { TaskHit(it, go) }
-            insideFiles(inside.files) { hit -> go.files(inside.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, page = hit.page) }
+            insideFiles(inside.files, Modifier.padding(horizontal = 16.dp)) { hit -> go.files(inside.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, page = hit.page) }
         }
     }
 }
 
 @Composable
-private fun Head(text: String) = Text(text, Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 4.dp).semantics { heading() }, LoomisTheme.colors.quiet, style = type(14f, Medium))
+private fun Head(text: String) = Text(text, Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp).semantics { heading() }, LoomisTheme.colors.quiet, style = type(14f, Medium))
 
 @Composable
 private fun Hit(name: String, about: String, onClick: () -> Unit, mark: @Composable () -> Unit) = LinkRow(name, about, onClick, height = 58.dp, mark = mark)

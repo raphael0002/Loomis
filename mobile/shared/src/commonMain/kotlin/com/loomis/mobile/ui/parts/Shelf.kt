@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -33,24 +35,27 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
  * Cards side by side. Each swipe lands one of them at the edge; [step] is a card and the gap after
- * it. The first movement of a finger decides: only one that goes mostly sideways moves the shelf.
+ * it, or [stops] says where the cards begin when they are not equally wide. The first movement of a finger
+ * decides: only one that goes mostly sideways moves the shelf.
  */
 @Composable
 internal fun Shelf(
     step: Dp,
     modifier: Modifier = Modifier,
     scroll: ScrollState = rememberScrollState(),
-    padding: PaddingValues = PaddingValues(horizontal = 20.dp),
+    padding: PaddingValues = PaddingValues(horizontal = 16.dp),
     gap: Dp = 10.dp,
     enabled: Boolean = true,
+    stops: (() -> List<Float>)? = null,
     content: @Composable RowScope.() -> Unit,
 ) = Row(
-    modifier.slides(scroll, step, enabled).horizontalScroll(scroll, enabled = false).padding(padding),
+    modifier.slides(scroll, step, enabled, stops).horizontalScroll(scroll, enabled = false).padding(padding),
     Arrangement.spacedBy(gap),
     Alignment.Top,
     content,
@@ -66,19 +71,28 @@ internal fun landing(at: Float, velocity: Float, step: Float, most: Float): Floa
     return (to * step).coerceIn(0f, most)
 }
 
+/** The same where the cards begin at [stops], which go up. */
+internal fun landing(at: Float, velocity: Float, stops: List<Float>, most: Float): Float {
+    val within = stops.map { it.coerceIn(0f, most) }
+    val to = if (velocity > 0) within.find { it > at } else if (velocity < 0) within.findLast { it < at } else within.minByOrNull { abs(it - at) }
+    return to ?: at.coerceIn(0f, most)
+}
+
 /** Slower than this a finger puts the shelf down; it does not fling it. */
 private val FLING = 120.dp
 
 @Composable
-private fun Modifier.slides(scroll: ScrollState, step: Dp, enabled: Boolean): Modifier {
+private fun Modifier.slides(scroll: ScrollState, step: Dp, enabled: Boolean, stops: (() -> List<Float>)?): Modifier {
     if (!enabled) return this
     val scope = rememberCoroutineScope()
     val far = with(LocalDensity.current) { step.toPx() }
+    val starts by rememberUpdatedState(stops)
+    fun lands(at: Float, velocity: Float) = starts?.let { landing(at, velocity, it(), scroll.maxValue.toFloat()) } ?: landing(at, velocity, far, scroll.maxValue.toFloat())
     val glide = moving.defaultSpatialSpec<Float>()
     val still = LocalReducedMotion.current
     return semantics {
         scrollBy { x, _ ->
-            scope.launch { scroll.animateScrollTo(landing(scroll.value + x, x, far, scroll.maxValue.toFloat()).toInt()) }
+            scope.launch { scroll.animateScrollTo(lands(scroll.value + x, x).roundToInt()) }
             true
         }
     }.pointerInput(scroll, far, glide, still) {
@@ -97,7 +111,7 @@ private fun Modifier.slides(scroll: ScrollState, step: Dp, enabled: Boolean): Mo
                 if (!change.pressed) break
             }
             val velocity = -speed.calculateVelocity().x
-            val to = landing(scroll.value.toFloat(), if (abs(velocity) < FLING.toPx()) 0f else velocity, far, scroll.maxValue.toFloat()).toInt()
+            val to = lands(scroll.value.toFloat(), if (abs(velocity) < FLING.toPx()) 0f else velocity).roundToInt()
             landing = scope.launch { if (still) scroll.scrollTo(to) else scroll.animateScrollTo(to, glide) }
         }
     }

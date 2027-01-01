@@ -143,7 +143,7 @@ internal fun RemindSheet(message: Message, onClosed: () -> Unit) {
 /** How many messages of this chat wait, above the field they were written in. */
 @Composable
 internal fun WaitingLine(waiting: Int, onShow: () -> Unit) = Row(
-    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
     Arrangement.SpaceBetween,
     Alignment.CenterVertically,
 ) {
@@ -164,7 +164,7 @@ internal fun WaitingSheet(channel: String, thread: String?, onRewrite: (Waiting)
     Sheet("Scheduled", onClosed) { close ->
         // The last one went, or was taken back.
         if (waiting != null && waiting.isEmpty()) LaunchedEffect(Unit) { close() }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
             items(waiting.orEmpty(), key = { it.id }) { one ->
                 WaitingRow(one, where = false) {
                     close()
