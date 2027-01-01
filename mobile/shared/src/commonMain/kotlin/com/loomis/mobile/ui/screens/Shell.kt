@@ -981,7 +981,7 @@ internal fun Floating(place: Place?, adds: Tab?, bar: @Composable () -> Unit = {
         CompositionLocalProvider(LocalBottomSpace provides with(LocalDensity.current) { covered.toDp() } + 20.dp, content = page)
         // What scrolls under them fades out first, so nothing shows between or below them.
         Column(
-            Modifier.align(Alignment.BottomCenter).onSizeChanged { covered = it.height }
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { covered = it.height }
                 .background(Brush.verticalGradient(0f to ground.copy(alpha = 0f), 0.55f to ground.copy(alpha = 0.92f), 1f to ground)).padding(bottom = max(14.dp, under)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
