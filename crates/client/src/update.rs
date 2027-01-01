@@ -124,10 +124,6 @@ impl Installer {
         format!("Loomis-Setup-{}.exe", self.version)
     }
 
-    pub fn size(&self) -> u64 {
-        self.size
-    }
-
     /// In 64 small hexadecimal digits.
     pub fn sha256(&self) -> String {
         let mut text = String::with_capacity(64);
@@ -335,7 +331,7 @@ impl Updates {
             let small =
                 file.extension()? == "txt" && file.metadata().ok()?.len() <= SIGNED_MAX as u64;
             let text = small.then(|| fs::read(&file).ok()).flatten()?;
-            let (_, installer) = signed(&text, &self.keys)?;
+            let (_, installer) = signed(&text, &self.keys, self.signed.first_line)?;
             if installer.version <= self.running {
                 // What an installer that still ends holds on to, the next start deletes.
                 fs::remove_file(folder.join(installer.name())).ok();
@@ -496,8 +492,7 @@ fn verified(file: &Path, installer: &Installer) -> Result<File, UpdateError> {
 /// `keys` signed everything above the last line, and it says all it must.
 fn signed(text: &[u8], keys: &[[u8; 32]], first_line: &str) -> Option<(Version, Installer)> {
     let whole = std::str::from_utf8(text).ok()?;
-    let (said, signature) = whole.trim_end().rsplit_once("
-signature ")?;
+    let (said, signature) = whole.trim_end().rsplit_once("\nsignature ")?;
     // The line break before the last line is signed too.
     let said = &whole[..=said.len()];
     let signature = STANDARD.decode(signature).ok()?;
