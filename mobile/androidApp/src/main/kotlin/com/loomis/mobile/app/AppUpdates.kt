@@ -177,6 +177,8 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
         val line = URL(wanted.address).openConnection() as HttpURLConnection
         this.line = line
         try {
+            // Android would tell the phone's model and version.
+            line.setRequestProperty("User-Agent", "Loomis")
             line.connectTimeout = CONNECT_MS
             line.readTimeout = READ_MS
             if (line.responseCode != HttpURLConnection.HTTP_OK) throw Refused("The update is not there yet (${line.responseCode}). Try again later.")
