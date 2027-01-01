@@ -251,6 +251,31 @@ pub fn renew(
         .ok_or(DomainError::InvalidDate)
 }
 
+/// Taking back that the renewal of `due` was recorded, as long as nothing moved it since.
+pub fn unrenew(
+    due: Day,
+    (recorded, next): (Option<Day>, Day),
+    (cadence, anchor): (Cadence, u8),
+) -> Result<Renewed, DomainError> {
+    if next == due && recorded != Some(due) {
+        return Ok(Renewed::Already);
+    }
+    if recorded == Some(due) && renewal_after(due, cadence, anchor) == Some(next) {
+        Ok(Renewed::Until(due))
+    } else {
+        Err(DomainError::NotToRenew)
+    }
+}
+
+/// The days of a subscription: it renews on a day Loomis accepts, not before it `started`.
+pub fn subscription_days(started: Option<Day>, next: Day) -> Result<(), DomainError> {
+    next.checked()?;
+    match started.map(Day::checked).transpose()? {
+        Some(started) if started > next => Err(DomainError::InvalidDate),
+        _ => Ok(()),
+    }
+}
+
 /// Whom a renewal's reminder goes to: the responsible person if they may see money, else those who
 /// manage the budget.
 pub fn renewal_hearers(responsible: Option<UserId>, people: &[(Actor, Target)]) -> Vec<UserId> {

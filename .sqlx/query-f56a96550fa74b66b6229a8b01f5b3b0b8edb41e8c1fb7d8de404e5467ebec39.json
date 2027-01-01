@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO subscriptions (id, workspace_id, project_id, name, kind, amount, currency, every, unit, next_on, anchor, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'month', DATE '1970-01-01', 1, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Bpchar",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f56a96550fa74b66b6229a8b01f5b3b0b8edb41e8c1fb7d8de404e5467ebec39"
+}

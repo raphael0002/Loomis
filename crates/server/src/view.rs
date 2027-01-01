@@ -197,6 +197,10 @@ impl View {
             Row::SavedMessage(saved) => self.owns_in(saved.user, saved.channel),
             Row::ChatNotice(notice) => self.owns_in(notice.user, notice.channel),
             Row::WeekNotice(notice) => notice.user == self.actor.user,
+            Row::Subscription(paid) => self.sees_money(paid.project),
+            Row::RenewalNotice(notice) => {
+                notice.user == self.actor.user && self.sees_money(notice.project)
+            }
             Row::RingsFrom(row) => row.user == self.actor.user,
             // Their own words, also when they left the channel since.
             Row::ScheduledMessage(row) => row.user == self.actor.user,
@@ -306,6 +310,8 @@ impl View {
             | Row::Budget(_)
             | Row::ProjectCost(_)
             | Row::Expense(_)
+            | Row::Subscription(_)
+            | Row::RenewalNotice(_)
             | Row::Billing(_)
             | Row::ProjectProfit(_)
             | Row::Currency(_)
@@ -420,7 +426,7 @@ impl View {
         })
     }
 
-    fn sees_money(&self, project: ProjectId) -> bool {
+    pub(crate) fn sees_money(&self, project: ProjectId) -> bool {
         self.may(project, Action::ViewFinancials)
     }
 

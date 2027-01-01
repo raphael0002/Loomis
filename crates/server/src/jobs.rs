@@ -128,6 +128,10 @@ async fn run(
                 let workspace = WorkspaceId::from_uuid(job.workspace_id);
                 crate::chat::later::run_due(pool, live.map(|(hub, _)| hub), workspace).await
             }
+            "renewals" => {
+                let workspace = WorkspaceId::from_uuid(job.workspace_id);
+                crate::renewals::run_due(pool, live.map(|(hub, _)| hub), workspace).await
+            }
             _ => Err(DbError::Stored("job kind")),
         };
         match outcome {
@@ -191,7 +195,10 @@ pub(crate) async fn hold(tx: &mut Tx, workspace: WorkspaceId, kind: &str) -> Res
 async fn done(pool: &PgPool, id: Uuid, workspace: WorkspaceId, kind: &str) -> Result<(), DbError> {
     let mut tx = db::begin_write(pool, workspace).await?;
     // These set their own next time, like the earliest retry; they only have to let go.
-    if matches!(kind, "webhooks" | "mail" | "notices" | "bans" | "later") {
+    if matches!(
+        kind,
+        "webhooks" | "mail" | "notices" | "bans" | "later" | "renewals"
+    ) {
         sqlx::query!(
             "UPDATE jobs SET attempts = 0, locked_until = NULL, last_error = NULL WHERE id = $1",
             id

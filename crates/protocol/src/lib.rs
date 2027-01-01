@@ -51,7 +51,7 @@ pub use moderation::{
 };
 pub use mutation::{
     Assignee, CyclePatch, IssuePatch, LinkState, MilestonePatch, Mutation, Op, PlanDates,
-    ProjectPatch, Secret, Set, TriageAction,
+    ProjectPatch, Secret, Set, SubscriptionFields, SubscriptionPatch, TriageAction,
 };
 pub use people::{
     PeopleQuery, PeopleReport, PersonReport, PersonWork, UsualRanges, WorkEvent, WorkEventKind,
@@ -67,7 +67,8 @@ pub use row::{
     FilePurgedRow, FolderPurgedRow, FolderRow, GitChecks, GitKind, GitLinkRow, GitState,
     InvitationRow, InvitationState, IssueRow, LabelRow, MemberRow, MilestoneLinkRow, MilestoneRow,
     NotificationKind, NotificationRow, ProjectCostRow, ProjectMemberRow, ProjectProfitRow,
-    ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow, RepoRow, RoleRow, Row, StateRow,
-    TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow, WebhookKind, WebhookRow,
-    WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceEmoji, WorkspaceRow, usual_week,
+    ProjectRow, PurgedRow, RateRow, ReactionRow, RecurringRow, RenewalNoticeRow, RepoRow, RoleRow,
+    Row, StateRow, SubscriptionRow, TemplateRow, TimeEntryRow, TimeSource, TimeZoneRow, ViewRow,
+    WebhookKind, WebhookRow, WeekApprovalRow, WeekNoticeKind, WeekNoticeRow, WorkspaceEmoji,
+    WorkspaceRow, usual_week,
 };

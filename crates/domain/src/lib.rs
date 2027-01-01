@@ -191,8 +191,9 @@ pub use subscription::{
     CADENCE_MAX, Cadence, CadenceUnit, RENEWAL_REMINDERS, RENEWS_SOON_DAYS, Renewal, Renewed,
     SUBSCRIPTION_CATEGORY, SUBSCRIPTION_NAME_MAX, SUBSCRIPTION_NOTE_MAX, SUBSCRIPTION_URL_MAX,
     SubscriptionCost, SubscriptionKind, SubscriptionState, renew, renewal, renewal_after,
-    renewal_anchor, renewal_hearers, renewal_reminder, subscription_costs, subscription_name,
-    subscription_note, subscription_provider, subscription_url, typed_url,
+    renewal_anchor, renewal_hearers, renewal_reminder, subscription_costs, subscription_days,
+    subscription_name, subscription_note, subscription_provider, subscription_url, typed_url,
+    unrenew,
 };
 pub use time::{
     APPROVAL_NOTE_MAX, Approval, AutoTimer, ENTRY_MAX_MINUTES, ENTRY_SNAPSHOT_DAYS, NOTE_MAX,

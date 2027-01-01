@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM expenses WHERE id = $1 AND project_id = $2\n                              AND category = $3) AS \"wrote!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "wrote!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "742c034d0d0cc91f017b69bfc12bdd98d842065b72f5626076ea9ed0ecc2ecae"
+}

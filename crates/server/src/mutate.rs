@@ -37,6 +37,7 @@ mod people;
 mod planning;
 mod project;
 mod schedule;
+mod subscription;
 mod template;
 mod time;
 mod webhook;
@@ -418,6 +419,9 @@ impl Write {
             | Op::AddExpense { .. }
             | Op::UpdateExpense { .. }
             | Op::SetBilling { .. } => self.money_op(op).await,
+            Op::AddSubscription { .. }
+            | Op::UpdateSubscription { .. }
+            | Op::RenewSubscription { .. } => self.subscription_op(op).await,
             Op::SetProjectDates { .. } | Op::UpdateProject { .. } | Op::ArchiveProject { .. } => {
                 self.project_op(op).await
             }
