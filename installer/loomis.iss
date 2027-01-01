@@ -523,7 +523,6 @@ procedure InitializeWizard;
 var
   Name: TNewStaticText;
 begin
-  Folder := WizardDirValue;
   { Everything stands on the window itself; the pages behind it only turn. }
   WizardForm.OuterNotebook.Visible := False;
   WizardForm.BackButton.Left := -WizardForm.Width;
@@ -662,29 +661,28 @@ begin
     Result := (Found = Nothing) and OnDesktop.Checked;
 end;
 
+function Icacls(const Target, Words: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Target) + ' ' + Words, '', SW_HIDE,
+    ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
 { Outside the person's own folders, such as at the top of a disk, every account of the computer may
   change what is there, and so the program that this person starts. This leaves it to them alone. }
 function KeepToOneself(const Target: String): Boolean;
 var
-  Me: String;
-
-  function Icacls(const Words: String): Boolean;
-  var
-    Code: Integer;
-  begin
-    Result := Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Target) + ' ' + Words, '', SW_HIDE,
-      ewWaitUntilTerminated, Code) and (Code = 0);
-  end;
-
+  Me, Rights: String;
 begin
   Result := Pos(Lowercase(AddBackslash(GetEnv('USERPROFILE'))), Lowercase(Target)) = 1;
   if Result then
     exit;
   Me := AddQuotes(GetEnv('USERDOMAIN') + '\' + GetUserNameString);
   { System and Administrators by number: their names differ from language to language. }
-  Result := ForceDirectories(Target) and Icacls('/reset')
-    and Icacls('/inheritance:r /grant:r ' + Me + ':(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F')
-    and Icacls('/setowner ' + Me);
+  Rights := Me + ':(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F';
+  Result := ForceDirectories(Target) and Icacls(Target, '/reset')
+    and Icacls(Target, '/inheritance:r /grant:r ' + Rights) and Icacls(Target, '/setowner ' + Me);
 end;
 
 { Removes the program from the folder it had, when it goes to another one; the person's data stays.
@@ -730,7 +728,7 @@ begin
     RemoveDir(Target);
     Result := 'That folder cannot be kept from the other accounts of this computer. Choose another one. Nothing was changed.';
   end
-  else if WizardSilent then
+  else
     Result := LeaveOldFolder(Target);
   if Result <> '' then
     Tell('trouble ' + Result);
