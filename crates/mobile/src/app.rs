@@ -36,8 +36,8 @@ use crate::{
     mentions::first_name,
     message::{
         Call, Called, Door, Emoji, EmojiBook, Event, Link, LookShape, Looked, Looking, Mark, Newer,
-        NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, Showing, StatusTexts,
-        WorkspaceChoice,
+        NewerFile, NotRung, OwnStatus, Person, QuickText, Reply, Screen, Session, Showing,
+        StatusTexts, WorkspaceChoice,
     },
     parcels::{Parcel, Parcels},
     rich::Texts,
@@ -412,7 +412,14 @@ impl Desk {
                 Ok(Some(found)) if !matches!(found.way, Way::ServerFirst(_)) => Some(Newer {
                     version: found.version.to_string(),
                     page: found.page.clone(),
-                    file: updates.phone_file(found.version),
+                    file: match &found.way {
+                        Way::Install(signed) => Some(NewerFile {
+                            address: updates.phone_file(found.version),
+                            size: signed.size(),
+                            sha256: signed.sha256(),
+                        }),
+                        _ => None,
+                    },
                     asks: asks && asks_now(found.version, later),
                 }),
                 _ => None,

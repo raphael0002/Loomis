@@ -1151,10 +1151,19 @@ pub struct Newer {
     pub version: String,
     /// What is new in it.
     pub page: String,
-    /// The file that puts it on an Android phone.
-    pub file: String,
+    /// The file that puts it on an Android phone. `None` when nobody vouches for one: the page is
+    /// all there is.
+    pub file: Option<NewerFile>,
     /// Whether to ask about it now; else it only waits on Today.
     pub asks: bool,
+}
+
+/// An app file as it was signed; one of another size or sum is not it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewerFile {
+    pub address: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -20,6 +20,7 @@ import com.loomis.mobile.core.LoomisJson
 import com.loomis.mobile.core.Reply
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
+import com.loomis.mobile.core.Updates
 import com.loomis.mobile.ui.model.KeptVoices
 import com.loomis.mobile.ui.model.Looking
 import com.loomis.mobile.ui.model.Task
@@ -141,6 +142,7 @@ interface Phone {
 
     /** Null where this app has no way to get them. */
     val alerts: Alerts?
+    val updates: Updates
     val speech: Speech
 }
 

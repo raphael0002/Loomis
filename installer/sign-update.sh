@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Writes Loomis-update.txt beside an installer: what the app checks before it runs one
-# (crates/client/src/update.rs, ADR 0014).
-#   sign-update.sh <Loomis-Setup-x.y.z.exe> <x.y.z>
+# Writes Loomis-update.txt beside an installer, or Loomis-phone-update.txt beside an app file for
+# Android: what the app checks before it uses one (crates/client/src/update.rs, ADR 0014).
+#   sign-update.sh <Loomis-Setup-x.y.z.exe or Loomis-x.y.z.apk> <x.y.z>
 # LOOMIS_UPDATE_KEY is one of the owner's private keys, as `openssl genpkey` wrote it.
 # LOOMIS_UPDATE_KEYS are the public keys the app was built with; the signature must fit one.
 set -euo pipefail
 
 setup=$1 version=$2
-said=$(dirname "$setup")/Loomis-update.txt
+# The first line keeps the file for one system from vouching for the app of another.
+case $setup in
+*.apk) name=loomis-phone-update said=$(dirname "$setup")/Loomis-phone-update.txt ;;
+*) name=loomis-update said=$(dirname "$setup")/Loomis-update.txt ;;
+esac
 server=$(bash "$(dirname "$0")/update-settings.sh")
 
 work=$(mktemp -d)
@@ -15,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 (umask 077 && printf '%s\n' "$LOOMIS_UPDATE_KEY" >"$work/key")
 
 {
-	echo "loomis-update 1"
+	echo "$name 1"
 	echo "version $version"
 	echo "server $server"
 	echo "size $(wc -c <"$setup" | tr -d ' ')"

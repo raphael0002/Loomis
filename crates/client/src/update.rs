@@ -2,6 +2,7 @@
 //! workspace is sent. Only a file that one of the owner's keys signed is ever started; a build
 //! without keys, or a release without a signature, is only told about.
 use std::{
+    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -34,9 +35,22 @@ const KEY_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
-/// The signed file of a release, made by `.github/workflows/release.yml`.
-const SIGNED_FILE: &str = "Loomis-update.txt";
-const SIGNED_FIRST_LINE: &str = "loomis-update 1";
+/// A signed file of a release, made by `.github/workflows/release.yml`.
+#[derive(Clone, Copy)]
+struct Signed {
+    file: &'static str,
+    /// It keeps the file for one system from vouching for the app of another.
+    first_line: &'static str,
+}
+
+const WINDOWS: Signed = Signed {
+    file: "Loomis-update.txt",
+    first_line: "loomis-update 1",
+};
+const PHONE: Signed = Signed {
+    file: "Loomis-phone-update.txt",
+    first_line: "loomis-phone-update 1",
+};
 const SIGNED_MAX: usize = 4 * 1024;
 /// No installer is this large; a wrong size must not fill the disk.
 const INSTALLER_MAX: u64 = 200 * 1024 * 1024;
@@ -84,7 +98,8 @@ pub enum Way {
     Install(Installer),
 }
 
-/// An installer as one of the trusted keys signed it. Only `signed` makes one.
+/// An installer, or an app file for phones, as one of the trusted keys signed it. Only `signed`
+/// makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installer {
     version: Version,
@@ -107,6 +122,15 @@ impl Installer {
 
     fn name(&self) -> String {
         format!("Loomis-Setup-{}.exe", self.version)
+    }
+
+    /// In 64 small hexadecimal digits.
+    pub fn sha256(&self) -> String {
+        let mut text = String::with_capacity(64);
+        for byte in self.sha256 {
+            let _ = write!(text, "{byte:02x}");
+        }
+        text
     }
 }
 
@@ -154,6 +178,7 @@ pub struct Updates {
     http: reqwest::Client,
     releases: String,
     keys: Vec<[u8; 32]>,
+    signed: Signed,
     running: Version,
     /// Whether an installer brings the next version; else it is got by hand from its page.
     installs: bool,
@@ -179,9 +204,20 @@ impl Updates {
             http,
             releases: releases.to_owned(),
             keys: keys.split(',').filter_map(public_key).collect(),
+            signed: WINDOWS,
             running,
             installs: cfg!(windows),
         })
+    }
+
+    /// The same releases for Android phones, which fetch `phone_file` themselves.
+    #[must_use]
+    pub fn for_phones(self) -> Self {
+        Self {
+            signed: PHONE,
+            installs: true,
+            ..self
+        }
     }
 
     pub fn running(&self) -> Version {
@@ -265,14 +301,14 @@ impl Updates {
         }
         let response = self
             .http
-            .get(self.file(version, SIGNED_FILE))
+            .get(self.file(version, self.signed.file))
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Err(UpdateError::Signature(version));
         }
         let text = short(answered(response)?).await?.unwrap_or_default();
-        let signed = signed(&text, &self.keys)
+        let signed = signed(&text, &self.keys, self.signed.first_line)
             // The signed file of another release does not vouch for this one.
             .filter(|(_, installer)| installer.version == version)
             .ok_or(UpdateError::Signature(version))?;
@@ -295,7 +331,7 @@ impl Updates {
             let small =
                 file.extension()? == "txt" && file.metadata().ok()?.len() <= SIGNED_MAX as u64;
             let text = small.then(|| fs::read(&file).ok()).flatten()?;
-            let (_, installer) = signed(&text, &self.keys)?;
+            let (_, installer) = signed(&text, &self.keys, self.signed.first_line)?;
             if installer.version <= self.running {
                 // What an installer that still ends holds on to, the next start deletes.
                 fs::remove_file(folder.join(installer.name())).ok();
@@ -454,7 +490,7 @@ fn verified(file: &Path, installer: &Installer) -> Result<File, UpdateError> {
 
 /// Reads a signed file: the server that version needs, and its installer. `None` unless one of
 /// `keys` signed everything above the last line, and it says all it must.
-fn signed(text: &[u8], keys: &[[u8; 32]]) -> Option<(Version, Installer)> {
+fn signed(text: &[u8], keys: &[[u8; 32]], first_line: &str) -> Option<(Version, Installer)> {
     let whole = std::str::from_utf8(text).ok()?;
     let (said, signature) = whole.trim_end().rsplit_once("\nsignature ")?;
     // The line break before the last line is signed too.
@@ -468,7 +504,7 @@ fn signed(text: &[u8], keys: &[[u8; 32]]) -> Option<(Version, Installer)> {
         return None;
     }
     let mut lines = said.lines();
-    if lines.next() != Some(SIGNED_FIRST_LINE) {
+    if lines.next() != Some(first_line) {
         return None;
     }
     let mut value = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
