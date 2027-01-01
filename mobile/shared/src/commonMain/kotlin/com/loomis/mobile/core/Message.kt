@@ -903,6 +903,10 @@ sealed interface TaskChange {
 @Serializable
 data class Looked(val running: String, val newer: Event.Update?)
 
+/** The app file of a newer version, as the makers of Loomis signed it: one of another [size] or [sha256] is not it. */
+@Serializable
+data class NewerFile(val address: String, val size: Long, val sha256: String)
+
 @Serializable
 data class Reply(
     val error: String? = null,
@@ -1176,7 +1180,7 @@ sealed interface Event {
 
     /** A newer Loomis is out, on [page]. */
     @Serializable
-    data class Update(val version: String, val page: String, val file: String, val asks: Boolean) : Event
+    data class Update(val version: String, val page: String, val file: NewerFile?, val asks: Boolean) : Event
 
     companion object {
         /** The data sits beside the tag, so the tag picks the shape. Null for an event this app does not know. */

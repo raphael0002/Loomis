@@ -44,6 +44,7 @@ class LoomisApplication : Application() {
     val loomis: Loomis by lazy { RustLoomis(this, ::browse, ::googleSheet, ::signInEnded).also(alerts::follow) }
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val updates by lazy { AppUpdates(this, scope) }
 
     /** Also while no window is there: a call goes on, and one can ring. Made on the main thread. */
     val calling: Calling by lazy {
