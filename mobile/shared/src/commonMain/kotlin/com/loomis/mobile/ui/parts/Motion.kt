@@ -78,7 +78,7 @@ private fun State<Float>.along(delay: Int, lasts: Int, easing: Easing = Glide): 
 @Composable
 internal fun entrance(lasts: Int, easing: Easing): () -> Float {
     val clock = LocalEntrance.current
-    return { clock.along(0, lasts, easing) }
+    return remember(clock, lasts, easing) { { clock.along(0, lasts, easing) } }
 }
 
 /** Fades in while it rises a little, what stands lower on the page a moment later. */

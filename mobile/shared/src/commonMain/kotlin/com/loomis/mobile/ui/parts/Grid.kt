@@ -21,6 +21,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,5 +150,7 @@ internal fun Counted(text: String, style: TextStyle, modifier: Modifier = Modifi
     val from = remember(text) { last.toList().also { last.clear(); last += figuresOf(text) } }
     val along = remember(text) { Animatable(if (text == first || still) 1f else 0f) }
     LaunchedEffect(along) { along.animateTo(1f, tween(450, easing = Glide)) }
-    Text(counting(from, text, if (from.isEmpty()) come() else along.value), modifier.semantics { contentDescription = text }, color, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    // The clock of the page goes on after the number has come, and is not followed any further.
+    val shown by remember(text, come) { derivedStateOf { counting(from, text, if (from.isEmpty()) come() else along.value) } }
+    Text(shown, modifier.semantics { contentDescription = text }, color, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
