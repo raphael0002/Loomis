@@ -29,6 +29,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,6 +154,10 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
                 fail("The download stopped. Check the connection, then try again.")
             } catch (_: SecurityException) {
                 fail("Android did not let Loomis install it.")
+            } catch (ended: CancellationException) {
+                throw ended
+            } catch (_: IllegalStateException) {
+                fail("Android could not take the update. Try again.")
             }
         }
     }
