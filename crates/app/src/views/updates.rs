@@ -41,7 +41,7 @@ type Shows = fn(&Workspace) -> bool;
 type Opens = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
 /// The pages besides a project's tasks: a name, whether it shows, and how it opens.
-const PAGES: [(&str, Shows, Opens); 15] = [
+const PAGES: [(&str, Shows, Opens); 16] = [
     (
         "home",
         |this| this.place() == Place::Home,
@@ -83,6 +83,11 @@ const PAGES: [(&str, Shows, Opens); 15] = [
         "github",
         |this| this.github.is_some(),
         Workspace::open_github,
+    ),
+    (
+        "subscriptions",
+        |this| this.subscriptions.is_some(),
+        Workspace::open_subscriptions,
     ),
     (
         "timesheet",
