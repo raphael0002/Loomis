@@ -9,6 +9,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build.VERSION
 import android.os.Build.VERSION_CODES
@@ -18,6 +19,7 @@ import com.loomis.mobile.core.NewerFile
 import com.loomis.mobile.core.Updates
 import com.loomis.mobile.core.Updating
 import com.loomis.mobile.core.changed
+import com.loomis.mobile.core.cutOff
 import com.loomis.mobile.core.fetchable
 import com.loomis.mobile.core.tooLarge
 import com.loomis.mobile.core.unfit
@@ -45,6 +47,7 @@ private class Refused(val why: String) : Exception(why)
 /** Brings a newer Loomis onto this phone: fetched into the app's own folder, checked there, and installed by Android once the person agrees. */
 internal class AppUpdates(private val app: LoomisApplication, private val scope: CoroutineScope) : Updates {
     override val state = MutableStateFlow<Updating>(Updating.No)
+    override val metered get() = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     private val folder = File(app.cacheDir, "updates")
     private val file = File(folder, "Loomis.apk")
     private val packages get() = app.packageManager
@@ -151,7 +154,7 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
             } catch (refused: Refused) {
                 fail(refused.why)
             } catch (_: IOException) {
-                fail("The download stopped. Check the connection, then try again.")
+                fail(withContext(Dispatchers.IO) { cutOff((wanted?.size ?: 0) - file.length(), app.cacheDir.usableSpace) })
             } catch (_: SecurityException) {
                 fail("Android did not let Loomis install it.")
             } catch (ended: CancellationException) {

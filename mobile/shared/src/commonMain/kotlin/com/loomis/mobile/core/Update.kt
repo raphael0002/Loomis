@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 /** What an app file says it is, or what the running app is. [signers] are the SHA-256 sums of the certificates that signed it. */
 class Build(val name: String, val code: Long, val signers: Set<String>)
 
+private const val NO_ROOM = "There is not enough room on the phone. Free some, then try again."
+
 /** No Loomis is larger; a wrong size must not fill the phone. */
 const val UPDATE_MAX: Long = 200L * 1024 * 1024
 
@@ -15,9 +17,12 @@ fun fetchable(address: String, tried: Boolean = false): Boolean =
 /** Why a file of [size] bytes is not fetched with [free] bytes left on the phone; null when it may be. Installing needs the room a second time. */
 fun tooLarge(size: Long, free: Long): String? = when {
     size > UPDATE_MAX -> "The file is larger than any Loomis, so it was not used."
-    size > 0 && size * 2 > free -> "There is not enough room on the phone. Free some, then try again."
+    size > 0 && size * 2 > free -> NO_ROOM
     else -> null
 }
+
+/** Why a download ended with [missing] bytes still to come and [free] bytes left on the phone. */
+fun cutOff(missing: Long, free: Long): String = if (free < missing) NO_ROOM else "The download stopped. Check the connection, then try again."
 
 /** Why a file of [size] bytes with the sum [sha256] is not the one that was [signed]; null when it is. */
 fun changed(size: Long, sha256: String, signed: NewerFile): String? =
@@ -59,6 +64,9 @@ sealed interface Updating {
 /** Fetches a newer app, checks it, and hands it to Android, which asks the person. Nothing is ever installed without that. */
 interface Updates {
     val state: StateFlow<Updating>
+
+    /** Whether the network in use counts what it carries, as mobile data does. */
+    val metered: Boolean
 
     /** Fetches [file] and checks it, unless Android has to allow this app to install first. */
     fun fetch(file: NewerFile)

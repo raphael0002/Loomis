@@ -278,7 +278,7 @@ private fun UpdateStep(step: Updating, file: NewerFile, close: () -> Unit) {
     val updates = LocalPhone.current.updates
     when (step) {
         Updating.No -> {
-            Told("Loomis fetches it and checks it, then Android asks you to install it. It takes the place of this version, and you stay signed in.")
+            Told("${weight(file.size, updates.metered)} Loomis checks it, then Android asks you to install it. You stay signed in.")
             MainButton("Update now", { updates.fetch(file) })
             WideButton("Later", close)
         }
@@ -304,6 +304,9 @@ private fun UpdateStep(step: Updating, file: NewerFile, close: () -> Unit) {
         }
     }
 }
+
+/** What fetching [size] bytes means for the person. */
+internal fun weight(size: Long, metered: Boolean): String = "It is ${fileSize(size)}${if (metered) " and uses your mobile data" else ""}."
 
 @Composable
 private fun Told(text: String) = Text(
