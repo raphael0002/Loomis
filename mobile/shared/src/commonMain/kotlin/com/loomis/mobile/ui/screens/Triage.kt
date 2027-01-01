@@ -4,24 +4,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,8 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +32,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TriageAction
 import com.loomis.mobile.core.TriageCall
-import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.Repeat
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Template
@@ -51,7 +41,6 @@ import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DaySheet
-import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
@@ -59,8 +48,8 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Notice
 import com.loomis.mobile.ui.parts.PanelRow
-import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -68,6 +57,8 @@ import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.SoftField
+import com.loomis.mobile.ui.parts.Swipe
+import com.loomis.mobile.ui.parts.Swiped
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
@@ -75,14 +66,15 @@ import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.planDay
-import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.SwipeGreen
+import com.loomis.mobile.ui.theme.SwipeRed
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
 
@@ -109,64 +101,59 @@ internal fun Actions.triage(task: Task, action: TriageAction) = send(
 
 /** What one page shows of a project's triage and templates. */
 @Composable
-private fun TriageFrame(project: String, title: String, about: String, content: LazyListScope.(TriageData) -> Unit, after: @Composable (TriageData) -> Unit = {}) {
+private fun TriageFrame(project: String, page: ProjectPage, content: LazyListScope.(TriageData) -> Unit, after: @Composable (TriageData) -> Unit = {}) {
     Watch(Screen.Triage(project))
     val open by LocalActions.current.loomis.openTriage.collectAsStateWithLifecycle()
     val data = open[project]
-    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead { if (data != null) ProjectName(data.project, Modifier.weight(1f)) }
-        OfflineBanner()
-        if (data == null) return@Column Skeleton()
-        Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
-                item("head") {
-                    Column(Modifier.padding(bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
-                        Text(title, Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-                        Quiet(about, size = 14.5f)
-                    }
-                }
-                content(data)
-            }
-        }
-    }
+    ProjectBody(project, page, data != null) { if (data != null) content(data) }
     if (data != null) after(data)
-}
-
-@Composable
-internal fun ProjectName(project: ProjectRef, modifier: Modifier) {
-    Row(modifier.padding(start = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-        ProjectMark(project)
-        Text(project.name, color = LoomisTheme.colors.text2, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
 }
 
 /** Tasks that wait for someone to say whether they belong in the project. */
 @Composable
-internal fun TriagePage(project: String) = TriageFrame(
-    project,
-    "Triage",
-    "New tasks wait here until someone accepts them. They stay out of the board and the lists.",
-    { data ->
-        if (data.waiting.isEmpty()) {
-            item("none") { Message(Icons.Check, "Nothing waits here", "Send a task here from the menu on its page.", Modifier.layoutOut(20.dp), LoomisTheme.colors.ok) }
-        }
-        items(data.waiting, key = { it.task.id }) { WaitingCard(it, moves()) }
-    },
-)
+internal fun TriagePage(project: String) = TriageFrame(project, ProjectPage.Triage, { data ->
+    if (data.waiting.isEmpty()) {
+        item("none") { Message(Icons.Check, "Nothing waits here", "New tasks can wait here until someone accepts them. Send one here from the menu on its page.", Modifier.layoutOut(16.dp), LoomisTheme.colors.ok) }
+        return@TriageFrame
+    }
+    val decides = data.waiting.any { it.canDecide }
+    item("about") {
+        val how = if (decides) "Swipe right to accept and left to decline, or tap to read first." else "They stay out of the board and the lists until someone accepts them."
+        Notice(Icons.Inbox, "New tasks wait here", how, LoomisTheme.colors.info, Modifier.arrives().padding(bottom = 22.dp))
+    }
+    itemsIndexed(data.waiting, key = { _, one -> one.task.id }) { at, one -> PanelRow(at, data.waiting.size, moves().arrives()) { WaitingRow(one) } }
+})
 
+/** A task that waits. Whoever decides swipes it, or presses a sign at its end. */
 @Composable
-private fun WaitingCard(one: Triaged, modifier: Modifier) {
+private fun WaitingRow(one: Triaged) {
     val go = LocalGo.current
+    val actions = LocalActions.current
+    val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
-    Column(
-        modifier.padding(bottom = 10.dp).arrives().fillMaxWidth().press({ go.task(one.task.id) }, Corners.Card, label = "Open")
-            .card().padding(16.dp),
-        Arrangement.spacedBy(3.dp),
+    val accept = { actions.triage(one.task, TriageAction.Accept) }
+    val decline = { actions.triage(one.task, TriageAction.Decline) }
+    Swiped(
+        right = if (one.canDecide) Swipe("Accept", SwipeGreen, Icons.Check, leaves = true, act = accept) else null,
+        left = if (one.canDecide) Swipe("Decline", SwipeRed, Icons.Close, leaves = true, act = decline) else null,
     ) {
-        Text(one.task.title, style = type(16.5f, Strong, -0.01f, 1.3f), maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Quiet(one.task.key, size = 13.5f)
-        if (one.canDecide) Decide(one.task, Modifier.padding(top = 9.dp))
+        Row(Modifier.fillMaxWidth().background(colors.card).parted(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).tap({ go.task(one.task.id) }, label = "Open").heightIn(min = 62.dp).padding(start = 14.dp, top = 10.dp, bottom = 10.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
+                Tile(Icons.Inbox, colors.info)
+                Column(Modifier.weight(1f)) {
+                    Text(one.task.title, style = type(15f, Medium, -0.005f, 1.33f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Quiet(one.task.key, size = 13f)
+                }
+            }
+            if (one.canDecide) {
+                IconAction(Icons.Close, "Decline ${one.task.title}", decline, size = 19.dp, tint = colors.bad.text)
+                IconAction(Icons.Check, "Accept ${one.task.title}", { haptics.confirm(); accept() }, Modifier.padding(end = 4.dp), 21.dp, colors.ok.text)
+            }
+        }
     }
 }
 
@@ -192,16 +179,17 @@ private sealed interface TemplateOver {
 @Composable
 internal fun TemplatesPage(project: String) {
     val sheets = remember { Sheets<TemplateOver>() }
-    TriageFrame(project, "Templates", "Start a task from a shape you use often, or have one made every few days.", { templates(it, sheets) }) { TemplateSheets(it, sheets) }
+    TriageFrame(project, ProjectPage.Templates, { templates(it, sheets) }) { TemplateSheets(it, sheets) }
 }
 
 private fun LazyListScope.templates(data: TriageData, sheets: Sheets<TemplateOver>) {
     if (data.templates.isEmpty()) {
         item("none") {
             val how = if (data.canMake) "Open a task like the ones you need, then choose Save as template from its menu." else "People who may add tasks to this project save them."
-            Message(Icons.Copy, "No templates yet", how, Modifier.layoutOut(20.dp))
+            Message(Icons.Copy, "No templates yet", how, Modifier.layoutOut(16.dp))
         }
     }
+    if (data.templates.isNotEmpty()) item("about") { Quiet("Start a task from a shape you use often, or have one made every few days.", Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp), 13.5f) }
     itemsIndexed(data.templates, key = { _, one -> one.id }) { at, template ->
         val act = data.canMake || data.canRepeat
         PanelRow(at, data.templates.size, moves()) {
@@ -209,14 +197,14 @@ private fun LazyListScope.templates(data: TriageData, sheets: Sheets<TemplateOve
         }
     }
     if (data.repeats.isEmpty()) return
-    item("repeats") { Heading("Repeating", Modifier.padding(top = 22.dp, bottom = 6.dp).then(moves()), data.repeats.size) }
-    items(data.repeats, key = { it.id }) { RepeatRow(it, data, moves()) { sheets.show(TemplateOver.Stop(it)) } }
+    item("repeats") { Heading("Repeating", moves().padding(start = 4.dp, top = 22.dp, bottom = 8.dp), data.repeats.size) }
+    itemsIndexed(data.repeats, key = { _, one -> one.id }) { at, repeat -> PanelRow(at, data.repeats.size, moves().arrives()) { RepeatRow(repeat, data) { sheets.show(TemplateOver.Stop(repeat)) } } }
 }
 
 @Composable
-private fun RepeatRow(repeat: Repeat, data: TriageData, modifier: Modifier, onStop: () -> Unit) {
-    Row(modifier.arrives().fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        Icon(Icons.Sprint, null, Modifier.size(22.dp), tint = LoomisTheme.colors.text2)
+private fun RepeatRow(repeat: Repeat, data: TriageData, onStop: () -> Unit) {
+    Row(Modifier.fillMaxWidth().parted().heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Tile(Icons.Sprint)
         Column(Modifier.weight(1f)) {
             Text(repeat.name ?: "Removed template", style = type(16f, Medium, -0.01f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Quiet(repeat.words(data.today), size = 13.5f)
