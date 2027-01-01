@@ -62,8 +62,13 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
     @Volatile
     private var line: HttpURLConnection? = null
 
+    /** Android may end the app when a person allows it to install, and what was fetched would be gone: so that comes first. */
     override fun fetch(file: NewerFile) = start {
         wanted = file
+        if (!packages.canRequestPackageInstalls()) {
+            state.value = Updating.NeedsLeave
+            return@start
+        }
         state.value = Updating.Fetching(0, file.size)
         withContext(Dispatchers.IO) { download(file) }
         state.value = Updating.Checking
@@ -97,7 +102,8 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
 
     /** The person is in the app again, maybe from allowing it. */
     fun back() {
-        if (state.value == Updating.NeedsLeave && packages.canRequestPackageInstalls()) install()
+        if (state.value != Updating.NeedsLeave || !packages.canRequestPackageInstalls()) return
+        if (file.exists()) install() else wanted?.let(::fetch)
     }
 
     override fun stop() {

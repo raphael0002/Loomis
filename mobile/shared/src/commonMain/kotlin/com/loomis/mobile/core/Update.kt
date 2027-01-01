@@ -60,7 +60,7 @@ sealed interface Updating {
 interface Updates {
     val state: StateFlow<Updating>
 
-    /** Fetches [file] and checks it. */
+    /** Fetches [file] and checks it, unless Android has to allow this app to install first. */
     fun fetch(file: NewerFile)
 
     /** Checks what was fetched once more and hands it to Android, unless that has to allow it first. */
