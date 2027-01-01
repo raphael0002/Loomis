@@ -66,9 +66,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Screen
@@ -620,7 +617,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
     } }
 
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = changed()) { stopEdit(go::back) }
+    AsksFirst(changed(), ::stopEdit)
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
         PageHead(line = true, onBack = { stopEdit(go::back) }, end = {
             if (thread == null && data != null) {

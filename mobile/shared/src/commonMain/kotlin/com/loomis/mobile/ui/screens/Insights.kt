@@ -281,7 +281,7 @@ internal fun Spending.words(today: Int): List<String> {
     return listOfNotNull(plan, end)
 }
 
-private val STATUSES = listOf("Done", "In progress", "To do")
+private val STATUSES = listOf("Done in these weeks", "In progress", "To do")
 
 /** One column for each week: finished at the bottom, then in progress, then to do. */
 @Composable
