@@ -12,13 +12,13 @@ use std::{
 use client::{
     Asked, Auth, AuthError, Cache, CacheError, Config, Connection, Ended, Engine, GitHub,
     HOSTED_SERVER, InsightsOf, LastSession, OUTBOX_MAX, Rejection, Seal, Sheet, Status, TokenStore,
-    Trouble, Updates, UploadError, Way, address, asks_now, cache_path, caches_of, forget,
-    keep_fresh, keep_put_off, put_off,
+    Trouble, UpdateError, Updates, UploadError, Way, address, asks_now, cache_path, caches_of,
+    forget, keep_fresh, keep_put_off, put_off,
 };
 use domain::{
     AttachmentId, ChannelId, ChannelKind, ChosenStatus, MessageId, PictureId, ProjectId,
-    QUICK_STATUS, STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UserId, WORKSPACE_LOOKS,
-    WorkspaceId, can_run_workspace, workspace_look,
+    QUICK_STATUS, STATUS_TEXT_MAX, Show, TYPING_MS, UPDATE_LOOK_EVERY, UPDATE_LOOK_SOON, UserId,
+    WORKSPACE_LOOKS, WorkspaceId, can_run_workspace, workspace_look,
 };
 use protocol::{
     CallAction, EmailChoices, Here, InviteLinkChange, JoinVoice, Made, Me, MessageScope,
@@ -140,6 +140,7 @@ impl App {
             choosing: None,
             updates: None,
             looked: None,
+            looks_after: UPDATE_LOOK_EVERY,
             hub: github::Hub::default(),
         };
         std::thread::Builder::new()
@@ -227,6 +228,8 @@ enum Mail {
     /// Something on a screen may have changed.
     Changed,
     Updates(Updates),
+    /// A new version is out, and its file for phones still to come.
+    UpdateSoon,
     GitHub(GitHub),
     /// The numbers say which sign-in or session it is about: one given up is ignored.
     SignedIn(u64, i64, Result<Box<SignedIn>, String>),
@@ -350,6 +353,8 @@ struct Desk {
     updates: Option<Updates>,
     /// When it last looked for a newer version. After a failure it tries again the next day.
     looked: Option<SystemTime>,
+    /// How long after that it looks by itself again.
+    looks_after: Duration,
     hub: github::Hub,
 }
 
@@ -383,7 +388,7 @@ impl Desk {
             return;
         }
         let looked = self.looked.and_then(|looked| looked.elapsed().ok());
-        if self.away || looked.is_some_and(|ago| ago < UPDATE_LOOK_EVERY) {
+        if self.away || looked.is_some_and(|ago| ago < self.looks_after) {
             return;
         }
         self.look_for_update(None);
@@ -399,6 +404,7 @@ impl Desk {
             return;
         };
         self.looked = Some(SystemTime::now());
+        self.looks_after = UPDATE_LOOK_EVERY;
         let (updates, server) = (updates.clone(), account.site.server.clone());
         let (host, mail) = (Arc::clone(&self.host), self.mail.clone());
         let later = put_off(&self.dir);
@@ -429,6 +435,9 @@ impl Desk {
             {
                 host.event(&event);
             }
+            if matches!(found, Err(UpdateError::NotYet(_))) {
+                let _ = mail.send(Mail::UpdateSoon);
+            }
             let Some(id) = id else {
                 return;
             };
@@ -441,7 +450,7 @@ impl Desk {
                     running: updates.running().to_string(),
                     newer,
                 }),
-                Err(_) => Err("Loomis could not look. Check your connection and try again.".into()),
+                Err(error) => Err(not_found(&error)),
             };
             let _ = mail.send(Mail::Answer(id, answer));
         });
@@ -476,6 +485,7 @@ impl Desk {
             Mail::SoFar(id, percent) => self.so_far(id, percent),
             Mail::Uploaded(id, sent) => self.uploaded(id, sent),
             Mail::Updates(updates) => self.updates = Some(updates),
+            Mail::UpdateSoon => self.looks_after = UPDATE_LOOK_SOON,
             Mail::Changed => {
                 self.notices();
                 self.run_hooks();
@@ -2002,6 +2012,19 @@ fn refusal(refused: &Rejection) -> &'static str {
         RejectCode::Invalid | RejectCode::Unknown => {
             "The server could not accept that change. It was undone."
         }
+    }
+}
+
+/// Why a look for a newer version came to nothing.
+fn not_found(error: &UpdateError) -> String {
+    match error {
+        UpdateError::NotYet(version) => {
+            format!("Loomis {version} is out, but not for phones yet. Try again in an hour.")
+        }
+        UpdateError::Signature(version) => format!(
+            "Loomis {version} is out, but it is not signed with a key this Loomis knows. Nothing was installed."
+        ),
+        _ => "Loomis could not look. Check your connection and try again.".into(),
     }
 }
 

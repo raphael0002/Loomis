@@ -196,7 +196,8 @@ pub use time::{
 };
 pub use timeline::{Facts, IssueNow, Rewind, Was, longest_in_status, rewind, time_in_status};
 pub use update::{
-    UPDATE_LOOK_EVERY, UpdateStep, Version, asks_about_update, server_matters, update_step,
+    UPDATE_LOOK_EVERY, UPDATE_LOOK_SOON, UpdateStep, Version, asks_about_update, server_matters,
+    update_step,
 };
 pub use view::{
     FILTER_MAX, Facets, Filter, Grouping, Layout, Order, Ranked, VIEW_NAME_MAX, VIEWS_MAX,
