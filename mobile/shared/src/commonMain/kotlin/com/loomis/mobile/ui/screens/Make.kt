@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -20,8 +22,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
@@ -61,6 +65,9 @@ import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.target
 import com.loomis.mobile.ui.parts.weekday
 import com.loomis.mobile.ui.theme.LocalHaptics
+import com.loomis.mobile.ui.theme.LoomisTheme
+import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.type
 import kotlin.math.min
 import kotlinx.serialization.Serializable
 
@@ -194,10 +201,16 @@ internal fun dueDays(today: Int): List<Pair<Int?, String>> {
     return listOf(null to "No date", today to "Today", today + 1 to "Tomorrow", monday to "Monday", today + 7 to "In a week").distinctBy { it.first }
 }
 
-/** What a new task has, and the way to change it. */
+/** What a new task has, and the way to change it, when there is one. */
 @Composable
-private fun Choice(name: String, value: String, onClick: (() -> Unit)?, mark: @Composable () -> Unit) =
-    ChipButton(value, false, { onClick?.invoke() }, Modifier.semantics { contentDescription = "$name, $value" }, mark = mark)
+private fun Choice(name: String, value: String, onClick: (() -> Unit)?, mark: @Composable () -> Unit) {
+    val said = "$name, $value"
+    if (onClick != null) return ChipButton(value, false, onClick, Modifier.semantics { contentDescription = said }, mark = mark)
+    Row(Modifier.clearAndSetSemantics { contentDescription = said }.heightIn(min = 48.dp).padding(start = 2.dp, end = 6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        mark()
+        Text(value, color = LoomisTheme.colors.text2, style = type(13.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 @Composable
 private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit) {
