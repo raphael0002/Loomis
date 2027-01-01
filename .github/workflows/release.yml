@@ -11,7 +11,8 @@ name: release
 # The repository variable LOOMIS_SERVER_URL, if set, replaces the hosted server the app starts with.
 # Apps update themselves only with both of these (ADR 0014): the variable LOOMIS_UPDATE_KEYS, the
 # public keys the app trusts with a comma between them, and the secret LOOMIS_UPDATE_KEY, the private
-# half of one. Without them the app tells about a new version and opens the Releases page.
+# half of one; installer/update-keys.sh makes them. Without them the app tells about a new version and
+# opens the Releases page.
 # A change to how the Mac app is packed builds, installs and starts that one before it is merged, and
 # releases nothing.
 on:
