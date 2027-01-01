@@ -63,7 +63,6 @@ import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Counted
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.DayTile
-import com.loomis.mobile.ui.parts.Donut
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
@@ -83,7 +82,6 @@ import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
-import com.loomis.mobile.ui.parts.SliceRows
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TextAction
@@ -284,12 +282,9 @@ private fun Went(week: TimeWeek, modifier: Modifier) {
         val project = some.first().project
         Wedge(project.name, colors.chosen(project.color), minutes.toLong(), hm(minutes))
     }.sortedByDescending { it.value }
-    Column(modifier.fillMaxWidth().card().padding(14.dp), Arrangement.spacedBy(12.dp)) {
-        Heading("Where the week went")
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Donut(wedges) { Counted(hm(week.total), type(17f, Strong, -0.02f, figures = true)) }
-            SliceRows(wedges, Modifier.weight(1f))
-        }
+    Column(modifier, Arrangement.spacedBy(10.dp)) {
+        Heading("Where the week went", Modifier.padding(start = 4.dp))
+        RingCard(wedges, hm(week.total), "in all")
     }
 }
 

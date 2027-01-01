@@ -25,9 +25,7 @@ import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Lasts
 import com.loomis.mobile.ui.model.ProjectData
 import com.loomis.mobile.ui.model.StatusCategory
-import com.loomis.mobile.ui.parts.Donut
 import com.loomis.mobile.ui.parts.Entering
-import com.loomis.mobile.ui.parts.Figure
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
@@ -36,9 +34,7 @@ import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Number
 import com.loomis.mobile.ui.parts.NumberGrid
 import com.loomis.mobile.ui.parts.PanelRow
-import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheets
-import com.loomis.mobile.ui.parts.SliceRows
 import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
@@ -136,17 +132,9 @@ private fun standing(data: ProjectData): List<Number> {
 private fun States(data: ProjectData, modifier: Modifier) {
     val full = data.columns.filter { it.tasks.isNotEmpty() }
     val wedges = full.map { Wedge(it.state.name, it.state.tone().mark, it.tasks.size.toLong(), "${it.tasks.size}") }
-    Column(modifier.card().padding(14.dp), Arrangement.spacedBy(12.dp)) {
-        Heading("Tasks by status")
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Donut(wedges) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Figure("${wedges.sumOf { it.value }}")
-                    Quiet("tasks", size = 12.5f)
-                }
-            }
-            SliceRows(wedges, Modifier.weight(1f))
-        }
+    Column(modifier, Arrangement.spacedBy(10.dp)) {
+        Heading("Tasks by status", Modifier.padding(start = 4.dp))
+        RingCard(wedges, "${wedges.sumOf { it.value }}", "tasks")
     }
 }
 
