@@ -1,8 +1,10 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -13,7 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Text
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,10 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
@@ -34,9 +34,11 @@ import com.loomis.mobile.ui.model.Invited
 import com.loomis.mobile.ui.model.Member
 import com.loomis.mobile.ui.model.PeopleData
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DAY_MS
 import com.loomis.mobile.ui.parts.Entering
+import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
@@ -44,12 +46,10 @@ import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
-import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
-import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.count
@@ -57,9 +57,6 @@ import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Strong
-import com.loomis.mobile.ui.theme.type
-import kotlinx.coroutines.flow.map
 
 private sealed interface PeopleOver {
     data class Asked(val who: Invited) : PeopleOver
@@ -96,7 +93,7 @@ internal fun PeoplePage() {
     val sheets = remember { Sheets<PeopleOver>() }
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead(end = { if (data?.inviting != null) TextAction("Invite", { go.open(Over.InvitePeople) }, size = 15f) }) { Spacer(Modifier.weight(1f)) }
+        PageHead(end = { if (data?.inviting != null) IconAction(Icons.Invite, "Invite people", { go.open(Over.InvitePeople) }) }) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
         val shown = data ?: return@Column Skeleton()
         Entering {
@@ -124,13 +121,15 @@ private fun PeopleHead(data: PeopleData, listed: Listed, onList: (Listed) -> Uni
     val go = LocalGo.current
     val sizes = mapOf(Listed.Active to data.members.size, Listed.Invited to data.invitations.size, Listed.Suspended to data.suspended.size)
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
-        Text("People", Modifier.padding(bottom = 6.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
+        SetupTitle("People", null)
         Panel(null) {
             SheetRow("Roles", "What each role can see and do", mark = { Tile(Icons.Shield) }, onClick = go::roles)
             if (data.inviting != null) SheetRow("Invite link", "For everyone with an address at your company", mark = { Tile(Icons.Link) }) { go.open(Over.InviteLink) }
         }
         if (data.sorted) {
-            Segments(Listed.entries.map { it to "${it.title} ${sizes[it]}" }, listed, onList, Modifier.padding(top = 14.dp))
+            Row(Modifier.padding(top = 14.dp).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+                Listed.entries.forEach { ChipButton(it.title, it == listed, { onList(it) }, count = sizes[it]) }
+            }
         }
     }
 }

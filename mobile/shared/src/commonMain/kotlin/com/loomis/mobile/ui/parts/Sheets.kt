@@ -547,13 +547,19 @@ internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit
 /** The two ways out of a question about something that is hard to take back. */
 @Composable
 internal fun Harsh(yes: String, onYes: () -> Unit, onNo: () -> Unit, no: String = "Cancel", enabled: Boolean = true) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    val colors = LoomisTheme.colors
     MainButton(no, onNo)
+    RedButton(yes, enabled, onYes)
+}
+
+/** A wide button for what is hard to take back. */
+@Composable
+internal fun RedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = LoomisTheme.colors
     Box(
-        Modifier.fillMaxWidth().press(onYes, round(16), enabled).alpha(if (enabled) 1f else 0.4f)
+        Modifier.fillMaxWidth().press(onClick, round(16), enabled).alpha(if (enabled) 1f else 0.4f)
             .background(colors.bad.fill, round(16)).heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         Alignment.Center,
-    ) { Text(yes, color = colors.bad.text, style = type(15.5f, Strong), textAlign = TextAlign.Center) }
+    ) { Text(text, color = colors.bad.text, style = type(15.5f, Strong), textAlign = TextAlign.Center) }
 }
 
 /** A sheet to write on. Closed with something [unsaved], it asks before the words are lost, and comes back with them on a no. */

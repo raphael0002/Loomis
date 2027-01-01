@@ -1,6 +1,5 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -32,10 +31,10 @@ import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -198,18 +197,17 @@ private fun DomainsSheet(now: List<String>, onClosed: () -> Unit) {
             }
             LaunchedEffect(Unit) { if (now.isEmpty()) focus.requestFocus() }
             Form({ MainButton("Save", { save(words.trim()) }, enabled = !busy) }) {
-                Plain(
+                Named(
+                    "Domains",
                     words,
                     {
                         words = it
                         wrong = null
                     },
                     "acme.com, acme.org",
-                    type(22f),
-                    Modifier.fillMaxWidth().focusRequester(focus),
-                    KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-                    { save(words.trim()) },
-                    "Domains",
+                    Modifier.focusRequester(focus),
+                    keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    onDone = { save(words.trim()) },
                 )
                 wrong?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, LoomisTheme.colors.bad.text, style = type(14f, Medium)) }
                 Quiet("Only people with an address at these domains get in. Split them with commas or spaces. With none, every address gets in.")

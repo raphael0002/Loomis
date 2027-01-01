@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -18,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,10 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.NavigationEventInfo
@@ -44,31 +40,28 @@ import com.loomis.mobile.ui.model.Right
 import com.loomis.mobile.ui.model.Role
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
+import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.SheetRow
-import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tile
+import com.loomis.mobile.ui.parts.Title
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.held
 import com.loomis.mobile.ui.parts.jsonSaver
-import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.words
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Strong
-import com.loomis.mobile.ui.theme.type
-import kotlin.math.min
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
@@ -140,12 +133,12 @@ internal fun RolesPage() {
     var starting by remember { mutableStateOf(false) }
     val from = data?.roles.orEmpty().filter { it.canCopy }
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead(end = { if (from.isNotEmpty()) TextAction("New", { starting = true }, size = 15f) }) { Spacer(Modifier.weight(1f)) }
+        PageHead(end = { if (from.isNotEmpty()) IconAction(Icons.Plus, "New role", { starting = true }) }) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
         val shown = data ?: return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text("Roles", Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("title") { SetupTitle("Roles", "What each group of people may do") }
                 itemsIndexed(shown.roles, { _, role -> role.id }) { at, role ->
                     val held = if (role.holders.isEmpty()) "Nobody has it" else count(role.holders.size, "person", "people")
                     PanelRow(at, shown.roles.size, moves()) {
@@ -240,11 +233,11 @@ private fun RoleForm(role: Role, new: Boolean) {
 @Composable
 private fun RoleHead(role: Role, new: Boolean, draft: RoleDraft, onChange: (RoleDraft) -> Unit) {
     if (new || (role.canEdit && role.custom)) {
-        Plain(draft.name, { onChange(draft.copy(name = it.replace('\n', ' '))) }, "Role name", type(24f, Strong, -0.025f, 1.2f), Modifier.padding(vertical = 8.dp))
-        Plain(draft.about, { onChange(draft.copy(about = it.replace('\n', ' '))) }, "What the role is for", type(15f, line = 1.45f), Modifier.heightIn(min = 48.dp))
+        Title(if (new) "New role" else role.name, Modifier.padding(start = 4.dp, bottom = 14.dp))
+        Named("Name", draft.name, { onChange(draft.copy(name = it.replace('\n', ' '))) }, "Contractor")
+        Named("What is it for?", draft.about, { onChange(draft.copy(about = it.replace('\n', ' '))) }, "People from outside who log time", Modifier.padding(top = 14.dp))
     } else {
-        Text(role.name, Modifier.semantics { heading() }, style = type(24f, Strong, -0.025f, 1.2f))
-        Quiet(if (role.canEdit) role.about else "${role.about} You can’t change this role.".trim(), Modifier.padding(top = 4.dp), 15f)
+        SetupTitle(role.name, if (role.canEdit) role.about else "${role.about} You can’t change this role.".trim())
     }
     if (!new) {
         val names = role.holders.take(3).joinToString { it.name }
