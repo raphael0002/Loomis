@@ -28,6 +28,17 @@ pub struct SubscriptionsData {
 pub struct Cost {
     pub month: String,
     pub year: String,
+    /// What each kind is of it, the dearest first.
+    pub kinds: Vec<KindCost>,
+}
+
+/// What the active ones of a kind cost together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindCost {
+    pub kind: SubscriptionKind,
+    /// A month of them, in minor units, for a chart.
+    pub month: i64,
+    pub shown: String,
 }
 
 /// Where a subscription stands, in the order the page lists them.

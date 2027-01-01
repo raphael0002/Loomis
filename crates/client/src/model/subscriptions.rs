@@ -1,8 +1,8 @@
 //! What a project pays for again and again, as the UI reads and changes it. Like all money, only
 //! finance members have these rows.
 use domain::{
-    Day, ProjectId, Renewed, SubscriptionCost, SubscriptionId, SubscriptionState, renew,
-    subscription_costs, unrenew,
+    Day, ProjectId, Renewed, SubscriptionCost, SubscriptionId, SubscriptionKind, SubscriptionState,
+    renew, subscription_costs, unrenew,
 };
 use protocol::{Assignee, Op, RenewalNoticeRow, Set, SubscriptionPatch, SubscriptionRow};
 
@@ -33,10 +33,23 @@ impl Model {
 
     /// What `project`'s active ones cost, for each currency.
     pub fn subscription_costs(&self, project: ProjectId) -> Vec<SubscriptionCost> {
-        subscription_costs(self.subscriptions(project).into_iter().filter_map(|paid| {
-            let amount = domain::Money::new(paid.amount_minor, paid.currency.parse().ok()?);
-            Some((paid.state, amount, paid.cadence))
-        }))
+        costs(self.subscriptions(project))
+    }
+
+    /// The same for each kind of them that costs something, the dearest first.
+    pub fn subscription_kinds(
+        &self,
+        project: ProjectId,
+    ) -> Vec<(SubscriptionKind, SubscriptionCost)> {
+        let paid = self.subscriptions(project);
+        let mut kinds: Vec<_> = (SubscriptionKind::ALL.into_iter())
+            .flat_map(|kind| {
+                let paid = paid.iter().copied().filter(|paid| paid.kind == kind);
+                costs(paid).into_iter().map(move |cost| (kind, cost))
+            })
+            .collect();
+        kinds.sort_by_key(|(_, cost)| std::cmp::Reverse(cost.month.minor()));
+        kinds
     }
 
     /// The day `project`'s next renewal is on, late ones too.
@@ -151,6 +164,13 @@ pub(super) fn apply_op(rows: &mut Rows, op: &Op) {
         }
         _ => {}
     }
+}
+
+fn costs<'a>(paid: impl IntoIterator<Item = &'a SubscriptionRow>) -> Vec<SubscriptionCost> {
+    subscription_costs(paid.into_iter().filter_map(|paid| {
+        let amount = domain::Money::new(paid.amount_minor, paid.currency.parse().ok()?);
+        Some((paid.state, amount, paid.cadence))
+    }))
 }
 
 #[cfg(test)]

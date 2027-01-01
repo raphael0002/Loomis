@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Screen
+import com.loomis.mobile.ui.model.ProjectCard
 import com.loomis.mobile.ui.model.Reach
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Dot
@@ -76,13 +77,20 @@ internal enum class ProjectPage(val title: String, val icon: ImageVector, val ab
     Documents("Documents", Icons.Folder, about = true),
     Insights("Insights", Icons.Insights, about = true),
     Budget("Budget", Icons.Coins, about = true),
+    Subscriptions("Subscriptions", Icons.Refresh, about = true),
     GitHub("GitHub", Icons.GitHub, about = true),
     Templates("Templates", Icons.Templates, about = true),
     Settings("Settings", Icons.Settings, about = true),
 }
 
-/** Those that open for this person: the [budget] only for who may see it. */
-internal fun pagesOf(budget: Boolean) = ProjectPage.entries.filter { budget || it != ProjectPage.Budget }
+/** Those of a project that open for this person: what is about money only for who may see it. */
+internal fun pagesOf(card: ProjectCard?) = ProjectPage.entries.filter {
+    when (it) {
+        ProjectPage.Budget -> card?.budget == true
+        ProjectPage.Subscriptions -> card?.subscriptions == true
+        else -> true
+    }
+}
 
 internal fun Go.page(page: ProjectPage, project: String) = when (page) {
     ProjectPage.Overview -> project(project, TaskView.Overview)
@@ -96,6 +104,7 @@ internal fun Go.page(page: ProjectPage, project: String) = when (page) {
     ProjectPage.Documents -> documents(project)
     ProjectPage.Insights -> insights(project)
     ProjectPage.Budget -> budget(project)
+    ProjectPage.Subscriptions -> subscriptions(project)
     ProjectPage.GitHub -> github(project)
     ProjectPage.Templates -> templates(project)
     ProjectPage.Settings -> settings(project)
@@ -137,7 +146,7 @@ internal fun ProjectHead(id: String, page: ProjectPage, onBack: () -> Unit = Loc
             }
         }
         OfflineBanner()
-        PageStrip(id, page, card?.budget == true)
+        PageStrip(id, page, card)
     }
     if (changing) {
         Picker("Which project?", projects.map { Option(it.project.id, it.project.name) { Box(Modifier.width(28.dp), Alignment.Center) { ProjectMark(it.project) } } }, setOf(id), { if (it != id) go.turn(page, it) }, { changing = false })
@@ -167,10 +176,10 @@ internal fun ProjectBody(
 
 /** The pages of a project side by side. The one that is open is in view, and the button at the end has them all. */
 @Composable
-private fun PageStrip(project: String, page: ProjectPage, budget: Boolean) {
+private fun PageStrip(project: String, page: ProjectPage, card: ProjectCard?) {
     val go = LocalGo.current
     val colors = LoomisTheme.colors
-    val pages = remember(budget) { pagesOf(budget) }
+    val pages = remember(card?.budget, card?.subscriptions) { pagesOf(card) }
     val late = late(project)
     val list = rememberLazyListState((pages.indexOf(page) - 1).coerceAtLeast(0))
     LaunchedEffect(page) { list.animateScrollToItem((pages.indexOf(page) - 1).coerceAtLeast(0)) }
@@ -188,16 +197,16 @@ private fun PageStrip(project: String, page: ProjectPage, budget: Boolean) {
             if (late) Dot(colors.bad.mark, Modifier.align(Alignment.TopEnd).padding(3.dp), 9.dp)
         }
     }
-    if (all) Sheet("All pages", { all = false }) { close -> SheetRows { Box(Modifier.padding(horizontal = 6.dp)) { PageGrid(project, page, budget, close) } } }
+    if (all) Sheet("All pages", { all = false }) { close -> SheetRows { Box(Modifier.padding(horizontal = 6.dp)) { PageGrid(project, page, card, close) } } }
 }
 
 /** The pages of a project as signs with their names, which go when one is chosen. */
 @Composable
-internal fun PageGrid(project: String, at: ProjectPage?, budget: Boolean, close: () -> Unit) {
+internal fun PageGrid(project: String, at: ProjectPage?, card: ProjectCard?, close: () -> Unit) {
     val go = LocalGo.current
     val late = late(project)
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        pagesOf(budget).groupBy { it.about }.forEach { (about, pages) ->
+        pagesOf(card).groupBy { it.about }.forEach { (about, pages) ->
             Heading(if (about) "The project" else "Its tasks", Modifier.padding(start = 4.dp))
             SignGrid(pages.map { page ->
                 GridSign(page.icon, page.title, lit = page == at, warns = late && page == ProjectPage.Plans) {

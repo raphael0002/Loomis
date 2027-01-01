@@ -101,7 +101,7 @@ private fun Overview(project: String) {
             val whole = data.showing.on == 0 && data.showing.period == null
             if (whole && data.columns.any { it.tasks.isNotEmpty() }) item("states") { States(data, Modifier.arrives().padding(bottom = 24.dp)) }
             working(data, go)
-            item("pages") { Box(Modifier.arrives()) { PageGrid(project, ProjectPage.Overview, data.card.budget) {} } }
+            item("pages") { Box(Modifier.arrives()) { PageGrid(project, ProjectPage.Overview, data.card) {} } }
         }
     }
 }

@@ -334,7 +334,7 @@ internal fun ProjectFacts(project: ProjectRef, onClosed: () -> Unit) {
                     standing.target?.let { FactRow("Target date", shortDay(it, here.today), null) { FactSign(Icons.Calendar) } }
                 }
             }
-            Box(Modifier.padding(horizontal = 10.dp, vertical = 22.dp)) { PageGrid(project.id, null, open[project.id]?.card?.budget == true, close) }
+            Box(Modifier.padding(horizontal = 10.dp, vertical = 22.dp)) { PageGrid(project.id, null, open[project.id]?.card, close) }
         }
     }
 }

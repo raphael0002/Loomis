@@ -46,6 +46,7 @@ import com.loomis.mobile.ui.parts.NumberGrid
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.TextAction
@@ -80,6 +81,7 @@ internal fun BudgetPage(project: String) {
         if (weeks != null && weeks.weeks.isNotEmpty() && weeks.burns.isNotEmpty()) item("weeks") { Burns(weeks.burns, weeks, Modifier.arrives().padding(top = 22.dp)) }
         if (data.money == null) return@ProjectBody
         item("billing") { BillingPart(data) { sheets.show(BudgetOver.Billing) } }
+        item("subscriptions") { AgainAndAgain(project) }
         expenses(data, sheets, all) { all = true }
         rates(data, sheets)
     }
@@ -210,6 +212,15 @@ private fun BillingPart(data: BudgetData, onChange: () -> Unit) {
             }
         }
         data.unbilled?.let { Quiet("$it of billable time has no billed rate, so it earns nothing.", Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp), 13f, LoomisTheme.colors.warn.text) }
+    }
+}
+
+/** The way to what the project pays for without anybody writing it down each time. */
+@Composable
+private fun AgainAndAgain(project: String) {
+    val go = LocalGo.current
+    Panel(null, Modifier.arrives().padding(top = 12.dp)) {
+        SheetRow("Subscriptions", "Domains, hosting and software, and when they renew", mark = { Tile(Icons.Refresh) }) { go.subscriptions(project) }
     }
 }
 

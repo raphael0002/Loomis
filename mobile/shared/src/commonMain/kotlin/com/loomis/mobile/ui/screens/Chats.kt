@@ -147,7 +147,7 @@ internal fun InboxItem.open(go: Go, actions: Actions) {
     when {
         message != null -> go.chat(message.channel, message.thread, message.message)
         task != null -> go.task(task.id)
-        renewal != null -> go.budget(renewal.project.id)
+        renewal != null -> go.subscriptions(renewal.project.id)
         kind == InboxKind.Unknown -> Unit
         kind == InboxKind.WeekSent -> go.spot(Spot.Approvals)
         else -> go.spot(Spot.Timesheet, week?.monday)

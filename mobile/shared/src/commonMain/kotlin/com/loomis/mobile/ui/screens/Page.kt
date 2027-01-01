@@ -219,6 +219,9 @@ internal interface Go {
     /** What a project may cost and costs, for people who may see money. */
     fun budget(project: String)
 
+    /** What a project pays for again and again, for people who may see money. */
+    fun subscriptions(project: String)
+
     /** What an hour of everyone costs, for those who set it. */
     fun rates()
 

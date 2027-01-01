@@ -52,7 +52,7 @@ internal fun MoreScreen(place: Place) {
             item("project") {
                 Column(Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 26.dp), Arrangement.spacedBy(14.dp)) {
                     WhichProject(projects, card) { place.project = it }
-                    PageGrid(card.project.id, null, card.budget) {}
+                    PageGrid(card.project.id, null, card) {}
                 }
             }
         }

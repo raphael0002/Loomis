@@ -4,7 +4,7 @@ use protocol::{RenewalNoticeRow, SubscriptionRow};
 
 use super::{View, money::amount, project_ref};
 use crate::message::{
-    Amount, Cost, Due, InboxItem, InboxKind, Paid, Person, RenewalRef, SubscriptionsData,
+    Amount, Cost, Due, InboxItem, InboxKind, KindCost, Paid, Person, RenewalRef, SubscriptionsData,
 };
 
 impl View<'_> {
@@ -28,6 +28,16 @@ impl View<'_> {
         // Within a group they stay as the model lists them.
         all.sort_by_key(|paid| paid.due);
         let costs = self.model.subscription_costs(id).into_iter();
+        let kinds = self.model.subscription_kinds(id);
+        let kinds = |currency| {
+            let of = kinds.iter().filter(move |(_, cost)| cost.month.currency() == currency);
+            of.map(|(kind, cost)| KindCost {
+                kind: *kind,
+                month: cost.month.minor(),
+                shown: cost.month.short(),
+            })
+            .collect()
+        };
         Some(SubscriptionsData {
             today: self.today,
             project: project_ref(row),
@@ -36,6 +46,7 @@ impl View<'_> {
                 .map(|cost| Cost {
                     month: cost.month.short(),
                     year: cost.year.short(),
+                    kinds: kinds(cost.month.currency()),
                 })
                 .collect(),
             next: self.model.next_renewal(id),
