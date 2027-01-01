@@ -1,5 +1,6 @@
 package com.loomis.mobile.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -163,7 +164,7 @@ private fun PaidRow(paid: Subscription, data: SubscriptionsData, onOpen: () -> U
     val renew = if (data.canChange && paid.renewable && paid.due != Renews.Later) Swipe("Renewed", SwipeGreen, Icons.Check) { actions.renew(paid) } else null
     Swiped(renew, null) {
         Row(
-            Modifier.fillMaxWidth().tap(onOpen).semantics(mergeDescendants = true) { }.parted().heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 9.dp),
+            Modifier.fillMaxWidth().background(colors.card).tap(onOpen).semantics(mergeDescendants = true) { }.parted().heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 9.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
         ) {
