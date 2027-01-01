@@ -628,6 +628,18 @@ fn when(one: &Paid, page: &PageColors) -> (String, String, Rgba) {
     }
 }
 
+/// A figure at the right of a row, with a smaller one under it.
+fn two_lines(over: String, ink: Rgba, under: String, faint: Rgba) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(2.))
+        .child(div().text_size(px(13.5)).text_color(ink).child(over))
+        .child(div().text_size(px(12.5)).text_color(faint).child(under))
+}
+
 /// A row: a press opens it to change, a right press its menu.
 fn row(
     this: &mut Workspace,
@@ -662,16 +674,7 @@ fn row(
     let active = !one.row.archived && one.row.state == SubscriptionState::Active;
     let paid = (may && active && near).then(|| paid_button(id, &name, &page, cx));
     let more = more(this, one, may, line.p, cx);
-    let two = |over: String, under: String, ink: Rgba| {
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(2.))
-            .child(div().text_size(px(13.5)).text_color(page.tx).child(over))
-            .child(div().text_size(px(12.5)).text_color(ink).child(under))
-    };
+    let two = |over, under, ink| two_lines(over, page.tx, under, ink);
     div()
         .id(SharedString::from(format!("subscription-{id}")))
         .debug_selector(move || selector)
