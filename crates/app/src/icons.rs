@@ -66,6 +66,9 @@ icons! {
     // The Loomis mark, for its tile. This cut sits on whole pixels at 16 px.
     Mark => raw "0 0 256 256", r#"<path d="M48 56A24 24 0 0 1 96 56L96 112A48 48 0 0 0 144 160L144 208A96 96 0 0 1 48 112ZM208 200A24 24 0 0 1 160 200L160 144A48 48 0 0 0 112 96L112 48A96 96 0 0 1 208 144Z"/>"#;
     MarkLarge => raw "-45 -45 346 346", r#"<path d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/>"#;
+    // Its two halves, which the start screen puts together.
+    MarkLeft => raw "-45 -45 346 346", r#"<path d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109Z"/>"#;
+    MarkRight => raw "-45 -45 346 346", r#"<path d="M211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/>"#;
     // The sign-in screen's spinner and lock (SignIn.dc.html:107, 268).
     Spinner => stroke "2.4", "M12 3a9 9 0 1 0 9 9";
     Vault => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";

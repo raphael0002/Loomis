@@ -22,6 +22,7 @@ mod scale;
 mod sender;
 mod shell;
 mod sound;
+mod splash;
 mod spots;
 mod theme;
 mod tray;
@@ -40,7 +41,7 @@ use gpui_kit::{
     application, div, open_window, prelude::*, size,
 };
 
-use crate::shell::{Profile, Shell};
+use crate::{shell::Profile, splash::Start};
 
 const DEFAULT_PROFILE: &str = "default";
 
@@ -336,12 +337,8 @@ fn main() {
                 } else {
                     format!("Loomis ({})", args.profile)
                 };
-                updates::install(&profile, cx);
                 open(cx, title, (1280., 800.), move |window, cx| {
-                    cx.new(|cx| {
-                        Shell::watch_links(profile.dir.clone(), window, cx);
-                        Shell::new(profile, window, cx)
-                    })
+                    cx.new(|cx| Start::new(profile, window, cx))
                 });
             }
             Err(message) => open(cx, "Loomis".to_owned(), (520., 220.), move |_, cx| {

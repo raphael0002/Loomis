@@ -1,18 +1,22 @@
 //! The newer Loomis this app knows of, and how far it has come (ADR 0014). One for the whole app:
-//! it stays when another workspace opens. Nothing here restarts Loomis by itself.
+//! it stays when another workspace opens. Nothing here restarts Loomis by itself; a start
+//! may put in place what was fetched before.
 use std::{
     fs, io,
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
 use client::{
-    Installer, Update, UpdateError, Updates, Way, asks_now, clear_updates, keep_put_off, put_off,
-    start_update,
+    Installer, Update, UpdateError, Updates, Way, asks_now, clear_updates, first_try, keep_put_off,
+    put_off, start_update,
 };
 use domain::{UPDATE_LOOK_EVERY, Version};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
+use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Task};
 use tokio::{runtime::Handle, sync::Mutex, task::AbortHandle};
 
 use crate::shell::Profile;
@@ -20,6 +24,10 @@ use crate::shell::Profile;
 /// How often it is asked whether a day went by: a timer of a day would stand still while the
 /// computer sleeps.
 pub(crate) const LOOK_EVERY: Duration = Duration::from_hours(1);
+/// How long the installer may take until it asks Loomis to close.
+const ASKS_WITHIN: Duration = Duration::from_secs(30);
+/// How often a download under way is drawn anew.
+const SHOW_EVERY: Duration = Duration::from_millis(100);
 /// How long the page left at a restart is worth returning to.
 const PAGE_KEEPS: Duration = Duration::from_mins(15);
 
@@ -38,6 +46,8 @@ pub(crate) struct Updater {
     looked: Option<SystemTime>,
     /// The look under way, and what waits for its answer.
     look: Option<(AbortHandle, Task<()>)>,
+    /// What that look fetches.
+    fetching: Arc<Fetching>,
     /// Held by a look until it has really ended, so that two never write to one file.
     writes: Arc<Mutex<()>>,
     restarting: bool,
@@ -49,13 +59,26 @@ pub(crate) struct Updater {
     put_off: Option<(Version, SystemTime)>,
 }
 
+/// An installer on its way here, and how much of it is.
+#[derive(Default)]
+struct Fetching {
+    what: OnceLock<Update>,
+    size: AtomicU64,
+    done: AtomicU64,
+}
+
 /// What there is to say, and to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum News {
     /// Never looked.
     Unknown,
-    /// Looking, or fetching what was found.
+    /// Looking, or starting the installer.
     Busy,
+    /// On its way here; `percent` of it is.
+    Fetching {
+        version: Version,
+        percent: u8,
+    },
     Newest,
     Trouble(SharedString),
     /// `needs` is the server it cannot do without.
@@ -75,11 +98,49 @@ pub(crate) enum News {
     },
 }
 
-pub(crate) fn install(profile: &Profile, cx: &mut App) {
-    if let Some(updates) = Updates::new() {
-        let updater = cx.new(|_| Updater::new(updates, profile));
-        cx.set_global(Updating(updater));
+pub(crate) fn install(updates: Updates, profile: &Profile, cx: &mut App) {
+    let updating = Updating(cx.new(|_| Updater::new(updates, profile)));
+    cx.set_global(updating);
+}
+
+/// The version that this start puts in place before anything opens: one that was fetched, where
+/// nobody turned that off. Each is tried once, and never while another window of Loomis is open,
+/// which the installer would close.
+pub(crate) fn at_start(updates: &Updates, dir: &Path) -> Option<(Installer, PathBuf)> {
+    if switched_off(dir).exists() || others_open(dir) {
+        return None;
     }
+    let (installer, file) = updates.waiting(&fetched_to(dir))?;
+    first_try(dir, installer.version()).then_some((installer, file))
+}
+
+/// Closes Loomis for an installer that was started. That asks for it once its own window is there,
+/// so that there is always something to see; this is for one that never does.
+pub(crate) async fn closes(cx: &mut AsyncApp) {
+    cx.background_executor().timer(ASKS_WITHIN).await;
+    cx.update(|cx| cx.quit());
+}
+
+/// Whether Loomis is open with another profile than the one in `dir`.
+fn others_open(dir: &Path) -> bool {
+    let Some(profiles) = dir.parent().and_then(|all| fs::read_dir(all).ok()) else {
+        return false;
+    };
+    profiles.flatten().any(|other| {
+        let lock = (other.path() != dir).then(|| fs::File::open(other.path().join("lock")).ok());
+        let held = |lock: fs::File| matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock));
+        lock.flatten().is_some_and(held)
+    })
+}
+
+/// Where a person's wish to be left alone with updates is kept.
+fn switched_off(dir: &Path) -> PathBuf {
+    dir.join("updates-off")
+}
+
+/// Where installers are fetched to.
+fn fetched_to(dir: &Path) -> PathBuf {
+    dir.join("update")
 }
 
 impl Updater {
@@ -92,6 +153,7 @@ impl Updater {
             runtime: profile.runtime.clone(),
             looked: None,
             look: None,
+            fetching: Arc::default(),
             writes: Arc::default(),
             restarting: false,
             trouble: None,
@@ -108,19 +170,15 @@ impl Updater {
     /// Whether it looks by itself: until a person turns that off, for every workspace and also
     /// after a sign-out.
     pub(crate) fn automatic(&self) -> bool {
-        !self.switched_off().exists()
+        !switched_off(&self.dir).exists()
     }
 
     pub(crate) fn set_automatic(&self, on: bool) -> io::Result<()> {
         if on {
-            fs::remove_file(self.switched_off())
+            fs::remove_file(switched_off(&self.dir))
         } else {
-            fs::write(self.switched_off(), "")
+            fs::write(switched_off(&self.dir), "")
         }
-    }
-
-    fn switched_off(&self) -> PathBuf {
-        self.dir.join("updates-off")
     }
 
     /// Whether to ask about `version` now, or it was put off not long ago.
@@ -151,7 +209,14 @@ impl Updater {
                 Way::Install(_) => {}
             }
         }
-        if self.look.is_some() || self.restarting {
+        if let (Some(Update { version, .. }), Some(_)) = (self.fetching.what.get(), &self.look) {
+            let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
+            let percent = of(&self.fetching.done) * 100 / of(&self.fetching.size).max(1);
+            News::Fetching {
+                version: *version,
+                percent: u8::try_from(percent.min(100)).unwrap_or(100),
+            }
+        } else if self.look.is_some() || self.restarting {
             News::Busy
         } else if let Some(trouble) = &self.trouble {
             News::Trouble(trouble.clone())
@@ -184,16 +249,26 @@ impl Updater {
         }
         self.trouble = None;
         cx.notify();
-        let (updates, folder) = (self.updates.clone(), self.folder());
+        let (updates, folder) = (self.updates.clone(), fetched_to(&self.dir));
         let writes = Arc::clone(&self.writes);
+        let fetching = Arc::new(Fetching::default());
+        self.fetching = Arc::clone(&fetching);
         let work = self.runtime.spawn(async move {
             let _writes = writes.lock().await;
             let found = updates.look(&server).await?;
             let file = match &found {
-                Some(Update {
-                    way: Way::Install(installer),
-                    ..
-                }) => Some((installer.clone(), updates.fetch(installer, &folder).await?)),
+                Some(
+                    update @ Update {
+                        way: Way::Install(installer),
+                        ..
+                    },
+                ) => {
+                    fetching.size.store(installer.size(), Ordering::Relaxed);
+                    fetching.what.set(update.clone()).ok();
+                    let done = |here| fetching.done.store(here, Ordering::Relaxed);
+                    let file = updates.fetch(installer, &folder, done).await?;
+                    Some((installer.clone(), file))
+                }
                 _ => None,
             };
             Ok::<_, UpdateError>((found, file))
@@ -210,7 +285,7 @@ impl Updater {
                         // Only now does nobody start an older one any more. What an installer that
                         // still ends holds on to, the next look clears.
                         let kept = this.file.as_ref().map(|(_, file)| &**file);
-                        clear_updates(&this.folder(), kept).ok();
+                        clear_updates(&fetched_to(&this.dir), kept).ok();
                     }
                     Ok(Err(error)) => {
                         if matches!(error, UpdateError::Signature(_)) {
@@ -230,11 +305,33 @@ impl Updater {
             .ok();
         });
         self.look = Some((stop, answer));
+        self.show_progress(cx);
     }
 
-    /// Where installers are fetched to.
-    fn folder(&self) -> PathBuf {
-        self.dir.join("update")
+    /// Draws the download anew while it grows.
+    fn show_progress(&self, cx: &mut Context<Self>) {
+        let fetching = Arc::downgrade(&self.fetching);
+        cx.spawn(async move |this, cx| {
+            let mut shown = 0;
+            loop {
+                cx.background_executor().timer(SHOW_EVERY).await;
+                let Some(fetching) = fetching.upgrade() else {
+                    break;
+                };
+                let here = fetching.done.load(Ordering::Relaxed);
+                let goes_on = this.update(cx, |this, cx| {
+                    if here != shown {
+                        cx.notify();
+                    }
+                    this.look.is_some()
+                });
+                shown = here;
+                if !goes_on.is_ok_and(|goes_on| goes_on) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// What was kept before a restart; it is taken once. After a while only its first line, which
@@ -260,6 +357,8 @@ impl Updater {
         let Some((installer, file)) = self.file.take() else {
             return Task::ready(None);
         };
+        // If it fails, the next start does not try it again by itself.
+        first_try(&self.dir, installer.version());
         if let Some((look, _)) = self.look.take() {
             look.abort();
         }
@@ -271,14 +370,13 @@ impl Updater {
         let profile = self.profile.clone();
         let started = cx.background_spawn(async move { start_update(&file, &installer, &profile) });
         cx.spawn(async move |this, cx| {
-            let started = started.await;
+            let Err(error) = started.await else {
+                closes(cx).await;
+                return None;
+            };
             this.update(cx, |this, cx| {
                 this.restarting = false;
                 cx.notify();
-                let Err(error) = started else {
-                    cx.quit();
-                    return None;
-                };
                 fs::remove_file(&kept).ok();
                 (this.found, this.looked) = (None, None);
                 this.trouble = Some(trouble(&error));
@@ -290,7 +388,7 @@ impl Updater {
     }
 }
 
-fn trouble(error: &UpdateError) -> SharedString {
+pub(crate) fn trouble(error: &UpdateError) -> SharedString {
     match error {
         UpdateError::Signature(_) => format!("{error}.").into(),
         _ => format!("Loomis could not update: {error}.").into(),

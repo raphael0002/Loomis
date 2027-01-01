@@ -294,8 +294,12 @@ impl Workspace {
         if self.engine.model().is_not_disturbed() {
             return None;
         }
-        self.news(cx)
-            .filter(|news| matches!(news, News::Out { .. } | News::Ready { .. }))
+        self.news(cx).filter(|news| {
+            matches!(
+                news,
+                News::Out { .. } | News::Ready { .. } | News::Fetching { .. }
+            )
+        })
     }
 
     pub(super) fn see_release(&mut self, page: &str, cx: &mut Context<Self>) {
@@ -402,6 +406,9 @@ pub(super) fn card(
 ) -> Option<Stateful<Div>> {
     let t = tokens::sidebar(p.mode);
     let news = this.told(cx)?;
+    if let News::Fetching { version, percent } = news {
+        return Some(coming(version, percent, p));
+    }
     let (ready, version, page) = match news {
         News::Ready { version, page } => (true, version, page),
         News::Out { version, page } => (false, version, page),
@@ -474,6 +481,41 @@ pub(super) fn card(
     )
 }
 
+/// A new version on its way here. There is nothing to press: it says so when it is here.
+fn coming(version: Version, percent: u8, p: &Palette) -> Stateful<Div> {
+    let t = tokens::sidebar(p.mode);
+    let share = [(f32::from(percent) / 100., t.pri)];
+    super::call::card(&t)
+        .id("update-coming")
+        .debug_selector(|| "update-coming".to_owned())
+        .role(Role::ProgressIndicator)
+        .aria_label(downloading(version, percent))
+        .p(px(12.))
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .child(ui::icon(Icon::Download, 14., t.tx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Downloading {version}")),
+                )
+                .child(div().text_color(p.text_muted).child(format!("{percent}%"))),
+        )
+        .child(ui::meter(&share, p))
+}
+
+fn downloading(version: Version, percent: u8) -> String {
+    format!("Downloading Loomis {version}, {percent}%")
+}
+
 /// The new version in the collapsed sidebar.
 pub(super) fn rail(
     this: &mut Workspace,
@@ -523,11 +565,11 @@ pub(super) fn rail(
 /// Settings' About: the version, and how it is kept new.
 pub(super) fn about(this: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let line = "The version of Loomis on this computer, and how it stays new.";
-    let body = kit::paged(p, |page| kit::part("Updates", updates(this, page, cx)));
+    let body = kit::paged(p, |page| kit::part("Updates", updates(this, page, p, cx)));
     kit::section("About", line, None, p).child(kit::columns([body], []))
 }
 
-fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> Div {
+fn updates(this: &Workspace, page: &PageColors, p: &Palette, cx: &mut Context<Workspace>) -> Div {
     let Some(following) = &this.updates else {
         let version = kit::setting("Version", "Made on this computer", true, page);
         return kit::card(page).child(version.child(kit::plain(client::VERSION, page)));
@@ -538,6 +580,7 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
     let said: SharedString = match &news {
         News::Unknown => "Loomis has not looked for a newer one yet".into(),
         News::Busy => "Looking for a newer one\u{2026}".into(),
+        News::Fetching { version, percent } => downloading(*version, *percent).into(),
         News::Newest => "This is the newest one".into(),
         News::Trouble(trouble) => trouble.clone(),
         News::ServerFirst { version, needs } => format!(
@@ -578,6 +621,10 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
                 )
                 .child(main("about-restart", "Restart", page, restart, cx))
         }
+        News::Fetching { percent, .. } => {
+            let share = [(f32::from(percent) / 100., page.pri)];
+            version.child(div().w(px(160.)).child(ui::meter(&share, p)))
+        }
         _ => {
             let look = |this: &mut Workspace, _: &mut Window, cx: &mut Context<_>| {
                 this.ask_for_update(cx);
@@ -586,8 +633,9 @@ fn updates(this: &Workspace, page: &PageColors, cx: &mut Context<Workspace>) -> 
         }
     };
     let (name, line) = (
-        "Look for new versions",
-        "At start and once a day, on Loomis\u{2019}s page at GitHub. Nothing about you is sent",
+        "Update by itself",
+        "At start and once a day, at GitHub. A new one is downloaded, and put in place when Loomis \
+         next starts. Nothing about you is sent",
     );
     let press = |this: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
         this.toggle_updates(window, cx);
