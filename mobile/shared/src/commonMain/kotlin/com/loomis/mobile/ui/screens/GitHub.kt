@@ -1,16 +1,12 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,8 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -58,7 +52,6 @@ import com.loomis.mobile.ui.model.RepoRef
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.parts.Confirm
-import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
@@ -75,12 +68,14 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.SoftField
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -137,15 +132,23 @@ internal fun GitHubData.of(tab: GitTab): List<GitLine> = when (tab) {
     GitTab.Activity -> lines
 }
 
+/** What kind of thing it is by its sign, and how it stands by its colour. */
 @Composable
 private fun GitMark(line: GitLine) {
     val colors = LoomisTheme.colors
-    val ink = when {
-        line.checks == GitChecks.Failed && line.kind == GitKind.Pull -> colors.bad.text
-        line.state == GitState.Merged -> colors.ok.text
-        else -> colors.text2
+    val icon = when (line.kind) {
+        GitKind.Pull -> if (line.state == GitState.Merged) Icons.Merged else Icons.Pull
+        GitKind.Branch -> Icons.Branch
+        GitKind.Commit -> Icons.Commit
+        GitKind.Unknown -> Icons.GitHub
     }
-    Icon(Icons.GitHub, null, Modifier.size(22.dp), tint = ink)
+    val tone = when {
+        line.kind == GitKind.Pull && (line.checks == GitChecks.Failed || line.state == GitState.Closed) -> colors.bad
+        line.state == GitState.Merged -> colors.info
+        line.kind == GitKind.Pull && line.state == GitState.Open -> colors.ok
+        else -> colors.neutral
+    }
+    Tile(icon, tone)
 }
 
 /** The repositories of a project, and the pull requests, branches and commits that name its tasks. */
@@ -157,18 +160,10 @@ internal fun GitHubPage(project: String) {
     var tab by rememberSaveable { mutableStateOf(GitTab.Pulls) }
     var connecting by rememberSaveable { mutableStateOf(false) }
     var cut by remember { mutableStateOf<Repo?>(null) }
-    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead { if (data != null) ProjectName(data.project, Modifier.weight(1f)) }
-        OfflineBanner()
-        if (data == null) return@Column Skeleton()
-        Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
-                item("head") { Text("GitHub", Modifier.semantics { heading() }.padding(bottom = 12.dp), style = type(27f, Strong, -0.03f, 1.16f)) }
-                repos(data, { connecting = true }) { cut = it }
-                if (data.repos.isNotEmpty() || data.lines.isNotEmpty()) lines(data, tab) { tab = it }
-            }
-        }
+    ProjectBody(project, ProjectPage.GitHub, data != null) {
+        if (data == null) return@ProjectBody
+        repos(data, { connecting = true }) { cut = it }
+        if (data.repos.isNotEmpty() || data.lines.isNotEmpty()) lines(data, tab) { tab = it }
     }
     if (connecting) ConnectSheet(project) { connecting = false }
     cut?.let { DisconnectSheet(it) { cut = null } }
@@ -177,27 +172,28 @@ internal fun GitHubPage(project: String) {
 private fun LazyListScope.repos(data: GitHubData, onConnect: () -> Unit, onCut: (Repo) -> Unit) {
     if (data.repos.isEmpty()) {
         item("none") {
-            val margin = Modifier.layoutOut(20.dp)
+            val margin = Modifier.layoutOut(16.dp)
             if (data.canConnect) Message(Icons.GitHub, "No repository connected yet", "Connect one and Loomis links its branches, commits and pull requests to tasks.", margin, action = "Connect a repository", onAction = onConnect)
             else Message(Icons.GitHub, "No repository connected yet", "The project’s lead and the workspace’s admins connect them.", margin)
         }
         return
     }
-    items(data.repos, key = { it.id }) { RepoRow(it, moves(), if (data.canConnect) ({ onCut(it) }) else null) }
-    if (data.canConnect) item("connect") { WideButton("Connect another", onConnect, Modifier.padding(top = 8.dp), icon = Icons.Plus) }
+    val rows = data.repos.size + if (data.canConnect) 1 else 0
+    itemsIndexed(data.repos, key = { _, one -> one.id }) { at, repo -> PanelRow(at, rows, moves().arrives()) { RepoRow(repo, if (data.canConnect) ({ onCut(repo) }) else null) } }
+    if (data.canConnect) item("connect") { PanelRow(rows - 1, rows, moves().arrives()) { SheetRow("Connect another", mark = { Tile(Icons.Plus) }, onClick = onConnect) } }
 }
 
 @Composable
-private fun RepoRow(repo: Repo, modifier: Modifier, onCut: (() -> Unit)?) {
+private fun RepoRow(repo: Repo, onCut: (() -> Unit)?) {
     val colors = LoomisTheme.colors
-    Row(modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        Icon(Icons.GitHub, null, Modifier.size(22.dp), tint = if (repo.trouble != null) colors.bad.text else colors.text2)
+    Row(Modifier.fillMaxWidth().parted().heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Tile(Icons.GitHub, if (repo.trouble != null) colors.bad else colors.neutral)
         Column(Modifier.weight(1f)) {
-            Text(repo.name, style = type(16f, Medium, -0.01f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(repo.name, style = type(15f, Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
             when {
-                repo.trouble != null -> Quiet("GitHub’s last message was not taken: ${repo.trouble}", size = 13.5f, color = colors.bad.text)
-                repo.heardMs != null -> Quiet("Last message: ${moment(repo.heardMs, LocalHere.current)}", size = 13.5f)
-                else -> Quiet("Nothing heard from it yet", size = 13.5f)
+                repo.trouble != null -> Quiet("GitHub’s last message was not taken: ${repo.trouble}", size = 13f, color = colors.bad.text)
+                repo.heardMs != null -> Quiet("Last message: ${moment(repo.heardMs, LocalHere.current)}", size = 13f)
+                else -> Quiet("Nothing heard from it yet", size = 13f)
             }
         }
         if (onCut != null) IconAction(Icons.Close, "Disconnect ${repo.name}", onCut, Modifier.offset(x = 14.dp), size = 18.dp)
@@ -205,13 +201,13 @@ private fun RepoRow(repo: Repo, modifier: Modifier, onCut: (() -> Unit)?) {
 }
 
 private fun LazyListScope.lines(data: GitHubData, tab: GitTab, onTab: (GitTab) -> Unit) {
-    item("tabs") { Segments(GitTab.entries.map { it to it.title }, tab, onTab, Modifier.padding(top = 20.dp, bottom = 8.dp)) }
+    item("tabs") { Segments(GitTab.entries.map { it to it.title }, tab, onTab, Modifier.padding(top = 22.dp, bottom = 14.dp)) }
     val some = data.of(tab)
-    if (some.isEmpty()) item("no lines") { Quiet(tab.none, Modifier.padding(vertical = 10.dp), 15f) }
+    if (some.isEmpty()) item("no lines") { Quiet(tab.none, Modifier.padding(horizontal = 4.dp, vertical = 6.dp), 14.5f) }
     itemsIndexed(some, key = { _, one -> "${tab.name} ${one.id}" }) { at, line ->
         val go = LocalGo.current
         val browser = LocalUriHandler.current
-        PanelRow(at, some.size, moves()) {
+        PanelRow(at, some.size, moves().arrives()) {
             LinkRow(
                 line.name(),
                 "${line.key}, ${line.words().replaceFirstChar { it.lowercase() }}, ${moment(line.updatedMs, LocalHere.current)}",
