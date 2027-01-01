@@ -48,15 +48,16 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
     private val file = File(folder, "Loomis.apk")
     private val packages get() = app.packageManager
 
+    /** What Android was asked last. An answer about one before it says nothing any more. */
+    @Volatile
+    private var asked = PackageInstaller.SessionInfo.INVALID_ID
+
     /** What goes on. It begins with deleting what an update before left behind: that is in place, or was given up. */
-    private var work: Job = scope.launch(Dispatchers.IO) { folder.deleteRecursively() }
+    private var work: Job = scope.launch(Dispatchers.IO) { clear() }
 
     /** What the file has to be. */
     private var wanted: NewerFile? = null
 
-    /** What Android was asked last. An answer about one before it says nothing any more. */
-    @Volatile
-    private var asked = PackageInstaller.SessionInfo.INVALID_ID
 
     /** Cut when the person stops: a read waits for the network, and does not hear of it otherwise. */
     @Volatile
@@ -110,8 +111,26 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
         val before = work
         work = scope.launch {
             before.end()
-            withContext(Dispatchers.IO) { folder.deleteRecursively() }
+            withContext(Dispatchers.IO) { clear() }
             state.value = Updating.No
+        }
+    }
+
+    private fun clear() {
+        takeBack()
+        folder.deleteRecursively()
+    }
+
+    /** Android no longer has anything of ours to install. Its answers to that are about nothing any more. */
+    private fun takeBack() {
+        asked = PackageInstaller.SessionInfo.INVALID_ID
+        val installer = packages.packageInstaller
+        for (session in installer.mySessions) {
+            try {
+                installer.abandonSession(session.sessionId)
+            } catch (_: SecurityException) {
+                // It ended meanwhile.
+            }
         }
     }
 
@@ -139,14 +158,14 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
     }
 
     private suspend fun fail(why: String) {
-        withContext(Dispatchers.IO) { folder.deleteRecursively() }
+        withContext(Dispatchers.IO) { clear() }
         state.value = Updating.Failed(why)
     }
 
     private suspend fun download(wanted: NewerFile) {
         val tried = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!fetchable(wanted.address, tried)) throw Refused("The address of the update is not safe, so it was not used.")
-        folder.deleteRecursively()
+        clear()
         if (!folder.mkdirs()) throw IOException("no folder for the update")
         tooLarge(wanted.size, folder.usableSpace)?.let { throw Refused(it) }
         // It follows from one https address to another, and never to one without.
@@ -184,8 +203,8 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
 
     /** Gives the file to Android, which asks the person and answers [InstallReceiver]. */
     private fun hand() {
+        takeBack()
         val installer = packages.packageInstaller
-        installer.mySessions.forEach { installer.abandonSession(it.sessionId) }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(app.packageName)
         params.setSize(file.length())
