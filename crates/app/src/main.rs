@@ -20,6 +20,8 @@ mod paths;
 mod scale;
 #[cfg(windows)]
 mod sender;
+#[cfg(windows)]
+mod setup;
 mod shell;
 mod sound;
 mod splash;
@@ -298,6 +300,20 @@ fn main() {
         let forgotten = credential_store()
             .and_then(|store| client::forget_sign_ins(&store).map_err(|error| error.to_string()));
         std::process::exit(i32::from(forgotten.is_err()));
+    }
+    #[cfg(windows)]
+    if let Some(asked) = setup::asked() {
+        // The installer shows its own plain window when this one does not open.
+        let Ok(asked) = asked else {
+            std::process::exit(2);
+        };
+        application().with_assets(theme::Assets).run(|cx| {
+            theme::init(cx);
+            views::bind_keys(cx);
+            theme::load_fonts(cx).expect("bundled font");
+            setup::open(asked, cx);
+        });
+        return;
     }
     let ready = args().and_then(|args| prepare(&args).map(|ready| (args, ready)));
     // Held until the app quits: one window per profile.

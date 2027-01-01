@@ -103,6 +103,7 @@ icons! {
     Export => stroke "1.8", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
+    Disk => stroke "1.8", "M5.2 5h13.6L21 13v4.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5V13zM3 13h18M16.5 16h1.2";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
     Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";

@@ -125,6 +125,23 @@ pub(crate) fn bare(window: &Window, p: &Palette) -> Stateful<Div> {
         .border_color(transparent_black())
 }
 
+/// Over a window that keeps its size: it is dragged, minimized and, where it `closes`, closed.
+#[cfg(windows)]
+pub(crate) fn fixed(closes: bool, p: &Palette) -> Stateful<Div> {
+    let (least, close) = (WindowControlArea::Min, WindowControlArea::Close);
+    div()
+        .id("title-bar")
+        .h(px(HEIGHT))
+        .w_full()
+        .flex()
+        .justify_end()
+        .child(drag_area())
+        .child(caption("caption-min", "Minimize", Icon::Minimize, least, p))
+        .when(closes, |bar| {
+            bar.child(caption("caption-close", "Close", Icon::Close, close, p))
+        })
+}
+
 /// A title bar button: a 30 px icon button that keeps the drag area from taking its clicks.
 pub(crate) fn button(
     id: &'static str,

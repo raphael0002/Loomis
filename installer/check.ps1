@@ -76,6 +76,20 @@ Assert ((Install $Setup) -eq 0) 'the same version installs again'
 Assert ((Get-Item "$app\loomis.ico").Length -gt 1000) 'and puts a broken file back'
 Assert ((Running).Count -eq 0) 'without opening Loomis'
 
+# A Loomis that hangs once made every repair and update impossible.
+Add-Type -Namespace Loomis -Name Hangs -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);'
+$open = Start-Process $exe '--profile', 'check', '--server', 'http://127.0.0.1:9' -PassThru
+Assert (Wait-For { $open.Refresh(); $open.MainWindowHandle -ne 0 }) 'Loomis opens once more'
+[void] [Loomis.Hangs]::NtSuspendProcess($open.Handle)
+$state = New-TemporaryFile
+Assert ((Install $Setup '/WAIT=2', "/STATE=$state") -ne 0) 'one that hangs is not ended without a word'
+Assert ((Get-Content $state -Raw).Trim() -eq 'open') 'and the installer says why it stopped'
+Assert (-not $open.HasExited) 'and leaves it alone'
+Assert ((Install $Setup '/WAIT=2', '/CLOSE', "/STATE=$state") -eq 0) 'with /CLOSE it is ended, and repaired'
+Assert $open.HasExited 'the one that hung is gone'
+Assert ((Get-Content $state -Raw).Trim() -eq 'done') 'and the installer says that it is done'
+Remove-Item $state
+
 Assert ((Install $Newer) -eq 0) 'a newer version installs'
 $newest = Installed
 Assert ((Install $Setup) -ne 0) "over $newest the older one gives up"
