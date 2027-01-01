@@ -1,10 +1,12 @@
-//! The forms of money: a person's rate, a project's budget and how it bills, and an expense; and
+//! The forms of money: a person's rate, a project's budget and how it bills, an expense and a
+//! subscription; and
 //! the one that keeps a person out. They open over every page, one at a time.
 mod about;
 mod budget;
 mod expense;
 mod moderate;
 mod rate;
+mod subscription;
 
 use std::rc::Rc;
 
@@ -68,6 +70,13 @@ enum Name {
     Category,
     Day,
     Note,
+    Product,
+    Provider,
+    Every,
+    Started,
+    Renews,
+    Site,
+    Account,
     Reason,
     About,
 }
@@ -86,6 +95,13 @@ impl Name {
             Self::Category => ("form-category", "Category", "Software, travel, printing"),
             Self::Day => ("form-day", "Day", "Pick a day"),
             Self::Note => ("form-note", "Note", "Optional"),
+            Self::Product => ("form-product", "Name", "example.com"),
+            Self::Provider => ("form-provider", "Paid to", "Optional"),
+            Self::Every => ("form-every", "Paid every", "1"),
+            Self::Started => ("form-started", "Started on", "Optional"),
+            Self::Renews => ("form-renews", "Next renewal", "Pick a day"),
+            Self::Site => ("form-site", "Web address", "Optional"),
+            Self::Account => ("form-account", "Account note", "Optional"),
             Self::Reason => ("form-reason", "Reason", "Optional"),
             Self::About => (
                 "form-about",
@@ -98,7 +114,7 @@ impl Name {
     /// Which days it takes, if it is a date.
     fn days(self) -> Option<Allowed> {
         match self {
-            Self::From => Some(Rc::new(|_| true)),
+            Self::From | Self::Started | Self::Renews => Some(Rc::new(|_| true)),
             Self::Day => Some(Rc::new(|day| spent_on(day, today()))),
             _ => None,
         }
@@ -133,6 +149,7 @@ enum Kind {
     Rate(rate::Rate),
     Budget(budget::Budget),
     Expense(expense::Expense),
+    Subscription(subscription::Subscription),
     Moderate(moderate::Moderate),
     About(ChannelId),
 }
@@ -144,6 +161,8 @@ enum Pop {
     Scope,
     Length,
     Wipe,
+    Kind,
+    Unit,
 }
 
 pub(in crate::views) struct Form {
@@ -300,6 +319,7 @@ impl Form {
             Kind::Rate(_) => "this rate",
             Kind::Budget(_) => "this budget",
             Kind::Expense(_) => "this expense",
+            Kind::Subscription(_) => "this subscription",
             Kind::Moderate(_) | Kind::About(_) => "what you wrote",
         })
     }
@@ -352,6 +372,7 @@ impl Workspace {
             Kind::Rate(_) => self.save_rate(cx),
             Kind::Budget(_) => self.save_budget(window, cx),
             Kind::Expense(_) => self.save_expense(cx),
+            Kind::Subscription(_) => self.save_subscription(cx),
             Kind::Moderate(_) => self.save_moderation(cx),
             Kind::About(channel) => {
                 let channel = *channel;
@@ -426,6 +447,7 @@ pub(in crate::views) fn layer(
         Kind::Rate(_) => this.may_rates(),
         Kind::Budget(budget) => budget.may(this),
         Kind::Expense(expense) => expense.may(this),
+        Kind::Subscription(subscription) => subscription.may(this),
         Kind::Moderate(moderate) => moderate.may(this),
         Kind::About(channel) => this.may_speak(*channel),
     };
@@ -437,6 +459,7 @@ pub(in crate::views) fn layer(
         Kind::Rate(rate) => rate::render(this, (form, rate), &page, window, cx),
         Kind::Budget(budget) => budget::render(this, (form, budget), &page, window, cx),
         Kind::Expense(expense) => expense::render(this, (form, expense), &page, window, cx),
+        Kind::Subscription(it) => subscription::render(this, (form, it), &page, window, cx),
         Kind::Moderate(it) => moderate::render(this, (form, it), &page, window, cx),
         Kind::About(_) => about::render(form, &page, window, cx),
     })

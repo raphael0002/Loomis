@@ -48,6 +48,7 @@ enum Row {
 /// The page's own controls.
 #[derive(Clone)]
 struct Stops {
+    subscriptions: FocusHandle,
     export: FocusHandle,
     edit: FocusHandle,
     billing: FocusHandle,
@@ -143,6 +144,7 @@ impl Workspace {
             self.close_picker(window, cx);
             let stop = || cx.focus_handle().tab_stop(true);
             let stops = Stops {
+                subscriptions: stop(),
                 export: stop(),
                 edit: stop(),
                 billing: stop(),

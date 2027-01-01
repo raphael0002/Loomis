@@ -408,7 +408,9 @@ impl Workspace {
         match self.place() {
             Place::Issues(_) if self.timesheet.is_some() || self.reports.is_some() => None,
             Place::Issues(project) | Place::Insights(project) => project,
-            Place::Budget(project) | Place::Github(project) => Some(project),
+            Place::Budget(project) | Place::Subscriptions(project) | Place::Github(project) => {
+                Some(project)
+            }
             Place::Home
             | Place::MyIssues
             | Place::Inbox

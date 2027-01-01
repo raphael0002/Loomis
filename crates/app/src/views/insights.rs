@@ -233,6 +233,7 @@ impl Workspace {
         self.close_work(window, cx);
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_subscriptions(window, cx);
         self.close_mine(window, cx);
         self.close_timesheet(window, cx);
         self.close_reports(window, cx);

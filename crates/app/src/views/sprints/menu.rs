@@ -144,8 +144,9 @@ impl Workspace {
         let github = self.github.as_mut().map(|screen| &mut screen.menus);
         let timeline = self.timeline.as_mut().map(|screen| &mut screen.menus);
         let milestones = self.milestones.as_mut().map(|screen| &mut screen.menus);
+        let paid = self.subscriptions.as_mut().map(|screen| &mut screen.menus);
         let own = sprints.or(backlog).or(github).or(milestones).or(timeline);
-        own.unwrap_or(&mut self.page_menu)
+        own.or(paid).unwrap_or(&mut self.page_menu)
     }
 
     /// The button `id`: opens its menu, or closes it, unless this same press already closed it.

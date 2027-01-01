@@ -1691,10 +1691,12 @@ impl Workspace {
             let chat = model.chat_notices().into_iter();
             let chat = chat.filter(|row| !model.notice_read(row));
             let weeks = model.week_notices().filter(|row| !row.read);
+            let renewals = model.renewal_notices().filter(|(row, _)| !row.read);
             let ids: Vec<NotificationId> = tasks
                 .map(|row| row.id)
                 .chain(chat.map(|row| row.id))
                 .chain(weeks.map(|row| row.id))
+                .chain(renewals.map(|(row, _)| row.id))
                 .collect();
             ops.extend(
                 ids.chunks(domain::READ_BATCH_MAX)
