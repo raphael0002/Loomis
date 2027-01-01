@@ -79,11 +79,11 @@ import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
@@ -490,7 +490,7 @@ private fun SaveViewSheet(data: ListData, layout: Layout, onClosed: () -> Unit) 
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
         Form({ MainButton("Save view", ::save, enabled = !sending.busy) }) {
-            Plain(name, { name = it }, "Mine this week", type(22f, Medium, -0.02f), Modifier.fillMaxWidth().padding(vertical = 4.dp).focusRequester(focus), onDone = ::save)
+            Named("Name", name, { name = it }, "Mine this week", Modifier.focusRequester(focus), onDone = ::save)
             Text(data.showing.unsaved() ?: "It keeps the filter, the groups and the order.", color = LoomisTheme.colors.quiet, style = type(14.5f))
         }
     }

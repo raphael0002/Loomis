@@ -11,14 +11,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -37,8 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,7 +51,8 @@ import com.loomis.mobile.core.Session
 import com.loomis.mobile.ui.model.Provider
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Named
+import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Title
 import com.loomis.mobile.ui.parts.Trouble
@@ -70,9 +67,6 @@ import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
-
-/** The Loomis tile, the same in both themes, as the launcher icon has it. */
-private val BRAND = Brush.linearGradient(listOf(Color(0xFF8B7BFF), Color(0xFF4632D9)))
 
 private enum class Step { Ways, Address, Waiting }
 
@@ -137,17 +131,17 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
     val colors = LoomisTheme.colors
     Box(Modifier.fillMaxSize().background(colors.ground).safeDrawingPadding().imePadding(), Alignment.Center) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp)) {
-            Box(Modifier.size(72.dp).background(BRAND, Corners.Card), Alignment.Center) {
-                Icon(Icons.Symbol, null, Modifier.size(53.dp).landing(Color.White), tint = Color.White)
+            Box(Modifier.size(64.dp).background(colors.main, Corners.Card), Alignment.Center) {
+                Icon(Icons.Symbol, null, Modifier.size(46.dp).landing(colors.onMain), tint = colors.onMain)
             }
-            Title("Sign in to Loomis", Modifier.padding(top = 26.dp, bottom = 6.dp))
+            Title(if (step == Step.Address) "Server" else "Welcome to Loomis", Modifier.padding(top = 24.dp, bottom = 6.dp))
             val out = moving.fastEffectsSpec<Float>()
             val into = moving.slowEffectsSpec<Float>()
             AnimatedContent(step, Modifier.fillMaxWidth(), { fadeIn(into) togetherWith fadeOut(out) }) { shown ->
                 Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                     when (shown) {
                         Step.Ways -> {
-                            Lead(if (ownServer) "At ${serverName(server)}" else "Your tasks, chats and hours, wherever you are.")
+                            Lead(if (ownServer) "At ${serverName(server)}" else "Plan the work, talk about it and track the time in one place.")
                             refusal?.let { Trouble(it) }
                             val trouble = unreached
                             if (trouble != null) {
@@ -156,27 +150,29 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
                             } else {
                                 Ways(ways, ::signIn)
                             }
-                            TextAction("Use another server", {
+                            WideButton("Change server", {
                                 if (ownServer) typed = server
                                 step = Step.Address
-                            }, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+                            }, icon = Icons.Server)
                             if (ownServer) TextAction("Use the hosted server", { use(session.hosted) }, Modifier.align(Alignment.CenterHorizontally))
+                            Quiet("You need an invitation, or you can make a workspace after you sign in.", Modifier.padding(top = 6.dp), 13.5f)
                         }
                         Step.Address -> {
                             val focus = remember { FocusRequester() }
                             LaunchedEffect(Unit) { focus.requestFocus() }
                             val next = { if (typed.isNotBlank()) use(typed.trim()) }
-                            Lead("Write the address of the server your team runs.")
-                            Plain(
+                            Lead("Use Loomis on the server your team runs.")
+                            Named(
+                                "Address",
                                 typed,
                                 { typed = it },
                                 "loomis.yourcompany.com",
-                                type(16f),
-                                Modifier.focusRequester(focus).background(colors.track, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 16.dp),
+                                Modifier.focusRequester(focus),
+                                "The person who runs it knows it.",
                                 KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-                                next,
+                                onDone = next,
                             )
-                            MainButton("Continue", next, enabled = typed.isNotBlank())
+                            MainButton("Save and connect", next, Modifier.padding(top = 8.dp), enabled = typed.isNotBlank())
                             TextAction("Back", { step = Step.Ways }, Modifier.align(Alignment.CenterHorizontally))
                         }
                         Step.Waiting -> {
@@ -194,7 +190,10 @@ internal fun SignInScreen(loomis: Loomis, session: Session.SignedOut) {
 /** The buttons, or their empty places while the server is asked, so nothing jumps when they come. */
 @Composable
 private fun Ways(ways: List<Provider>?, onPick: (Provider) -> Unit) {
-    if (ways != null) return ways.forEach { way -> WideButton("Continue with ${way.name}", { onPick(way) }, icon = way.icon) }
+    // The first is the one most people take.
+    if (ways != null) return ways.forEachIndexed { at, way ->
+        if (at == 0) MainButton("Continue with ${way.name}", { onPick(way) }) else WideButton("Continue with ${way.name}", { onPick(way) }, outline = true, icon = way.icon)
+    }
     Column(Modifier.fillMaxWidth().semantics { contentDescription = "Loading the ways to sign in" }.pulses(), Arrangement.spacedBy(10.dp)) {
         repeat(2) { Box(Modifier.fillMaxWidth().height(52.dp).background(LoomisTheme.colors.track, Corners.Control)) }
     }

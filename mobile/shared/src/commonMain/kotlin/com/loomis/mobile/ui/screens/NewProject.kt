@@ -1,33 +1,24 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
-import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.Serializable
@@ -70,23 +61,21 @@ internal fun ProjectSheet(kept: MutableState<ProjectDraft>, onClosed: () -> Unit
             }
         }
         Form({ MainButton("Create project", ::create, enabled = !sending.busy) }) {
-            Plain(draft.name, { draft = draft.copy(name = it) }, "What is it called?", type(22f, Medium, -0.02f), Modifier.padding(vertical = 4.dp), onDone = ::create)
+            Named("Name", draft.name, { draft = draft.copy(name = it) }, "Website relaunch", onDone = ::create)
             Group("Colour") {
                 projectColors.forEach { (hex, name) -> ChipButton(name, hex == draft.color, { draft = draft.copy(color = hex) }, color = LoomisTheme.colors.chosen(hex)) }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Quiet("Short key (optional)")
-                Plain(
-                    draft.key,
-                    { draft = draft.copy(key = keyText(it)) },
-                    "WEB",
-                    type(16f).copy(fontFamily = mono),
-                    Modifier.soft(),
-                    KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false),
-                    ::create,
-                )
-                Quiet("Starts every task's number, such as WEB-12. Made from the name when left empty.", size = 13f)
-            }
+            val key = draft.key.ifEmpty { "WEB" }
+            Named(
+                "Short key",
+                draft.key,
+                { draft = draft.copy(key = keyText(it)) },
+                "WEB",
+                about = "Tasks will be called $key-1, $key-2. Made from the name when left empty.",
+                keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false),
+                style = type(16f).copy(fontFamily = mono),
+                onDone = ::create,
+            )
         }
     }
 }

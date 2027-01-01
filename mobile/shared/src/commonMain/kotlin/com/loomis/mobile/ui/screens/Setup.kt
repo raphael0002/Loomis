@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,8 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import com.loomis.mobile.core.Call
@@ -38,21 +35,21 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
-import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
+import com.loomis.mobile.ui.parts.Title
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Strong
-import com.loomis.mobile.ui.theme.type
 
 /** A page of the settings: its title, then what is there once it is [ready], or the [problem] that kept it away. */
 @Composable
 internal fun SetupPage(
     title: String?,
     ready: Boolean,
+    about: String? = null,
     offered: Boolean = true,
     problem: String? = null,
     onAgain: () -> Unit = {},
@@ -68,16 +65,23 @@ internal fun SetupPage(
         if (!ready) return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxHeight().widthIn(max = READS).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = max(under + 28.dp, LocalBottomSpace.current))) {
-                if (title != null) item("title") { Text(title, Modifier.padding(bottom = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                if (title != null) item("title") { SetupTitle(title, about) }
                 content()
             }
         }
     }
 }
 
+/** The name of a page and what it is for, over what it shows. */
+@Composable
+internal fun SetupTitle(title: String, about: String?, modifier: Modifier = Modifier) = Column(modifier.padding(start = 4.dp, bottom = 14.dp)) {
+    Title(title)
+    if (about != null) Quiet(about, Modifier.padding(top = 2.dp), 15f)
+}
+
 /** One line of words to change. [onSave] makes the call that keeps them, and [said] says that it did. */
 @Composable
-internal fun WordSheet(title: String, now: String, hint: String, note: String, said: (String) -> String, onSave: (String) -> Call, onClosed: () -> Unit, optional: Boolean = false, action: String = "Save") {
+internal fun WordSheet(title: String, now: String, hint: String, note: String, said: (String) -> String, onSave: (String) -> Call, onClosed: () -> Unit, optional: Boolean = false, action: String = "Save", field: String = title) {
     var words by rememberSaveable { mutableStateOf(now) }
     var saved by remember { mutableStateOf(false) }
     val haptics = LocalHaptics.current
@@ -97,8 +101,7 @@ internal fun WordSheet(title: String, now: String, hint: String, note: String, s
             // Nothing to read first, so one can write at once.
             LaunchedEffect(Unit) { if (now.isEmpty()) focus.requestFocus() }
             Form({ MainButton(action, ::save, enabled = !sending.busy && (optional || written.isNotEmpty())) }) {
-                Plain(words, { words = it.replace('\n', ' ') }, hint, type(22f), Modifier.fillMaxWidth().focusRequester(focus), onDone = ::save)
-                Quiet(note)
+                Named(field, words, { words = it.replace('\n', ' ') }, hint, Modifier.focusRequester(focus), note, onDone = ::save)
             }
         }
     }

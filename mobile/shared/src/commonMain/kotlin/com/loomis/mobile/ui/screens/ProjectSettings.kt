@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -44,15 +43,16 @@ import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
+import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
@@ -108,12 +108,12 @@ internal fun ProjectsPage() {
     val data by actions.loomis.projects.collectAsStateWithLifecycle()
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead(end = { if (data?.canCreate == true) TextAction("New", { go.open(Over.NewProject) }, size = 15f) }) { Column(Modifier.weight(1f)) {} }
+        PageHead(end = { if (data?.canCreate == true) IconAction(Icons.Plus, "New project", { go.open(Over.NewProject) }) }) { Column(Modifier.weight(1f)) {} }
         OfflineBanner()
         val shown = data ?: return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text("Projects", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("title") { SetupTitle("Projects", null, Modifier.padding(horizontal = 16.dp)) }
                 itemsIndexed(shown.projects, { _, card -> card.project.id }) { at, card ->
                     PanelRow(at, shown.projects.size, moves().padding(horizontal = 16.dp)) {
                         LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }) { ProjectMark(card.project) }
@@ -285,8 +285,7 @@ private fun RenameSheet(project: ProjectRef, onClosed: () -> Unit) {
                 }
             }
             Form({ MainButton("Save", ::save, enabled = !sending.busy) }) {
-                Plain(name, { name = it.replace('\n', ' ') }, "What is it called?", type(22f), Modifier.fillMaxWidth(), onDone = ::save)
-                Quiet("The key ${project.key} stays the same.")
+                Named("Name", name, { name = it.replace('\n', ' ') }, "What is it called?", about = "The key ${project.key} stays the same.", onDone = ::save)
             }
         }
     }

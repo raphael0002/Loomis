@@ -68,29 +68,29 @@ import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.among
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.weekSpan
 import com.loomis.mobile.ui.theme.Corners
@@ -522,10 +522,24 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
             }
             LaunchedEffect(Unit) { focus.requestFocus() }
             Form({ MainButton("Create channel", ::create, enabled = !sending.busy) }) {
-                Plain(name, { name = channelText(it) }, "What is it about?", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::create)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Quiet("Topic (optional)")
-                    Plain(topic, { topic = it.replace('\n', ' ') }, "What belongs here", type(16f), Modifier.soft().fillMaxWidth(), onDone = ::create)
+                Named("Name", name, { name = channelText(it) }, "launch-week", Modifier.focusRequester(focus), onDone = ::create)
+                Named("What is it for?", topic, { topic = it.replace('\n', ' ') }, "One short line", onDone = ::create)
+                Panel("Who can join") {
+                    @Composable
+                    fun Kind(name: String, about: String, icon: ImageVector, on: Boolean, closed: Boolean, guests: Boolean) = SheetRow(name, about, chosen = on, mark = { Tile(icon) }) {
+                        haptics.tick()
+                        private = closed
+                        client = guests
+                    }
+                    Kind("Public", "Everyone in the workspace", Icons.Hash, !private && !client, closed = false, guests = false)
+                    Kind("Private", "Only the people in it can find and read it", Icons.Lock, private, closed = true, guests = false)
+                    Kind("With a client", "Guests you add read and write here. Everyone sees that they do", Icons.People, client, closed = false, guests = true)
+                }
+                if (data?.voice == true) Panel(null) {
+                    SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice, mark = { Tile(Icons.Sound) }) {
+                        haptics.toggle(!voice)
+                        voice = !voice
+                    }
                 }
                 Group("Who is in it") {
                     // Guests are only offered where they can be.
@@ -533,24 +547,6 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
                     people.forEach { person ->
                         val on = person.id in members
                         ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
-                    }
-                }
-                Column(Modifier.layoutOut(12.dp)) {
-                    if (data?.voice == true) {
-                        SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice) {
-                            haptics.toggle(!voice)
-                            voice = !voice
-                        }
-                    }
-                    SheetRow("Private", "Only the people in it can find and read it", turned = private) {
-                        haptics.toggle(!private)
-                        private = !private
-                        client = false
-                    }
-                    SheetRow("For a client", "Guests you add read and write here. Everyone sees that they do", turned = client) {
-                        haptics.toggle(!client)
-                        client = !client
-                        private = false
                     }
                 }
             }
