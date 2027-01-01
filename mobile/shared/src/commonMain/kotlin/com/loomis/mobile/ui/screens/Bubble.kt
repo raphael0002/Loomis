@@ -657,9 +657,7 @@ private fun Reactions(message: Message, talk: Talk) {
             Box(
                 Modifier.press({ talk.react(message) }, CircleShape).semantics { contentDescription = "React with another emoji" }.size(48.dp),
                 Alignment.Center,
-            ) {
-                Box(Modifier.background(colors.neutral.fill, round(10)).size(42.dp, 32.dp), Alignment.Center) { Icon(Icons.Smile, null, Modifier.size(17.dp), tint = colors.quiet) }
-            }
+            ) { Icon(Icons.Smile, null, Modifier.size(20.dp), tint = colors.quiet) }
         }
     }
 }

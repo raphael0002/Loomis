@@ -109,9 +109,9 @@ internal fun EmojiRow(emojis: List<Pair<String, Boolean>>, onMore: (() -> Unit)?
         }
         if (onMore != null) {
             Box(
-                Modifier.press(onMore, CircleShape).semantics { contentDescription = "More emoji" }.size(48.dp).background(colors.track, CircleShape),
+                Modifier.press(onMore, CircleShape).semantics { contentDescription = "More emoji" }.size(48.dp),
                 Alignment.Center,
-            ) { Icon(Icons.Plus, null, Modifier.size(20.dp), tint = colors.text2) }
+            ) { Icon(Icons.Plus, null, Modifier.size(23.dp), tint = colors.text2) }
         }
     }
 }
