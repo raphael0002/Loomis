@@ -205,6 +205,16 @@ internal fun List<Column>.waits(sent: List<Sent>): List<Sent> = sent.filter { on
     !one.answered && (one.task.state.id == one.to || none { column -> column.state.id == one.to && column.tasks.any { it.id == one.task.id } })
 }
 
+/** The place for a card whose middle is [at], among those with these [middles]. One that is not drawn has none: below the last drawn card is after that one, not after the hidden ones. */
+internal fun placeAt(middles: List<Float?>, at: Float): Int {
+    val below = middles.indexOfFirst { it != null && it > at }
+    val last = middles.indexOfLast { it != null }
+    return if (below >= 0) below else if (last >= 0) last + 1 else middles.size
+}
+
+/** How many cards of a column are drawn when that is [most]: one that is [held] over it takes no other's room, and where it is [landing] it stays in sight. */
+internal fun drawn(most: Int, held: Int?, landing: Boolean): Int = if (held == null) most else if (landing) maxOf(most, held + 1) else most + 1
+
 /** The status a card goes to by its button: the next one, and from the end back to where work waits. */
 internal fun nextState(columns: List<Column>, at: Int): State? {
     val steps = columns.map { it.state }.filter { it.category != StatusCategory.Canceled }
@@ -299,7 +309,7 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
         val middle = card.finger - card.grab + Offset(card.width / 2f, card.height / 2f)
         val column = places.indices.filter { spot(places[it]) != null }.minByOrNull { at -> spot(places[at])?.let { maxOf(it.left - middle.x, middle.x - it.right, 0f) } ?: Float.MAX_VALUE } ?: return
         val rest = columns.getOrNull(column)?.tasks.orEmpty().filter { it.id != card.task.id }
-        val index = rest.indexOfFirst { task -> spot(cards[task.id])?.let { it.center.y > middle.y } == true }.let { if (it < 0) rest.size else it }
+        val index = placeAt(rest.map { spot(cards[it.id])?.center?.y }, middle.y)
         if (column to index != card.column to card.index) {
             card.column = column
             card.index = index
@@ -454,7 +464,8 @@ private fun Columns(desk: Bench, scrolls: List<ScrollState>, wide: Dp, several: 
                 if (folded) {
                     FoldedColumn(column, over, place) { onFold(column.state.id, false) }
                 } else {
-                    BoardColumn(column, scrolls[at], card == null, over, wide, place, several, { onFold(column.state.id, true) }, adds) { task ->
+                    val held = column.tasks.indexOfFirst { it.id == card?.task?.id }.takeIf { it >= 0 }
+                    BoardColumn(column, scrolls[at], card == null, over, wide, place, several, held, card?.landing == true, { onFold(column.state.id, true) }, adds) { task ->
                         key(task.id) {
                             val hole = task.id == card?.task?.id
                             Box(Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> slide }).then(if (hole) Modifier.hole() else Modifier)) {
@@ -578,12 +589,16 @@ private fun BoardColumn(
     wide: Dp,
     modifier: Modifier,
     headed: Boolean,
+    held: Int?,
+    landing: Boolean,
     onFold: () -> Unit,
     adds: String?,
     card: @Composable (Task) -> Unit,
 ) {
     val colors = LoomisTheme.colors
     var most by rememberSaveable { mutableIntStateOf(FIRST) }
+    val draws = drawn(most, held, landing)
+    LaunchedEffect(landing) { if (landing) most = draws }
     Column(modifier.width(wide).fillMaxHeight().lane(over)) {
         if (headed) {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 2.dp, top = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -596,8 +611,8 @@ private fun BoardColumn(
             Modifier.weight(1f).imePadding().verticalScroll(scroll, scrolls).padding(start = 10.dp, end = 10.dp, top = if (headed) 2.dp else 10.dp, bottom = LocalBottomSpace.current),
             Arrangement.spacedBy(9.dp),
         ) {
-            column.tasks.take(most).forEach { card(it) }
-            if (column.tasks.size > most) TextAction("Show ${min(FIRST, column.tasks.size - most)} more", { most += FIRST }, Modifier.align(Alignment.CenterHorizontally))
+            column.tasks.take(draws).forEach { card(it) }
+            if (column.tasks.size > draws) TextAction("Show ${min(FIRST, column.tasks.size - draws)} more", { most += FIRST }, Modifier.align(Alignment.CenterHorizontally))
             if (adds != null) AddCard(adds, column.state, column.tasks.size) else if (column.tasks.isEmpty()) {
                 Text("Nothing here", Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 22.dp), colors.quiet, textAlign = TextAlign.Center, style = type(13f))
             }
