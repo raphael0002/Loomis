@@ -113,7 +113,7 @@ internal fun SearchPage() {
                 Hit(one.person.name, one.about(here), { openDirect(one.person.id, go, actions) }) { Avatar(one.person, size = 36.dp) }
             }
             items(found.tasks, key = { it.id }) { TaskHit(it, go) }
-            insideFiles(inside.files) { hit -> go.files(inside.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, page = hit.page) }
+            insideFiles(inside.files, Modifier.padding(horizontal = 16.dp)) { hit -> go.files(inside.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, page = hit.page) }
         }
     }
 }

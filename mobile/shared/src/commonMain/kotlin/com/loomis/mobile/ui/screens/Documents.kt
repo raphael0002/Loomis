@@ -11,21 +11,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -82,26 +83,28 @@ import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picked
 import com.loomis.mobile.ui.parts.Prefs
-import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tick
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.inside
+import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.theme.Corners
@@ -138,8 +141,7 @@ internal fun DocumentsPage(project: String) {
     Box(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
         if (data != null) return@Box Documents(data)
         Column {
-            PageHead { }
-            OfflineBanner()
+            ProjectHead(project, ProjectPage.Documents)
             Skeleton()
         }
     }
@@ -213,38 +215,41 @@ private fun Documents(data: DocumentsData) {
     }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = choosing || above != null, onBackCompleted = back)
     val found = rememberFound(data.looking.query, data.project.id, data.looking.kind, data.looking.person, asks = !data.looking.trash)
-    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val add = New("Add files or a folder") { sheets.show(DocumentsOver.Add) }
+    val bar: @Composable () -> Unit = { ChosenThings(chosen, data, sheets, Modifier.widthIn(max = 560.dp).padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) { picked = emptyList() } }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val across = if (data.looking.grid) (maxWidth / CARD).toInt().coerceAtLeast(2) else 1
-        Column(Modifier.fillMaxSize()) {
-            DocumentsHead(data, back) { desk.show(desk.looking.copy(grid = !desk.looking.grid)) }
-            OfflineBanner()
-            Entering {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp + if (choosing) CHOSEN_BAR else 0.dp)) {
-                    item("head") { Place(data, place) { sheets.show(DocumentsOver.Add) } }
-                    if (!data.bare) item("tools") { Tools(data, words, desk, sheets, place) }
-                    items(data.going, key = { "going ${it.id}" }) { file ->
-                        GoingRow(file, moves().padding(start = 16.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(DocumentsOver.Drop(file)) }
-                    }
-                    if (data.looking.searches && data.items.isNotEmpty()) {
-                        item("found") { Quiet("${data.items.size} found", Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
-                    }
-                    documents(data, across, chosen, {
-                        when {
-                            choosing -> pick(it)
-                            data.looking.trash -> if (data.canEdit || data.canErase) sheets.show(DocumentsOver.About(it))
-                            it is Document.Folder -> place(desk.looking.at(it.id))
-                            else -> go.files(data.items.filterIsInstance<Document.Paper>().map { one -> one.file }, it.id, project = data.project.id)
+    Floating(bar.takeIf { choosing }, add.takeIf { data.canEdit && !data.looking.trash }) {
+        BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
+            val across = if (data.looking.grid) (maxWidth / CARD).toInt().coerceAtLeast(2) else 1
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                ProjectHead(data.project.id, ProjectPage.Documents, back) { if (!data.bare) LookAction(data.looking.grid) { desk.show(desk.looking.copy(grid = !desk.looking.grid)) } }
+                Entering {
+                    LazyColumn(
+                        Modifier.fillMaxHeight().widthIn(max = if (across == 1) READS else Dp.Unspecified).fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LocalBottomSpace.current),
+                    ) {
+                        if (data.looking.trash || data.path.isNotEmpty()) item("head") { Place(data, place) }
+                        if (!data.bare) item("tools") { Tools(data, words, desk, sheets, place) }
+                        itemsIndexed(data.going, key = { _, one -> "going ${one.id}" }) { at, file ->
+                            PanelRow(at, data.going.size, moves()) { GoingRow(file, Modifier.parted().padding(start = 14.dp, end = 6.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(DocumentsOver.Drop(file)) } }
                         }
-                    }, pick.takeIf { data.canEdit }) { sheets.show(DocumentsOver.About(it)) }
-                    if (data.items.isEmpty() && found.files.hits.isEmpty()) item("nothing") { Nothing(data, found.busy) { sheets.show(DocumentsOver.Add) } }
-                    insideFiles(found.files) { hit -> go.files(found.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, project = data.project.id, page = hit.page) }
+                        if (data.going.isNotEmpty()) item("going end") { Spacer(Modifier.height(14.dp)) }
+                        if (data.looking.searches && data.items.isNotEmpty()) {
+                            item("found") { Quiet("${data.items.size} found", Modifier.padding(start = 4.dp, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
+                        }
+                        documents(data, across, chosen, {
+                            when {
+                                choosing -> pick(it)
+                                data.looking.trash -> if (data.canEdit || data.canErase) sheets.show(DocumentsOver.About(it))
+                                it is Document.Folder -> place(desk.looking.at(it.id))
+                                else -> go.files(data.items.filterIsInstance<Document.Paper>().map { one -> one.file }, it.id, project = data.project.id)
+                            }
+                        }, pick.takeIf { data.canEdit }) { sheets.show(DocumentsOver.About(it)) }
+                        if (data.items.isEmpty() && found.files.hits.isEmpty()) item("nothing") { Nothing(data, found.busy) { sheets.show(DocumentsOver.Add) } }
+                        insideFiles(found.files) { hit -> go.files(found.files.hits.map { it.file }.distinctBy { it.id }, hit.file.id, project = data.project.id, page = hit.page) }
+                    }
                 }
             }
-        }
-        if (choosing) {
-            ChosenThings(chosen, data, sheets, Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = under + 12.dp)) { picked = emptyList() }
         }
     }
     DocumentsSheets(data, desk, sheets, place) { picked = emptyList() }
@@ -256,58 +261,45 @@ internal val CHOSEN_BAR = 84.dp
 /** How wide a card is at least. */
 private val CARD = 168.dp
 
+/** Rows or cards. */
 @Composable
-private fun DocumentsHead(data: DocumentsData, onBack: () -> Unit, onLook: () -> Unit) = PageHead(
-    onBack = onBack,
-    end = {
-        val grid = data.looking.grid
-        if (!data.bare) IconAction(if (grid) Icons.Rows else Icons.Cards, if (grid) "Show as a list" else "Show as cards", onLook)
-    },
-) {
-    Row(Modifier.weight(1f).padding(start = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-        ProjectMark(data.project)
-        Text(data.project.name, color = LoomisTheme.colors.text2, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
+private fun LookAction(grid: Boolean, onLook: () -> Unit) = HeadAction(if (grid) Icons.Rows else Icons.Everything, if (grid) "Show as a list" else "Show as cards", onLook)
 
 /** Which folder is open, and the way to it, each step of which can be tapped. */
 @Composable
-private fun Place(data: DocumentsData, onPlace: (Looking) -> Unit, onAdd: () -> Unit) = Column(Modifier.padding(bottom = 14.dp)) {
+private fun Place(data: DocumentsData, onPlace: (Looking) -> Unit) = Column(Modifier.padding(bottom = 12.dp)) {
     val looking = data.looking
-    val name = if (looking.trash) "Trash" else data.path.lastOrNull()?.name ?: "Documents"
-    if (looking.trash || data.path.isNotEmpty()) {
-        Row(
-            Modifier.fillMaxWidth().semantics { contentDescription = "Where you are" }.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val steps = listOf<Pair<String?, String>>(null to "All documents") + data.path.dropLast(1).map { it.id to it.name }
-            steps.forEach { (folder, step) ->
-                TextAction(step, { onPlace(looking.at(folder)) }, color = LoomisTheme.colors.text2)
-                Icon(Icons.Next, null, Modifier.size(14.dp), tint = LoomisTheme.colors.quiet)
-            }
+    val name = if (looking.trash) "Trash" else data.path.lastOrNull()?.name.orEmpty()
+    Row(
+        Modifier.layoutOut(8.dp).fillMaxWidth().semantics { contentDescription = "Where you are" }.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val steps = listOf<Pair<String?, String>>(null to "All documents") + data.path.dropLast(1).map { it.id to it.name }
+        steps.forEach { (folder, step) ->
+            TextAction(step, { onPlace(looking.at(folder)) })
+            Icon(Icons.Next, null, Modifier.size(14.dp), tint = LoomisTheme.colors.quiet)
         }
     }
-    Text(name, Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-    if (looking.trash) Quiet("They are erased for good once this workspace’s time for the trash is over.", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), 14.5f)
-    if (data.canEdit && !looking.trash && !data.bare) WideButton("Add files or a folder", onAdd, Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), icon = Icons.Plus)
+    Text(name, Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = type(22f, Strong, -0.025f, 1.2f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (looking.trash) Quiet("They are erased for good once this workspace’s time for the trash is over.", Modifier.padding(horizontal = 4.dp, vertical = 4.dp), 13.5f)
 }
 
 @Composable
-private fun Tools(data: DocumentsData, words: TextFieldState, desk: Desk, sheets: Sheets<DocumentsOver>, onPlace: (Looking) -> Unit) = Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
+private fun Tools(data: DocumentsData, words: TextFieldState, desk: Desk, sheets: Sheets<DocumentsOver>, onPlace: (Looking) -> Unit) = Column(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(10.dp)) {
     val looking = data.looking
     if (!looking.trash) {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             SoftField(words, "Search names and inside files", Modifier.weight(1f), one = true, keyboard = KeyboardOptions(imeAction = ImeAction.Search))
             if (words.text.isNotEmpty()) IconAction(Icons.Close, "Clear the search", { words.clearText() }, Modifier.offset(x = 8.dp), size = 20.dp)
         }
     }
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(Modifier.layoutOut(16.dp).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!looking.trash) {
-            item { ChipButton(looking.kind?.many ?: "Any type", looking.kind != null, { sheets.show(DocumentsOver.Kind) }) }
-            item { ChipButton(data.people.find { it.id == looking.person }?.name ?: "Anyone", looking.person != null, { sheets.show(DocumentsOver.Person) }) }
+            item { ChipButton(looking.kind?.many ?: "Any type", looking.kind != null, { sheets.show(DocumentsOver.Kind) }, icon = Icons.Filter) }
+            item { ChipButton(data.people.find { it.id == looking.person }?.name ?: "Anyone", looking.person != null, { sheets.show(DocumentsOver.Person) }, icon = Icons.Person) }
         }
-        item { ChipButton(looking.sorting, false, { sheets.show(DocumentsOver.Sort) }) }
-        item { ChipButton("Trash", looking.trash, { onPlace(desk.looking.at(null, trash = !looking.trash)) }) }
+        item { ChipButton(looking.sorting, false, { sheets.show(DocumentsOver.Sort) }, icon = Icons.Order) }
+        item { ChipButton("Trash", looking.trash, { onPlace(desk.looking.at(null, trash = !looking.trash)) }, icon = Icons.Bin) }
     }
 }
 
@@ -346,26 +338,26 @@ internal val Looking.sorting: String
 private fun LazyListScope.documents(data: DocumentsData, across: Int, chosen: List<Document>, onOpen: (Document) -> Unit, onPick: ((Document) -> Unit)?, onMore: (Document) -> Unit) {
     val choosing = chosen.isNotEmpty()
     if (across == 1) {
-        items(data.items, key = { it.id }) { one ->
+        itemsIndexed(data.items, key = { _, one -> one.id }) { at, one ->
             val on = one in chosen
-            LinkRow(
-                one.name,
-                one.about(),
-                { onOpen(one) },
-                moves().background(if (on) LoomisTheme.colors.soft else LoomisTheme.colors.ground).semantics { if (choosing) selected = on },
-                holdLabel = "Choose several",
-                onHold = onPick?.let { { it(one) } },
-                end = {
-                    if (choosing) Tick(on) else if (data.hasMore(one)) IconAction(Icons.More, "More actions for ${one.name}", { onMore(one) }, Modifier.offset(x = 14.dp), size = 20.dp, tint = LoomisTheme.colors.quiet)
-                },
-            ) { DocumentMark(one, 40.dp) }
+            PanelRow(at, data.items.size, moves()) {
+                LinkRow(
+                    one.name,
+                    one.about(),
+                    { onOpen(one) },
+                    Modifier.background(if (on) LoomisTheme.colors.info.fill else Color.Transparent).semantics { if (choosing) selected = on },
+                    holdLabel = "Choose several",
+                    onHold = onPick?.let { { it(one) } },
+                    end = {
+                        if (choosing) Tick(on) else if (data.hasMore(one)) IconAction(Icons.More, "More actions for ${one.name}", { onMore(one) }, Modifier.offset(x = 10.dp), size = 20.dp, tint = LoomisTheme.colors.quiet)
+                    },
+                ) { DocumentMark(one, 36.dp) }
+            }
         }
         return
     }
-    // Cards bring no space above them, as rows do.
-    item("cards") { Spacer(Modifier.height(8.dp)) }
     items(data.items.chunked(across), key = { it.first().id }) { row ->
-        Row(moves().padding(horizontal = 16.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+        Row(moves().padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
             row.forEach { one ->
                 DocumentCard(one, if (choosing) one in chosen else null, Modifier.weight(1f), { onOpen(one) }, onPick?.let { { it(one) } }, { onMore(one) }.takeIf { data.hasMore(one) })
             }
@@ -389,14 +381,13 @@ private fun Document.about(): String {
 
 @Composable
 private fun DocumentMark(one: Document, size: Dp) = when (one) {
-    is Document.Folder -> FolderTile(Modifier.size(size), size * 0.55f)
+    is Document.Folder -> Box(Modifier.size(size), Alignment.Center) { FolderSign(size * 0.78f) }
     is Document.Paper -> FileMark(one.file, size)
 }
 
+/** A folder, filled and in the colour folders have everywhere. */
 @Composable
-private fun FolderTile(modifier: Modifier, icon: Dp) = Box(modifier.background(LoomisTheme.colors.track, Corners.Small), Alignment.Center) {
-    Icon(Icons.Folder, null, Modifier.size(icon), tint = LoomisTheme.colors.text2)
-}
+private fun FolderSign(size: Dp) = Icon(Icons.Folded, null, Modifier.size(size), tint = LoomisTheme.colors.chosen("#CA8A04"))
 
 @Composable
 private fun DocumentCard(one: Document, chosen: Boolean?, modifier: Modifier, onOpen: () -> Unit, onPick: (() -> Unit)?, onMore: (() -> Unit)?) {
@@ -421,7 +412,7 @@ private fun DocumentCard(one: Document, chosen: Boolean?, modifier: Modifier, on
 
 @Composable
 private fun CardPicture(one: Document) {
-    if (one !is Document.Paper) return FolderTile(Modifier.fillMaxSize(), 40.dp)
+    if (one !is Document.Paper) return Box(Modifier.fillMaxSize().background(LoomisTheme.colors.track), Alignment.Center) { FolderSign(48.dp) }
     val picture = if (one.file.pictured) shot(one.file, small = true).picture else null
     if (picture != null) return Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     Box(Modifier.fillMaxSize().background(LoomisTheme.colors.track), Alignment.Center) { FileMark(one.file.copy(pictured = false), 48.dp) }
@@ -467,26 +458,26 @@ internal fun rememberFound(query: String, project: String? = null, kind: FileKin
 private const val TYPING_MS = 220L
 
 /** The files with the searched words in them. */
-internal fun LazyListScope.insideFiles(found: FoundFiles, onOpen: (FoundFile) -> Unit) {
+internal fun LazyListScope.insideFiles(found: FoundFiles, modifier: Modifier = Modifier, onOpen: (FoundFile) -> Unit) {
     if (found.hits.isEmpty()) return
     item("inside files") {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 4.dp)) {
+        Column(modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp)) {
             Heading("Inside files")
             if (found.more) Quiet("The best matches. Add a word to find fewer.")
         }
     }
-    items(found.hits, key = { "inside ${it.file.id} ${it.page}" }) { hit -> FoundRow(hit, moves()) { onOpen(hit) } }
+    itemsIndexed(found.hits, key = { _, one -> "inside ${one.file.id} ${one.page}" }) { at, hit -> PanelRow(at, found.hits.size, moves().then(modifier)) { FoundRow(hit) { onOpen(hit) } } }
 }
 
 /** A file with the line round the words that were looked for. */
 @Composable
-private fun FoundRow(hit: FoundFile, modifier: Modifier, onOpen: () -> Unit) {
+private fun FoundRow(hit: FoundFile, onOpen: () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
-        modifier.fillMaxWidth().tap(onOpen, label = "Open").heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
-        Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxWidth().tap(onOpen, label = "Open").parted(62.dp).heightIn(min = 62.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        Arrangement.spacedBy(12.dp),
     ) {
-        FileMark(hit.file, 40.dp)
+        FileMark(hit.file, 36.dp)
         Column(Modifier.weight(1f)) {
             Text(hit.file.name, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
