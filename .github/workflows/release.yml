@@ -382,6 +382,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # As `sign`, for the phone's file: only the private key, and nothing that was built runs here.
+  sign-android:
+    name: Sign the phone's update
+    needs: android
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app that was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name loomis-android --dir built
+      - name: Sign
+        id: sign
+        env:
+          LOOMIS_UPDATE_KEY: ${{ secrets.LOOMIS_UPDATE_KEY }}
+        run: |
+          if [ -z "$LOOMIS_UPDATE_KEY" ]; then
+            echo "::notice::No LOOMIS_UPDATE_KEY: phones only tell about this version"
+            exit 0
+          fi
+          version=${GITHUB_REF_NAME#v}
+          bash installer/sign-update.sh "built/Loomis-$version.apk" "$version"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.sign.outputs.signed == 'yes' }}
+        with:
+          name: loomis-phone-update
+          path: built/Loomis-phone-update.txt
+          if-no-files-found: error
+          retention-days: 7
+
   contents:
     name: List of contents (SBOM)
     needs: settings
@@ -411,7 +450,7 @@ jobs:
   # One of these missing does not keep the others from the release.
   publish:
     name: Publish the Mac and Android apps
-    needs: [release, macos, android, contents]
+    needs: [release, macos, android, sign-android, contents]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -425,6 +464,7 @@ jobs:
           MACOS: ${{ needs.macos.result }}
           ANDROID: ${{ needs.android.result }}
           CONTENTS: ${{ needs.contents.result }}
+          SIGNED: ${{ needs.sign-android.outputs.signed }}
         run: |
           [ "$MACOS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-macos
           [ "$ANDROID" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-android
@@ -438,6 +478,11 @@ jobs:
           done
           sha256sum -- "${files[@]}" >> SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" --clobber -- "${files[@]}" SHA256SUMS.txt
+          # Last: with it, phones begin to fetch the app.
+          if [ "$SIGNED" = yes ]; then
+            gh run download "$GITHUB_RUN_ID" --name loomis-phone-update
+            gh release upload "$GITHUB_REF_NAME" --clobber -- Loomis-phone-update.txt
+          fi
 
   # Proof that these files came from this workflow and commit, for `gh attestation verify`. Last, so
   # that a fault here leaves the release as it is.
