@@ -33,7 +33,19 @@ data class KindCost(val kind: SubscriptionKind = SubscriptionKind.Other, val mon
 enum class SubscriptionKind { Domain, Hosting, Media, Email, Software, Other }
 
 @Serializable
-enum class CadenceUnit { Week, Month, Year }
+enum class CadenceUnit {
+    Week,
+    Month,
+    Year,
+
+    /** One of a newer Loomis. The words that came with it say which. */
+    Unknown,
+    ;
+
+    companion object {
+        val offered = entries - Unknown
+    }
+}
 
 @Serializable
 enum class SubscriptionState { Active, Paused, Cancelled }
@@ -85,23 +97,4 @@ data class SubscriptionDraft(
     val url: String = "",
     val note: String = "",
     val person: String? = null,
-) {
-    /** What is saved after [was] was opened: a field that was left alone stays as others have made it [now]. */
-    fun over(was: SubscriptionDraft, now: SubscriptionDraft): SubscriptionDraft {
-        fun <T> pick(of: (SubscriptionDraft) -> T): T = if (of(this) == of(was)) of(now) else of(this)
-        return SubscriptionDraft(
-            pick { it.name },
-            pick { it.provider },
-            pick { it.kind },
-            pick { it.amount },
-            pick { it.every },
-            pick { it.unit },
-            pick { it.started },
-            pick { it.next },
-            pick { it.auto },
-            pick { it.url },
-            pick { it.note },
-            pick { it.person },
-        )
-    }
-}
+)

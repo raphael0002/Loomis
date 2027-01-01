@@ -163,8 +163,7 @@ private fun EditSheet(data: SubscriptionsData, was: Subscription?, onClosed: () 
         Sheet(if (was == null) "New subscription" else was.name, closed) { close ->
             fun save() {
                 if (was != null && draft == before) return close()
-                val now = data.subscriptions.find { it.id == was?.id }?.draft() ?: before
-                sending.send(Call.SaveSubscription(data.project.id, was?.id, draft.over(before, now)), if (was == null) "Subscription added" else "Subscription saved") {
+                sending.send(Call.SaveSubscription(data.project.id, was?.id, draft, before.takeIf { was != null }), if (was == null) "Subscription added" else "Subscription saved") {
                     haptics.confirm()
                     done = true
                     close()
@@ -179,7 +178,7 @@ private fun EditSheet(data: SubscriptionsData, was: Subscription?, onClosed: () 
             null -> Unit
             Asks.Next -> DaySheet("When does it renew next?", draft.next, data.today, { if (it != null) draft = draft.copy(next = it) }, { asks = null }, needed = true)
             Asks.Started -> DaySheet("When did it start?", draft.started, data.today, { draft = draft.copy(started = it) }, { asks = null })
-            Asks.Person -> Picker("Who looks after it?", peopleOptions(data.people), setOf(draft.person), { draft = draft.copy(person = it) }, { asks = null })
+            Asks.Person -> Picker("Who looks after it?", peopleOptions(data.people + listOfNotNull(was?.person).filter { it !in data.people }), setOf(draft.person), { draft = draft.copy(person = it) }, { asks = null })
         }
     }
 }
@@ -195,7 +194,8 @@ private fun Fields(data: SubscriptionsData, was: Subscription?, draft: Subscript
     // One priced before the workspace changed its currency needs a new price.
     val moved = was?.price?.typed?.isEmpty() == true
     Typed("Price", draft.amount, { onChange(draft.copy(amount = it)) }, "Like 12.99", if (moved) "It was ${was.price.shown}. Type what it costs in ${data.currency} now." else "Each time it renews, in ${data.currency}.")
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    if (draft.unit == CadenceUnit.Unknown) Quiet("Renews: ${was?.rhythm.orEmpty()}. A newer Loomis can change how often.", Modifier.padding(start = 2.dp))
+    else Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("Renews every", Modifier.clearAndSetSemantics { }.padding(start = 2.dp), style = type(14.5f, Medium))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Plain(
@@ -208,7 +208,7 @@ private fun Fields(data: SubscriptionsData, was: Subscription?, draft: Subscript
                 { },
                 "Renews every how many",
             )
-            Segments(CadenceUnit.entries.map { it to if (draft.every == 1) it.name else "${it.name}s" }, draft.unit, { onChange(draft.copy(unit = it)) }, Modifier.weight(1f))
+            Segments(CadenceUnit.offered.map { it to if (draft.every == 1) it.name else "${it.name}s" }, draft.unit, { onChange(draft.copy(unit = it)) }, Modifier.weight(1f))
         }
     }
     DayTile("Next renewal", planDay(draft.next, data.today)) { onAsk(Asks.Next) }
@@ -217,7 +217,8 @@ private fun Fields(data: SubscriptionsData, was: Subscription?, draft: Subscript
             haptics.toggle(!draft.auto)
             onChange(draft.copy(auto = !draft.auto))
         }
-        val person = data.people.find { it.id == draft.person }
+        // Whoever looks after it may not open the project any more.
+        val person = (data.people + listOfNotNull(was?.person)).find { it.id == draft.person }
         SheetRow("Looked after by", end = person?.name ?: "Nobody", mark = { Avatar(person, size = 28.dp) }) { onAsk(Asks.Person) }
         SheetRow("Started", end = draft.started?.let { shortDay(it, data.today) } ?: "Not known", mark = { Tile(Icons.History) }) { onAsk(Asks.Started) }
     }

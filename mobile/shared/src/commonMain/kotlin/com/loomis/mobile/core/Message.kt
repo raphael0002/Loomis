@@ -390,10 +390,10 @@ sealed interface Call {
     @SerialName("RemoveExpense")
     data class RemoveExpense(val id: String) : Call
 
-    /** A new subscription of a project, or a change to the one with this [id]. */
+    /** A new subscription of a project, or a change to the one with this [id], whose sheet [opened] with this: what was left alone stays as others made it since. */
     @Serializable
     @SerialName("SaveSubscription")
-    data class SaveSubscription(val project: String, val id: String? = null, val draft: SubscriptionDraft) : Call
+    data class SaveSubscription(val project: String, val id: String? = null, val draft: SubscriptionDraft, val opened: SubscriptionDraft? = null) : Call
 
     /** Pauses, resumes or cancels one. */
     @Serializable
