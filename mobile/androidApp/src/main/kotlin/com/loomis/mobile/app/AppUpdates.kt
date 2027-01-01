@@ -9,6 +9,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build.VERSION
 import android.os.Build.VERSION_CODES
@@ -18,6 +19,7 @@ import com.loomis.mobile.core.NewerFile
 import com.loomis.mobile.core.Updates
 import com.loomis.mobile.core.Updating
 import com.loomis.mobile.core.changed
+import com.loomis.mobile.core.cutOff
 import com.loomis.mobile.core.fetchable
 import com.loomis.mobile.core.tooLarge
 import com.loomis.mobile.core.unfit
@@ -29,6 +31,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,26 +47,34 @@ private class Refused(val why: String) : Exception(why)
 /** Brings a newer Loomis onto this phone: fetched into the app's own folder, checked there, and installed by Android once the person agrees. */
 internal class AppUpdates(private val app: LoomisApplication, private val scope: CoroutineScope) : Updates {
     override val state = MutableStateFlow<Updating>(Updating.No)
+    override val metered get() = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     private val folder = File(app.cacheDir, "updates")
     private val file = File(folder, "Loomis.apk")
     private val packages get() = app.packageManager
-
-    /** What goes on. It begins with deleting what an update before left behind: that is in place, or was given up. */
-    private var work: Job = scope.launch(Dispatchers.IO) { folder.deleteRecursively() }
-
-    /** What the file has to be. */
-    private var wanted: NewerFile? = null
 
     /** What Android was asked last. An answer about one before it says nothing any more. */
     @Volatile
     private var asked = PackageInstaller.SessionInfo.INVALID_ID
 
+    /** What goes on. It begins with deleting what an update before left behind: that is in place, or was given up. */
+    private var work: Job = scope.launch(Dispatchers.IO) { clear() }
+
+    /** What the file has to be. */
+    override var wanted: NewerFile? = null
+        private set
+
+
     /** Cut when the person stops: a read waits for the network, and does not hear of it otherwise. */
     @Volatile
     private var line: HttpURLConnection? = null
 
+    /** Android may end the app when a person allows it to install, and what was fetched would be gone: so that comes first. */
     override fun fetch(file: NewerFile) = start {
         wanted = file
+        if (!packages.canRequestPackageInstalls()) {
+            state.value = Updating.NeedsLeave
+            return@start
+        }
         state.value = Updating.Fetching(0, file.size)
         withContext(Dispatchers.IO) { download(file) }
         state.value = Updating.Checking
@@ -97,15 +108,34 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
 
     /** The person is in the app again, maybe from allowing it. */
     fun back() {
-        if (state.value == Updating.NeedsLeave && packages.canRequestPackageInstalls()) install()
+        if (state.value != Updating.NeedsLeave || !packages.canRequestPackageInstalls()) return
+        if (file.exists()) install() else wanted?.let(::fetch)
     }
 
     override fun stop() {
         val before = work
         work = scope.launch {
             before.end()
-            withContext(Dispatchers.IO) { folder.deleteRecursively() }
+            withContext(Dispatchers.IO) { clear() }
             state.value = Updating.No
+        }
+    }
+
+    private fun clear() {
+        takeBack()
+        folder.deleteRecursively()
+    }
+
+    /** Android no longer has anything of ours to install. Its answers to that are about nothing any more. */
+    private fun takeBack() {
+        asked = PackageInstaller.SessionInfo.INVALID_ID
+        val installer = packages.packageInstaller
+        for (session in installer.mySessions) {
+            try {
+                installer.abandonSession(session.sessionId)
+            } catch (_: SecurityException) {
+                // It ended meanwhile.
+            }
         }
     }
 
@@ -125,28 +155,34 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
             } catch (refused: Refused) {
                 fail(refused.why)
             } catch (_: IOException) {
-                fail("The download stopped. Check the connection, then try again.")
+                fail(withContext(Dispatchers.IO) { cutOff((wanted?.size ?: 0) - file.length(), app.cacheDir.usableSpace) })
             } catch (_: SecurityException) {
                 fail("Android did not let Loomis install it.")
+            } catch (ended: CancellationException) {
+                throw ended
+            } catch (_: IllegalStateException) {
+                fail("Android could not take the update. Try again.")
             }
         }
     }
 
     private suspend fun fail(why: String) {
-        withContext(Dispatchers.IO) { folder.deleteRecursively() }
+        withContext(Dispatchers.IO) { clear() }
         state.value = Updating.Failed(why)
     }
 
     private suspend fun download(wanted: NewerFile) {
         val tried = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!fetchable(wanted.address, tried)) throw Refused("The address of the update is not safe, so it was not used.")
-        folder.deleteRecursively()
+        clear()
         if (!folder.mkdirs()) throw IOException("no folder for the update")
         tooLarge(wanted.size, folder.usableSpace)?.let { throw Refused(it) }
         // It follows from one https address to another, and never to one without.
         val line = URL(wanted.address).openConnection() as HttpURLConnection
         this.line = line
         try {
+            // Android would tell the phone's model and version.
+            line.setRequestProperty("User-Agent", "Loomis")
             line.connectTimeout = CONNECT_MS
             line.readTimeout = READ_MS
             if (line.responseCode != HttpURLConnection.HTTP_OK) throw Refused("The update is not there yet (${line.responseCode}). Try again later.")
@@ -178,8 +214,8 @@ internal class AppUpdates(private val app: LoomisApplication, private val scope:
 
     /** Gives the file to Android, which asks the person and answers [InstallReceiver]. */
     private fun hand() {
+        takeBack()
         val installer = packages.packageInstaller
-        installer.mySessions.forEach { installer.abandonSession(it.sessionId) }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(app.packageName)
         params.setSize(file.length())

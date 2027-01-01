@@ -5,6 +5,8 @@ use crate::DomainError;
 
 /// How often a running app looks for a new version; it also looks at each start.
 pub const UPDATE_LOOK_EVERY: Duration = Duration::from_hours(24);
+/// The same while a new version is out whose file for this system is still to come.
+pub const UPDATE_LOOK_SOON: Duration = Duration::from_hours(1);
 
 /// Whether an app asks about `version` now. `put_off` is the one someone chose Later for, and how
 /// long ago.
