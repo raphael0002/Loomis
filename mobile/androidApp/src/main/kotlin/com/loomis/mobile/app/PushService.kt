@@ -13,11 +13,14 @@ class PushService : FirebaseMessagingService() {
     private val alerts get() = app.alerts
 
     override fun onMessageReceived(message: RemoteMessage) {
-        news(message.data)?.let(alerts::show)
+        news(message.data, ::subscription)?.let(alerts::show)
         val ring = ringPush(message.data) ?: return
         // Here until it rings: Android may stop the app once this returns.
         if (alerts.reached) runBlocking(Dispatchers.Main) { app.ringer.heard(ring) }
     }
+
+    /** What the Inbox of the open app calls it. */
+    private fun subscription(id: String) = app.loomis.inbox.value?.items?.firstNotNullOfOrNull { item -> item.renewal?.takeIf { it.subscription == id }?.name }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) = alerts.moved(token)
