@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -91,6 +92,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
@@ -644,13 +646,16 @@ private fun AddCard(project: String, state: State, above: Int) {
     val whole = remember { BringIntoViewRequester() }
     val keyboard = WindowInsets.ime
     val density = LocalDensity.current
+    val under by rememberUpdatedState(with(density) { LocalBottomSpace.current.toPx() })
+    var size by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(above) {
         // The keyboard rises over some frames, and each task written down pushes the card further: it stays in sight, with its buttons.
         withFrameMillis { }
-        snapshotFlow { keyboard.getBottom(density) }.collectLatest { whole.bringIntoView() }
+        // Without a keyboard on the screen it is the timer and the tabs that it must not hide behind.
+        snapshotFlow { keyboard.getBottom(density) }.collectLatest { up -> whole.bringIntoView(Rect(Offset.Zero, Size(size.width.toFloat(), size.height + if (up > 0) 0f else under))) }
     }
-    Column(Modifier.bringIntoViewRequester(whole).fillMaxWidth().clip(round(16)).background(colors.card).border(1.5.dp, colors.accent, round(16)).padding(start = 13.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
+    Column(Modifier.bringIntoViewRequester(whole).onSizeChanged { size = it }.fillMaxWidth().clip(round(16)).background(colors.card).border(1.5.dp, colors.accent, round(16)).padding(start = 13.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)) {
         Plain(title, { title = it }, "What has to be done?", type(15f, Medium), Modifier.focusRequester(focus), onDone = ::add, name = "Title of the new task")
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp, Alignment.End), Alignment.CenterVertically) {
             TextAction("Close", { title = ""; open = false }, color = colors.quiet)
