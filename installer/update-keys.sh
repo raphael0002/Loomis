@@ -15,7 +15,9 @@ fi
 repository=$1 folder=$2
 
 gh repo view "$repository" --json nameWithOwner >/dev/null
-if gh variable list -R "$repository" --json name -q '.[].name' | grep -qx LOOMIS_UPDATE_KEYS; then
+# By itself: when GitHub does not answer, nothing may be taken for "none yet".
+names=$(gh variable list -R "$repository" --json name -q '.[].name')
+if grep -qx LOOMIS_UPDATE_KEYS <<<"$names"; then
 	echo "$repository has update keys already. New ones would stop every installed Loomis from updating." >&2
 	exit 1
 fi
@@ -31,6 +33,10 @@ fi
 
 umask 077
 mkdir "$folder"
+if command -v icacls >/dev/null; then
+	# Windows knows no umask.
+	MSYS2_ARG_CONV_EXCL='*' icacls "$(cygpath -w "$folder")" /inheritance:r /grant:r "$USERDOMAIN\\$USERNAME:(OI)(CI)F" >/dev/null
+fi
 public=()
 for name in first second; do
 	openssl genpkey -algorithm ed25519 -out "$folder/loomis-update-$name.pem"

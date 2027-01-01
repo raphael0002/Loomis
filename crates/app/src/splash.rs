@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use client::{Installer, Updates, start_update};
+use client::{Installer, Updates};
 use domain::Version;
 use gpui_kit::{
     Context, Div, Entity, FontWeight, IntoElement, Render, Role, SharedString, Stateful, Task,
@@ -116,6 +116,13 @@ enum Found {
 
 impl Start {
     pub(crate) fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Nothing else draws it again where nothing may move.
+        cx.spawn(async move |this, cx| {
+            let late = Duration::from_secs_f32(LATE);
+            cx.background_executor().timer(late).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
         Self {
             shell: None,
             began: cx.background_executor().now(),
@@ -152,9 +159,12 @@ impl Start {
                     });
                     let Ok(wait) = told else { return };
                     cx.background_executor().timer(wait).await;
-                    let name = profile.name.clone();
+                    let (dir, name) = (profile.dir.clone(), profile.name.clone());
+                    let page = format!("update {version}\n");
                     let started = cx
-                        .background_spawn(async move { start_update(&file, &installer, &name) })
+                        .background_spawn(async move {
+                            updates::put_in(&dir, &page, (&installer, &file), &name)
+                        })
                         .await;
                     if started.is_ok() {
                         return updates::closes(cx).await;

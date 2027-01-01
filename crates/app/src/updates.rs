@@ -13,7 +13,7 @@ use std::{
 
 use client::{
     Installer, Update, UpdateError, Updates, Way, asks_now, clear_updates, first_try, keep_put_off,
-    put_off, start_update,
+    put_off, start_update, was_tried,
 };
 use domain::{UPDATE_LOOK_EVERY, Version};
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Task};
@@ -110,8 +110,24 @@ pub(crate) fn at_start(updates: &Updates, dir: &Path) -> Option<(Installer, Path
     if switched_off(dir).exists() || others_open(dir) {
         return None;
     }
-    let (installer, file) = updates.waiting(&fetched_to(dir))?;
+    let (installer, file) = updates.waiting(&fetched_to(dir), was_tried(dir))?;
     first_try(dir, installer.version()).then_some((installer, file))
+}
+
+/// Starts the installer `file`, which opens `profile` again on `page`. Its first line names the
+/// update, so that the next start can say whether it is in.
+pub(crate) fn put_in(
+    dir: &Path,
+    page: &str,
+    (installer, file): (&Installer, &Path),
+    profile: &str,
+) -> Result<(), UpdateError> {
+    let kept = dir.join("page");
+    // Without it the restart only ends on another page.
+    fs::write(&kept, page).ok();
+    start_update(file, installer, profile).inspect_err(|_| {
+        fs::remove_file(&kept).ok();
+    })
 }
 
 /// Closes Loomis for an installer that was started. That asks for it once its own window is there,
@@ -364,11 +380,10 @@ impl Updater {
         }
         self.restarting = true;
         cx.notify();
-        let kept = self.dir.join("page");
-        // Without it the restart only ends on another page.
-        fs::write(&kept, page).ok();
+        let (dir, page) = (self.dir.clone(), page.to_owned());
         let profile = self.profile.clone();
-        let started = cx.background_spawn(async move { start_update(&file, &installer, &profile) });
+        let started =
+            cx.background_spawn(async move { put_in(&dir, &page, (&installer, &file), &profile) });
         cx.spawn(async move |this, cx| {
             let Err(error) = started.await else {
                 closes(cx).await;
@@ -377,7 +392,6 @@ impl Updater {
             this.update(cx, |this, cx| {
                 this.restarting = false;
                 cx.notify();
-                fs::remove_file(&kept).ok();
                 (this.found, this.looked) = (None, None);
                 this.trouble = Some(trouble(&error));
                 this.trouble.clone()

@@ -87,7 +87,10 @@ impl Render for View {
         };
         let whole = tile::on_stage("theater-full", label, press, cx)
             .child(ui::icon(icon, 14., white().into()))
-            .child(label);
+            .child(label)
+            .opacity(0.)
+            .group_hover("theater", |it| it.opacity(1.))
+            .focus_visible(|it| it.opacity(1.));
         let picture = self.shot.as_ref().map(tile::whole);
         let waits = picture.is_none().then(|| {
             div()
@@ -125,15 +128,7 @@ impl Render for View {
             .group("theater")
             .children(picture)
             .children(waits)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(12.))
-                    .opacity(0.)
-                    .group_hover("theater", |tools| tools.opacity(1.))
-                    .child(whole),
-            )
+            .child(div().absolute().top(px(12.)).right(px(12.)).child(whole))
     }
 }
 

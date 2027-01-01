@@ -96,6 +96,8 @@ Type: files; Name: "{app}\app.ico"
 
 [UninstallDelete]
 Type: files; Name: "{app}\is-*.tmp"
+; Made before the files are copied (KeepToOneself), so it is not in the list of what was installed.
+Type: dirifempty; Name: "{app}"
 
 [Files]
 ; For the first picture, before the long unpacking.
@@ -624,7 +626,7 @@ begin
     end;
     Stuck := True;
   end
-  else if GetSpaceOnDisk64(ExtractFileDrive(Folder), Free, All) and (Free < {#FileSize(Exe)} * 2) then
+  else if GetSpaceOnDisk64(ExtractFileDrive(WizardDirValue), Free, All) and (Free < {#FileSize(Exe)} * 2) then
     Result := 'There is not enough room on this computer. Loomis needs ' + IntToStr({#FileSize(Exe)} * 2 div 1048576) + ' MB. Nothing was changed.';
   if (Result <> '') and not Stuck then
     Tell('trouble ' + Result);
@@ -660,10 +662,78 @@ begin
     Result := (Found = Nothing) and OnDesktop.Checked;
 end;
 
+{ Outside the person's own folders, such as at the top of a disk, every account of the computer may
+  change what is there, and so the program that this person starts. This leaves it to them alone. }
+function KeepToOneself(const Target: String): Boolean;
+var
+  Me: String;
+
+  function Icacls(const Words: String): Boolean;
+  var
+    Code: Integer;
+  begin
+    Result := Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Target) + ' ' + Words, '', SW_HIDE,
+      ewWaitUntilTerminated, Code) and (Code = 0);
+  end;
+
+begin
+  Result := Pos(Lowercase(AddBackslash(GetEnv('USERPROFILE'))), Lowercase(Target)) = 1;
+  if Result then
+    exit;
+  Me := AddQuotes(GetEnv('USERDOMAIN') + '\' + GetUserNameString);
+  { System and Administrators by number: their names differ from language to language. }
+  Result := ForceDirectories(Target) and Icacls('/reset')
+    and Icacls('/inheritance:r /grant:r ' + Me + ':(OI)(CI)F *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F')
+    and Icacls('/setowner ' + Me);
+end;
+
+{ Removes the program from the folder it had, when it goes to another one; the person's data stays.
+  The last thing before the files are copied: what can be in the way was looked at before. }
+function LeaveOldFolder(const Target: String): String;
+var
+  Old: String;
+  Code, Tries: Integer;
+begin
+  Result := '';
+  Old := AddBackslash(Folder);
+  if (Found = Nothing) or (CompareText(Old, AddBackslash(Target)) = 0) then
+    exit;
+  Tell('leaving');
+  if FileExists(Old + 'unins000.exe') then
+    if Exec(Old + 'unins000.exe', '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code)
+      and (Code = 0) then
+      { It works on from a copy of itself. }
+      for Tries := 1 to 300 do begin
+        if not FileExists(Old + 'unins000.exe') and not RegKeyExists(HKA, '{#Uninstalls}') then
+          break;
+        Sleep(200);
+      end;
+  if FileExists(Old + 'Loomis.exe') then
+    Result := 'Loomis could not be removed from its old folder. Nothing was changed.'
+  else begin
+    Found := Nothing;
+    Folder := Target;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Target: String;
 begin
   if WizardSilent then
     Result := Obstacle;
+  if Result <> '' then
+    exit;
+  Target := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  { One that is there already works as it did, also on a disk that knows no rights. }
+  if not KeepToOneself(Target) and not FileExists(AddBackslash(Target) + 'Loomis.exe') then begin
+    RemoveDir(Target);
+    Result := 'That folder cannot be kept from the other accounts of this computer. Choose another one. Nothing was changed.';
+  end
+  else if WizardSilent then
+    Result := LeaveOldFolder(Target);
+  if Result <> '' then
+    Tell('trouble ' + Result);
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
@@ -688,8 +758,6 @@ begin
     Installed := True;
 end;
 
-{ Opens Loomis: after an install with a window, and after every update that the app started, even
-  one that failed. }
 function Shows(const Exe: String): Boolean;
 var
   Window: HWND;
@@ -703,6 +771,8 @@ begin
   end;
 end;
 
+{ Opens Loomis: after an install with a window, and after every update that the app started, even
+  one that failed. }
 procedure Reopen;
 var
   Exe, Profile, Words: String;

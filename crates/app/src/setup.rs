@@ -10,8 +10,8 @@ use std::{
 
 use gpui_kit::{
     App, AppContext as _, Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role,
-    SharedString, Stateful, TaskExt as _, TitlebarOptions, Toggled, Window, WindowBounds,
-    WindowOptions, div, open_window, prelude::*, relative, size, transparent_black,
+    SharedString, Stateful, TitlebarOptions, Toggled, Window, WindowBounds, WindowOptions, div,
+    open_window, prelude::*, relative, size, transparent_black,
 };
 
 use crate::{
@@ -97,7 +97,7 @@ pub(crate) fn open(asked: Asked, cx: &mut App) {
         ..WindowOptions::default()
     };
     cx.on_window_closed(|cx, _| cx.quit()).detach();
-    open_window(options, cx, |window, cx| {
+    let opened = open_window(options, cx, |window, cx| {
         theme::follow(window, cx);
         let setup = cx.new(|cx| Setup::new(facts, window, cx));
         let works = setup.downgrade();
@@ -109,8 +109,14 @@ pub(crate) fn open(asked: Asked, cx: &mut App) {
         let start = setup.read(cx).facts.start;
         window.on_next_frame(move |_, _| close(start));
         setup
+    });
+    cx.spawn(async move |_| {
+        // The installer shows its own plain window then; without this it would wait for ever.
+        if opened.await.is_err() {
+            std::process::exit(2);
+        }
     })
-    .detach_and_log_err(cx);
+    .detach();
 }
 
 /// Closes the installer's picture of this window, which covers it by now.
@@ -268,7 +274,14 @@ impl Setup {
                 cx.update(|cx| cx.quit());
             })
             .detach();
-        } else if let Some(Told::Trouble(trouble)) = over {
+        } else if let Some(Told::Trouble(mut trouble)) = over {
+            let gone = self.facts.kind != Kind::New && !work::is_in(&self.facts.folder);
+            if let (Trouble::Other(why), true) = (&mut trouble, gone) {
+                // It left its old folder, and did not get into the new one.
+                self.facts.kind = Kind::New;
+                let name = &self.facts.name;
+                why.push_str(&format!(" {name} is not installed now; your work is safe."));
+            }
             self.stage = Stage::Trouble(trouble);
         } else {
             self.stage = Stage::Done;
@@ -285,7 +298,7 @@ impl Setup {
                     "{} is installed, but did not open: {error}",
                     self.facts.name
                 );
-                self.stage = Stage::Trouble(Trouble::Other(why));
+                self.stage = Stage::Trouble(Trouble::Shut(why));
                 cx.notify();
             }
         }
@@ -779,9 +792,25 @@ impl Setup {
                 ];
                 (format!("{name} is still open"), text.to_owned(), each)
             }
+            Trouble::Shut(why) => {
+                let open = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    this.open_loomis(cx);
+                };
+                let open = button("setup-open", "Try again", Some(&self.main), p, open, cx);
+                ("That did not work".to_owned(), why.clone(), vec![open])
+            }
             Trouble::Other(why) => {
-                let again = button("setup-again", "Try again", Some(&self.main), p, again, cx);
-                ("That did not work".to_owned(), why.clone(), vec![again])
+                let choose = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.stage = Stage::Ask;
+                    this.look();
+                    this.main.focus(window, cx);
+                    cx.notify();
+                };
+                let each = vec![
+                    button("setup-back", "Choose another folder", None, p, choose, cx),
+                    button("setup-again", "Try again", Some(&self.main), p, again, cx),
+                ];
+                ("That did not work".to_owned(), why.clone(), each)
             }
         };
         let body = div()

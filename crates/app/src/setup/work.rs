@@ -9,8 +9,6 @@ use std::{
 
 /// Between two looks at how far it is.
 const LOOK: Duration = Duration::from_millis(80);
-/// How long the old one may take to be gone, before the new one goes to another folder.
-const LEAVES: Duration = Duration::from_secs(60);
 /// Seconds for an open Loomis to save and end, before the window offers to end it.
 const WAITS: u8 = 8;
 
@@ -224,6 +222,8 @@ pub(super) enum Step {
 pub(super) enum Trouble {
     /// Loomis is open and does not end when it is asked to.
     Open,
+    /// It is installed, but does not open.
+    Shut(String),
     Other(String),
 }
 
@@ -241,6 +241,7 @@ impl Told {
         let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
         Some(match word {
             "closing" => Self::Step(Step::Closing),
+            "leaving" => Self::Step(Step::Leaving),
             "copying" => Self::Step(Step::Copying(rest.parse().ok().filter(|at| *at <= 100)?)),
             "done" => Self::Done,
             "open" => Self::Trouble(Trouble::Open),
@@ -281,11 +282,6 @@ pub(super) fn words(facts: &Facts, choice: &Choice) -> Vec<String> {
 pub(super) fn install(facts: &Facts, choice: &Choice, tell: &impl Fn(Step)) -> Result<(), Trouble> {
     let other = |error: io::Error| Trouble::Other(format!("The installer did not start: {error}"));
     fs::remove_file(&facts.state).ok();
-    let moves = facts.kind != Kind::New && !same(&choice.folder, &facts.folder);
-    if moves {
-        tell(Step::Leaving);
-        leave(&facts.folder, choice.close)?;
-    }
     let mut works = Command::new(&facts.setup)
         .args(words(facts, choice))
         .spawn()
@@ -313,30 +309,6 @@ pub(super) fn install(facts: &Facts, choice: &Choice, tell: &impl Fn(Step)) -> R
     }
 }
 
-/// Removes the program from `folder`; the person's data stays. Nothing there is as good.
-fn leave(folder: &Path, close: bool) -> Result<(), Trouble> {
-    let (removes, program) = (folder.join("unins000.exe"), folder.join("Loomis.exe"));
-    if !removes.exists() {
-        return Ok(());
-    }
-    let mut asks = Command::new(&removes);
-    asks.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
-    asks.arg(format!("/WAIT={WAITS}"));
-    if close {
-        asks.arg("/CLOSE");
-    }
-    let ended = asks.status();
-    // It works on from a copy of itself, which this one does not wait for.
-    let until = Instant::now() + LEAVES;
-    while ended.as_ref().is_ok_and(std::process::ExitStatus::success) && Instant::now() < until {
-        if !removes.exists() && !program.exists() {
-            return Ok(());
-        }
-        std::thread::sleep(LOOK);
-    }
-    Err(Trouble::Open)
-}
-
 /// Follows an installer that works already; `None` when nothing was heard of it for too long.
 pub(super) fn watch(state: &Path, silent: Duration, tell: &impl Fn(Step)) -> Option<Told> {
     let (mut last, mut heard) = (None, Instant::now());
@@ -354,6 +326,11 @@ pub(super) fn watch(state: &Path, silent: Duration, tell: &impl Fn(Step)) -> Opt
         std::thread::sleep(LOOK);
     }
     None
+}
+
+/// Whether Loomis is in `folder`.
+pub(super) fn is_in(folder: &Path) -> bool {
+    folder.join("Loomis.exe").exists()
 }
 
 /// Opens the installed Loomis.

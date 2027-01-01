@@ -132,9 +132,13 @@ const TRIED: &str = "update-tried";
 /// Whether `version` may be put in place without asking: once, so that one which cannot be
 /// installed does not keep Loomis from opening. That is kept in the app's folder `dir`.
 pub fn first_try(dir: &Path, version: Version) -> bool {
-    let (file, version) = (dir.join(TRIED), version.to_string());
-    let tried = fs::read_to_string(&file).is_ok_and(|tried| tried == version);
-    !tried && fs::write(&file, version).is_ok()
+    was_tried(dir) != Some(version) && fs::write(dir.join(TRIED), version.to_string()).is_ok()
+}
+
+/// The version that `first_try` was last asked about.
+#[must_use]
+pub fn was_tried(dir: &Path) -> Option<Version> {
+    fs::read_to_string(dir.join(TRIED)).ok()?.parse().ok()
 }
 
 /// Whether to ask about `version` now, or it was put off not long ago.
@@ -279,10 +283,10 @@ impl Updates {
         format!("{}/download/v{version}/{name}", self.releases)
     }
 
-    /// The newest installer that `fetch` left in `folder`, if it is still what was signed and newer
-    /// than this app. Asks nobody.
+    /// The newest installer that `fetch` left in `folder`, if it is still what was signed, newer
+    /// than this app and not `tried`. Asks nobody. Deletes those that are in place by now.
     #[must_use]
-    pub fn waiting(&self, folder: &Path) -> Option<(Installer, PathBuf)> {
+    pub fn waiting(&self, folder: &Path, tried: Option<Version>) -> Option<(Installer, PathBuf)> {
         if !self.installs {
             return None;
         }
@@ -292,10 +296,18 @@ impl Updates {
                 file.extension()? == "txt" && file.metadata().ok()?.len() <= SIGNED_MAX as u64;
             let text = small.then(|| fs::read(&file).ok()).flatten()?;
             let (_, installer) = signed(&text, &self.keys)?;
-            (installer.version > self.running).then_some(installer)
+            if installer.version <= self.running {
+                // What an installer that still ends holds on to, the next start deletes.
+                fs::remove_file(folder.join(installer.name())).ok();
+                return None;
+            }
+            Some(installer)
         };
         let found = fs::read_dir(folder).ok()?.flatten().filter_map(vouched);
         let installer = found.max_by_key(|installer| installer.version)?;
+        if tried == Some(installer.version) {
+            return None;
+        }
         let file = folder.join(installer.name());
         verified(&file, &installer).ok()?;
         Some((installer, file))

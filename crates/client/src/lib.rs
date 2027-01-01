@@ -48,5 +48,5 @@ pub use session::{
 pub use token_store::{StoreError, TokenStore, forget_sign_ins};
 pub use update::{
     Installer, Update, UpdateError, Updates, VERSION, Way, asks_now, clear_updates, first_try,
-    keep_put_off, put_off, start_update,
+    keep_put_off, put_off, start_update, was_tried,
 };

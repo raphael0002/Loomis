@@ -90,6 +90,21 @@ Assert $open.HasExited 'the one that hung is gone'
 Assert ((Get-Content $state -Raw).Trim() -eq 'done') 'and the installer says that it is done'
 Remove-Item $state
 
+# To the top of a disk, where every account may write, away from one that hangs; and back.
+$moved = Join-Path "$env:SystemDrive\" (Split-Path $app -Leaf)
+$open = Start-Process $exe '--profile', 'check', '--server', 'http://127.0.0.1:9' -PassThru
+Assert (Wait-For { $open.Refresh(); $open.MainWindowHandle -ne 0 }) 'Loomis opens before it moves'
+[void] [Loomis.Hangs]::NtSuspendProcess($open.Handle)
+Assert ((Install $Setup '/WAIT=2', '/CLOSE', "`"/DIR=$moved`"") -eq 0) 'it moves to another folder'
+Assert ((Get-FileHash "$moved\Loomis.exe").Hash -eq $whole) 'and is there'
+Assert (-not (Test-Path $app)) 'and nowhere else'
+Assert ((Installed) -eq $Version) 'and Windows lists it once'
+$others = (Get-Acl "$moved\Loomis.exe").Access.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value |
+    Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+Assert (-not $others) 'and no other account may change it'
+Assert ((Install $Setup "`"/DIR=$app`"") -eq 0) 'it moves back'
+Assert (-not (Test-Path $moved)) 'and leaves no folder behind'
+
 Assert ((Install $Newer) -eq 0) 'a newer version installs'
 $newest = Installed
 Assert ((Install $Setup) -ne 0) "over $newest the older one gives up"
