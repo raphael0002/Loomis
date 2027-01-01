@@ -41,6 +41,7 @@ mod schedule;
 mod setup;
 mod sprints;
 mod storage;
+mod subscriptions;
 mod team;
 mod time;
 mod triage;
@@ -206,6 +207,11 @@ impl<'a> View<'a> {
             Screen::Budget { id } => self
                 .budget(id)
                 .map_or(Event::Gone { screen }, |data| Event::Budget(Box::new(data))),
+            Screen::Subscriptions { id } => self
+                .subscriptions(id)
+                .map_or(Event::Gone { screen }, |data| {
+                    Event::Subscriptions(Box::new(data))
+                }),
             Screen::Rates => self
                 .hour_rates()
                 .map_or(Event::Gone { screen }, Event::Rates),
@@ -489,6 +495,7 @@ impl<'a> View<'a> {
             target: row.target,
             people: team.len(),
             budget: self.opens_budget(row.id),
+            subscriptions: self.opens_subscriptions(row.id),
             team: team
                 .into_iter()
                 .take(FACES)

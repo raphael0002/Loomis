@@ -33,7 +33,7 @@ pub(super) fn lasts(lasts: domain::Lasts) -> Lasts {
     }
 }
 
-fn amount(minor: i64, currency: Currency) -> Amount {
+pub(super) fn amount(minor: i64, currency: Currency) -> Amount {
     let money = Money::new(minor, currency);
     Amount {
         shown: money.exact(),
