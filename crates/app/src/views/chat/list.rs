@@ -29,7 +29,7 @@ use crate::{
         tokens::{self, PageColors},
     },
     views::{
-        call::{limited, live},
+        call::{carry, limited, live},
         people::kit,
         planning::{clock_at, date_text, day_at, today},
         status,
@@ -384,6 +384,7 @@ fn channels(
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
     let may_start = this.may_start();
+    let carries = this.carries_someone();
     let voice = this.engine.model().voice_offered();
     let Some(chat) = &mut this.chat else {
         return Vec::new();
@@ -393,7 +394,7 @@ fn channels(
     };
     let mut shown = Vec::new();
     let mut parts = Vec::new();
-    let dragging = cx.has_active_drag();
+    let dragging = cx.has_active_drag() && !carries;
     let favourites = Section::Own(Shelf::Favourites);
     // A first favourite needs a place to be dropped on.
     let first = (dragging && !listed.sections().any(|s| s == favourites)).then_some(favourites);
@@ -592,7 +593,8 @@ fn row(
     let talking: Vec<_> = people
         .map(|(user, who)| {
             let now = (speaking.contains_key(user), this.shows_in(*user, entry.id));
-            talker((*user, entry.id), who, now, p, cx)
+            let carried = this.carried(*user, entry.id, who);
+            carry::carries(talker((*user, entry.id), who, now, p, cx), carried, cx)
         })
         .collect();
     let (id, voice) = (entry.id, entry.voice);
@@ -602,6 +604,10 @@ fn row(
     let behind = if open { page.on } else { page.pane };
     let tip = (entry.other.as_ref()).map(|(_, status)| SharedString::from(status.clone()));
     div()
+        .when(voice, |part| {
+            let part = part.border_1().border_color(transparent_black());
+            carry::lands(part, id, &page, cx)
+        })
         .child(
             div()
                 .id(row_name(id))
@@ -737,6 +743,7 @@ fn talker(
     let state: String = states.map(|(_, state)| *state).collect();
     div()
         .id(SharedString::from(format!("chat-talker-{user}")))
+        .debug_selector(move || format!("chat-talker-{user}"))
         .role(Role::ListItem)
         .aria_label(format!("{} in the call{state}", who.name))
         .h(px(28.))

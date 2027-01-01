@@ -1,9 +1,9 @@
 //! One person of a call: their face, their name, and what is always seen of how they are.
-use crate::ui::Clickable as _;
+use crate::ui::Clickable;
 use domain::{Show, UserId};
 use gpui_kit::{
-    BoxShadow, Context, Div, FontWeight, Img, KeyDownEvent, MouseButton, ObjectFit, Rgba, Role,
-    SharedString, Stateful, div, img, prelude::*, transparent_black, white,
+    BoxShadow, ClickEvent, Context, Div, FontWeight, Img, KeyDownEvent, MouseButton, ObjectFit,
+    Rgba, Role, SharedString, Stateful, black, div, img, prelude::*, transparent_black, white,
 };
 
 use super::{
@@ -11,6 +11,7 @@ use super::{
         Workspace,
         people::kit::{self, Press},
     },
+    carry::{Carried, carries},
     films::{Films, Shot},
     glide::Shown,
     seat::{Rung, Seat, Spot},
@@ -71,12 +72,13 @@ pub(super) fn id(user: UserId) -> SharedString {
 }
 
 /// The tile of one person, with what their camera sees; `alone` when there is nobody to enlarge
-/// them among.
+/// them among, `carried` what dragging them moves.
 pub(super) fn tile(
     shown: &Shown<(Spot, Seat)>,
     films: &Films,
     large: Option<Spot>,
     alone: bool,
+    carried: Option<Carried>,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -155,6 +157,7 @@ pub(super) fn tile(
                 this.open_seat_menu(user, window, cx);
             }
         }))
+        .map(|tile| carries(tile, carried, cx))
 }
 
 /// The camera is on, and its first picture on the way.
@@ -198,11 +201,19 @@ fn on_picture(text: Div) -> Div {
         .text_color(white())
 }
 
+/// Whether a shared screen has the whole monitor, and its `tools` are there while the pointer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Full {
+    No,
+    Edge { tools: bool },
+}
+
 /// The screen that someone shares.
 pub(super) fn screen_tile(
     shown: &Shown<(Spot, Seat)>,
     films: &Films,
     large: Option<Spot>,
+    full: Full,
     p: &Palette,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -210,6 +221,8 @@ pub(super) fn screen_tile(
     let user = seat.user;
     let [left, top, width, height] = shown.place;
     let small = height < LOW;
+    let edge = full != Full::No;
+    let rests = full == Full::Edge { tools: false };
     let film = spot.film();
     let page = tokens::page(p.mode);
     let hidden = films.hidden.contains(&film);
@@ -237,16 +250,18 @@ pub(super) fn screen_tile(
         .gap(px(6.))
         .child(live())
         .child(on_picture(caption(title.clone(), small)));
-    let watched = picture.is_some() && !small && width >= 200. && !shown.left;
+    let watched = picture.is_some() && !small && width >= 200. && !shown.left && !rests;
     let tools = watched.then(|| {
         if seat.me {
-            over_own_screen(cx)
+            over_own_screen(cx).child(whole_screen(user, &title, edge, cx))
         } else {
             let quiet = seat.loud.then(|| films.quiet.contains(&user));
-            over_screen(film, &title, quiet, cx)
+            over_screen(film, &title, quiet, edge, cx)
         }
     });
-    let label = if large == Some(spot) {
+    let label = if edge {
+        format!("{title}, live, over the whole screen")
+    } else if large == Some(spot) {
         format!("{title}, live. Show everybody")
     } else {
         format!("{title}, live. Enlarge")
@@ -264,11 +279,16 @@ pub(super) fn screen_tile(
         .top(px(top))
         .w(px(width))
         .h(px(height))
-        .rounded(px(if small { 10. } else { 14. }))
-        .bg(page.soft)
-        .text_color(page.tx2)
-        .border_2()
-        .border_color(page.b2)
+        .map(|tile| {
+            if edge {
+                return tile.bg(black()).text_color(white());
+            }
+            tile.rounded(px(if small { 10. } else { 14. }))
+                .bg(page.soft)
+                .text_color(page.tx2)
+                .border_2()
+                .border_color(page.b2)
+        })
         .overflow_hidden()
         .when(shown.seen < 1., |tile| tile.opacity(shown.seen))
         .flex()
@@ -276,11 +296,18 @@ pub(super) fn screen_tile(
         .justify_center()
         .focus_visible(|tile| tile.border_color(FOCUS_RING))
         .child(inside)
-        .child(foot)
+        .children((!rests).then_some(foot))
         .children(tools)
         .when(!shown.left, |tile| {
-            tile.clickable()
-                .on_click(cx.listener(move |this, _, _, cx| this.enlarge(spot, cx)))
+            let press = cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // The first press of a double click did what one press does.
+                if event.click_count() == 2 {
+                    this.toggle_full_screen(user, window, cx);
+                } else if !edge {
+                    this.enlarge(spot, cx);
+                }
+            });
+            tile.when(!edge, Clickable::clickable).on_click(press)
         })
 }
 
@@ -372,7 +399,14 @@ fn over_own_screen(cx: &mut Context<Workspace>) -> Div {
 
 /// The corner of a screen: a window of its own for it, and putting it away.
 /// `quiet` is whether its sound is off here; `None` when it has none.
-fn over_screen(film: Film, title: &str, quiet: Option<bool>, cx: &mut Context<Workspace>) -> Div {
+/// `edge` is whether it has the whole monitor now.
+fn over_screen(
+    film: Film,
+    title: &str,
+    quiet: Option<bool>,
+    edge: bool,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let hush = move |this: &mut Workspace, _: &mut gpui_kit::Window, cx: &mut Context<_>| {
         this.quiet_screen(film.who, cx);
     };
@@ -405,8 +439,31 @@ fn over_screen(film: Film, title: &str, quiet: Option<bool>, cx: &mut Context<Wo
         .flex()
         .gap(px(6.))
         .children(hush)
-        .child(open)
-        .child(hide)
+        .child(whole_screen(film.who, title, edge, cx))
+        .children((!edge).then_some(open))
+        .children((!edge).then_some(hide))
+}
+
+/// The shared screen of `user` over the whole monitor, and back.
+fn whole_screen(
+    user: UserId,
+    title: &str,
+    edge: bool,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let press = move |this: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut Context<_>| {
+        this.toggle_full_screen(user, window, cx);
+    };
+    let (label, icon, word) = if edge {
+        let label = format!("Leave the full screen of {title}");
+        (label, Icon::Shrink, "Leave full screen")
+    } else {
+        let label = format!("Show {title} over the whole screen");
+        (label, Icon::Enlarge, "Full screen")
+    };
+    on_stage("call-tile-full", label, press, cx)
+        .child(ui::icon(icon, 14., white().into()))
+        .child(word)
 }
 
 /// The name of someone on their tile, and what is always seen of how they are; `filmed` is

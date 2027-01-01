@@ -36,6 +36,7 @@ use crate::{
 
 mod bar;
 mod beside;
+pub(super) mod carry;
 mod choose;
 mod films;
 mod glide;
@@ -305,6 +306,7 @@ pub(super) struct Calls {
     how: How,
     shown: Shown,
     choosing: Option<Choosing>,
+    carried: Option<gpui_kit::WeakEntity<carry::Carried>>,
     theater: Option<Theater>,
     /// Its window is on the way.
     theater_opens: Option<Task<()>>,
@@ -341,6 +343,7 @@ impl Calls {
             },
             shown: Shown::default(),
             choosing: None,
+            carried: None,
             theater: None,
             theater_opens: None,
             sound: Sound {

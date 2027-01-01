@@ -8,7 +8,7 @@ use std::{
 
 use domain::{ChannelId, Show, Shows, UserId};
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Role, Stateful, Window, canvas, div, prelude::*,
+    AnyElement, Context, Div, FontWeight, Role, Stateful, Window, black, canvas, div, prelude::*,
     transparent_black, white,
 };
 use protocol::RingState;
@@ -16,7 +16,7 @@ use voice::{Connection, Film, Stage};
 
 use super::{
     super::{
-        Workspace,
+        FullCall, Workspace,
         people::kit::{self, Press},
         sidebar::tip,
     },
@@ -28,7 +28,7 @@ use super::{
     menus::Which,
     peek,
     seat::{Alone, Quality, Seat, Spot},
-    tile::{bars, rung_tile, screen_tile, tile},
+    tile::{Full, bars, rung_tile, screen_tile, tile},
 };
 use crate::{
     icons::Icon,
@@ -278,6 +278,47 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The shared screen of `user` over the whole monitor, or back beside the rest of Loomis.
+    pub(super) fn toggle_full_screen(
+        &mut self,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(call) = &mut self.calls.current
+            && !call.screen.edge()
+        {
+            call.screen.large = Some(Spot::Screen(user));
+            if call.screen.full.is_some() {
+                return cx.notify();
+            }
+        }
+        self.toggle_full_call(window, cx);
+    }
+
+    /// The key for the whole screen: what someone shares goes before the people.
+    pub(in crate::views) fn full_call_key(
+        &mut self,
+        _: &FullCall,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(call) = &self.calls.current else {
+            return;
+        };
+        let (channel, shown) = (call.channel, call.screen.large);
+        let mut shared = call.state.shown.iter();
+        let shared = shared.find(|film| film.show == Show::Screen);
+        let shared = shared.map(|film| film.who).filter(|_| shown.is_none());
+        if !self.full_call() && !self.call_covers(channel) {
+            self.open_channel(channel, window, cx);
+        }
+        match shared {
+            Some(user) if !self.full_call() => self.toggle_full_screen(user, window, cx),
+            _ => self.toggle_full_call(window, cx),
+        }
+    }
+
     /// Keeps the window as the call wants it, also once the call is over.
     pub(in crate::views) fn follow_full_call(
         &mut self,
@@ -335,8 +376,10 @@ pub(in crate::views) fn page(
 ) -> Option<AnyElement> {
     let channel = this.calls.current.as_ref()?.channel;
     let page = tokens::page(p.mode);
-    let head = head(this, channel, p, cx);
     let room = room(this, p, window, cx)?;
+    // Only now: a screen that is not shared any more has just given its place back.
+    let edge = this.calls.current.as_ref()?.screen.edge();
+    let head = (!edge).then(|| head(this, channel, p, cx));
     let peek = peek::peek(this, p, cx);
     let call = this.calls.current.as_ref()?;
     // What needs an answer stands over the controls, and keeps them.
@@ -355,9 +398,9 @@ pub(in crate::views) fn page(
             .h_full()
             .flex()
             .flex_col()
-            .bg(page.bg)
+            .bg(if edge { black().into() } else { page.bg })
             .on_mouse_move(cx.listener(|this, _, _, cx| this.stir_call(cx)))
-            .child(head)
+            .children(head)
             .child(
                 div()
                     .relative()
@@ -649,6 +692,11 @@ fn room(
 ) -> Option<Div> {
     let now = Instant::now();
     let seats = this.seats();
+    let channel = this.calls.current.as_ref()?.channel;
+    let here = seats.iter().filter(|seat| seat.rung.is_none());
+    let carried: BTreeMap<UserId, _> = here
+        .filter_map(|seat| Some((seat.user, this.carried(seat.user, channel, &seat.who)?)))
+        .collect();
     let call = this.calls.current.as_mut()?;
     let screen = &mut call.screen;
     let direct = screen.direct;
@@ -656,7 +704,14 @@ fn room(
     let screens = screens(&seats, &call.state.shown, this.calls.share.is_some());
     let size = Rc::clone(&screen.size);
     let (width, height) = size.get();
-    let (wide, high) = (width - EDGE * 2., height - EDGE - DOCK);
+    let me = seats.iter().find(|seat| seat.me).map(|seat| seat.user);
+    screen.follow(&screens, me);
+    let edge = screen.edge();
+    let (wide, high) = if edge {
+        (width, height)
+    } else {
+        (width - EDGE * 2., height - EDGE - DOCK)
+    };
     // While the window changes its size the tiles stay with it instead of gliding behind.
     let still = cx.reduce_motion() || screen.drawn != (width, height);
     screen.drawn = (width, height);
@@ -673,12 +728,12 @@ fn room(
     let rows = ((high + GAP) / (grid.tile.1 + GAP)).max(1.) as usize;
     let seen = scrolls.then_some((rows * grid.columns).saturating_sub(screens.len()));
     screen.arrange(&people, &call.state.speaking, seen, now);
-    let me = seats.iter().find(|seat| seat.me).map(|seat| seat.user);
-    screen.follow(&screens, me);
     let large = screen.large;
     let people = screen.order.iter().copied().map(Spot::Person);
     let spots: Vec<Spot> = screens.into_iter().chain(people).collect();
-    let places: Vec<(Spot, Place)> = if let Some(large) = large {
+    let places: Vec<(Spot, Place)> = if let Some(large) = large.filter(|_| edge) {
+        vec![(large, [0., 0., wide, high])]
+    } else if let Some(large) = large {
         spotlight(&spots, large, (wide, high))
     } else {
         let place = |(at, spot): (usize, &Spot)| {
@@ -710,28 +765,39 @@ fn room(
     } else {
         high.max(0.)
     };
+    let full = match screen.full {
+        Some(at) if edge => Full::Edge {
+            tools: at.elapsed() < RESTS,
+        },
+        _ => Full::No,
+    };
     let tiles: Vec<_> = (screen.tiles.shown(now).iter())
         .map(|shown| {
             let (spot, seat) = &shown.what;
             match (spot, &seat.rung) {
-                (Spot::Screen(_), _) => screen_tile(shown, films, large, p, cx),
+                (Spot::Screen(_), _) => screen_tile(shown, films, large, full, p, cx),
                 (Spot::Person(_), Some(rung)) => rung_tile(shown, rung, direct, p, cx),
-                (Spot::Person(_), None) => tile(shown, films, large, count == 1, p, cx),
+                (Spot::Person(user), None) => {
+                    let carried = carried.get(user).cloned();
+                    tile(shown, films, large, count == 1, carried, p, cx)
+                }
             }
         })
         .collect();
     this.films_drawn(rooms, window, cx);
 
-    Some(floor(tiles, below, size, cx))
+    Some(floor(tiles, below, edge, size, cx))
 }
 
 /// Where the `tiles` lie, as high as they need it; says how large it is.
 fn floor(
     tiles: Vec<Stateful<Div>>,
     high: f32,
+    edge: bool,
     size: Rc<Cell<(f32, f32)>>,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let (around, below) = if edge { (0., 0.) } else { (EDGE, DOCK) };
     let this = cx.weak_entity();
     let measure = canvas(
         move |bounds, window, _| {
@@ -754,9 +820,9 @@ fn floor(
         .child(
             div()
                 .relative()
-                .mx(px(EDGE))
-                .mt(px(EDGE))
-                .mb(px(DOCK))
+                .mx(px(around))
+                .mt(px(around))
+                .mb(px(below))
                 .h(px(high))
                 .children(tiles),
         );
