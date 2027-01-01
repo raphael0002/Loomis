@@ -1,20 +1,19 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,7 +44,6 @@ import com.loomis.mobile.ui.model.SentWeek
 import com.loomis.mobile.ui.model.Standing
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChartCard
-import com.loomis.mobile.ui.parts.Clear
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.FactRow
 import com.loomis.mobile.ui.parts.FactSign
@@ -58,31 +56,34 @@ import com.loomis.mobile.ui.parts.LineChart
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Meter
+import com.loomis.mobile.ui.parts.Notice
 import com.loomis.mobile.ui.parts.NumberTab
 import com.loomis.mobile.ui.parts.NumberTabs
-import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
-import com.loomis.mobile.ui.parts.Shelf
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.Square
+import com.loomis.mobile.ui.parts.Swipe
+import com.loomis.mobile.ui.parts.Swiped
 import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.Week
+import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.marksOf
+import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.namesOf
-import com.loomis.mobile.ui.parts.press
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.rememberWeek
 import com.loomis.mobile.ui.parts.shortDay
@@ -95,6 +96,8 @@ import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.SwipeGreen
+import com.loomis.mobile.ui.theme.SwipeRed
 import com.loomis.mobile.ui.theme.type
 
 /** The weeks that wait for a yes, how the company does, and where each project stands. */
@@ -103,13 +106,13 @@ internal fun ReportsPage() {
     Watch(Screen.Reports)
     val go = LocalGo.current
     val data by LocalActions.current.loomis.reports.collectAsStateWithLifecycle()
-    var back by remember { mutableStateOf<SentWeek?>(null) }
+    var over by remember { mutableStateOf<WeekOver?>(null) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     val reports = data
     Floating(null, null) {
         SetupPage("Reports", ready = reports != null && LocalSession.current.loaded, end = { HeadAction(Icons.Share, "Share a report", { sharing = true }) }) {
             if (reports == null) return@SetupPage
-            if (reports.canApprove) item("approvals") { Approvals(reports) { back = it } }
+            if (reports.canApprove) approvals(reports.approvals, reports.today) { over = it }
             if (reports.measures.isNotEmpty() && reports.weeks.isNotEmpty()) item("measures") { Measures(reports, Modifier.arrives()) }
             item("more") {
                 Panel(null, Modifier.arrives().padding(top = 12.dp)) { SheetRow("Insights", "How work moves, and what stands out", mark = { Tile(Icons.Insights) }) { go.insights() } }
@@ -120,69 +123,99 @@ internal fun ReportsPage() {
             }
         }
     }
-    back?.let { SendBackSheet(it) { back = null } }
+    over?.let { WeekSheets(it, data?.today ?: return@let) { next -> over = next } }
     if (sharing) ShareSheet(null, null, 8) { sharing = false }
 }
 
+/** The weeks that wait for a yes. A swipe or the page of a week decides. */
+private fun LazyListScope.approvals(weeks: List<SentWeek>, today: Int, onOpen: (WeekOver) -> Unit) {
+    if (weeks.isEmpty()) {
+        item("approvals") {
+            Notice(Icons.Approve, "All timesheets are handled", "New ones show up here when people send their week.", LoomisTheme.colors.ok, Modifier.arrives().padding(bottom = 24.dp))
+        }
+        return
+    }
+    item("approvals") {
+        Column(Modifier.arrives().padding(start = 4.dp, bottom = 10.dp)) {
+            Heading("Waiting for you", count = weeks.size)
+            Quiet("Swipe right to approve, left to send back", size = 13f)
+        }
+    }
+    itemsIndexed(weeks, key = { _, week -> "${week.user.id} ${week.monday}" }) { at, week ->
+        PanelRow(at, weeks.size, moves().arrives()) { WeekRow(week, today, onOpen) }
+    }
+    item("after approvals") { Spacer(Modifier.height(24.dp)) }
+}
+
 @Composable
-private fun Approvals(reports: ReportsData, onBack: (SentWeek) -> Unit) = Column(Modifier.arrives().padding(bottom = 24.dp)) {
-    Heading("Approvals", Modifier.padding(start = 4.dp, bottom = 10.dp), reports.approvals.size.takeIf { it > 0 })
-    if (reports.approvals.isEmpty()) {
-        Row(Modifier.fillMaxWidth().card().padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Tile(Icons.Approve, LoomisTheme.colors.ok)
-            Column(Modifier.weight(1f)) {
-                Text("All timesheets are handled", style = type(15f, Medium))
-                Quiet("New ones show up here when people send their week.", size = 13f)
-            }
+private fun WeekRow(week: SentWeek, today: Int, onOpen: (WeekOver) -> Unit) = Swiped(
+    right = Swipe("Approve", SwipeGreen, Icons.Check) { onOpen(WeekOver.Approve(week)) },
+    left = Swipe("Send back", SwipeRed, Icons.Reply) { onOpen(WeekOver.Back(week)) },
+) {
+    Row(
+        Modifier.fillMaxWidth().background(LoomisTheme.colors.card).tap({ onOpen(WeekOver.Look(week)) }, label = "Open").parted()
+            .heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Avatar(week.user, size = 36.dp)
+        Column(Modifier.weight(1f)) {
+            Text(week.user.name, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Quiet(weekSpan(week.monday, today), size = 13f)
+            if (week.note.isNotEmpty()) Quiet(week.note, size = 13f)
         }
-    } else {
-        Shelf(322.dp, Modifier.layoutOut(16.dp), padding = PaddingValues(horizontal = 16.dp)) {
-            reports.approvals.forEach { week -> key(week.user.id, week.monday) { WeekCard(week, reports.today) { onBack(week) } } }
-        }
+        week.minutes?.let { Hours(it, 15f) }
     }
 }
 
 @Composable
-private fun WeekCard(week: SentWeek, today: Int, onBack: () -> Unit) {
-    val colors = LoomisTheme.colors
-    val actions = LocalActions.current
+private fun Hours(minutes: Int, size: Float) = Text(hm(minutes), Modifier.semantics { contentDescription = spokenDuration(minutes) }, style = type(size, Strong, figures = true))
+
+/** What is open about a week that someone sent. */
+private sealed interface WeekOver {
+    val week: SentWeek
+
+    data class Look(override val week: SentWeek) : WeekOver
+    data class Approve(override val week: SentWeek) : WeekOver
+    data class Back(override val week: SentWeek) : WeekOver
+}
+
+@Composable
+private fun WeekSheets(over: WeekOver, today: Int, onOpen: (WeekOver?) -> Unit) {
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
-    var asking by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.width(312.dp).card().padding(16.dp), Arrangement.spacedBy(14.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(week.user, size = 42.dp)
-            Column(Modifier.weight(1f)) {
-                Text(week.user.name, style = type(15.5f, Strong), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Quiet(weekSpan(week.monday, today), size = 13f)
+    val week = over.week
+    val closed = { onOpen(null) }
+    when (over) {
+        is WeekOver.Look -> {
+            var next by remember { mutableStateOf<WeekOver?>(null) }
+            Sheet(week.user.name, { onOpen(next) }) { close ->
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(14.dp)) {
+                    Row(Modifier.fillMaxWidth().card().padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Avatar(week.user, size = 42.dp)
+                        Text(weekSpan(week.monday, today), Modifier.weight(1f), LoomisTheme.colors.text2, style = type(14.5f))
+                        week.minutes?.let { Hours(it, 22f) }
+                    }
+                    if (week.note.isNotEmpty()) Text(week.note, Modifier.padding(horizontal = 4.dp), LoomisTheme.colors.text2, style = type(15f, line = 1.5f))
+                    MainButton("Approve", { next = WeekOver.Approve(week); close() })
+                    WideButton("Send back", { next = WeekOver.Back(week); close() }, outline = true)
+                }
             }
-            week.minutes?.let { Text(hm(it), Modifier.semantics { contentDescription = spokenDuration(it) }, style = type(17f, Strong, figures = true)) }
         }
-        if (week.note.isNotEmpty()) Text(week.note, color = colors.text2, style = type(14f), maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HalfButton("Send back", Clear, colors.text, Modifier.weight(1f).border(1.5.dp, colors.edge, CircleShape), onBack)
-            HalfButton("Approve", colors.main, colors.onMain, Modifier.weight(1f)) { asking = true }
-        }
+        is WeekOver.Approve -> Confirm(
+            "Approve ${week.user.first}’s week?",
+            "${weekSpan(week.monday, today)} is closed then: its time can’t be changed any more.",
+            "Approve",
+            {
+                haptics.confirm()
+                sending.send(Call.DecideWeek(week.user.id, week.monday, approve = true), "${week.user.first}’s week is approved") { }
+            },
+            closed,
+            needs = true,
+        )
+        is WeekOver.Back -> SendBackSheet(week, closed)
     }
-    if (!asking) return
-    Confirm(
-        "Approve ${week.user.first}’s week?",
-        "${weekSpan(week.monday, today)} is closed then: its time can’t be changed any more.",
-        "Approve",
-        {
-            haptics.confirm()
-            sending.send(Call.DecideWeek(week.user.id, week.monday, approve = true), "${week.user.first}’s week is approved") { }
-        },
-        { asking = false },
-        needs = true,
-    )
 }
-
-@Composable
-private fun HalfButton(text: String, fill: Color, ink: Color, modifier: Modifier, onClick: () -> Unit) = Box(
-    modifier.press(onClick, CircleShape).background(fill, CircleShape).heightIn(min = 48.dp).padding(horizontal = 10.dp),
-    Alignment.Center,
-) { OneLine(text, style = type(14.5f, Medium), color = ink) }
 
 /** Says what should change before the week goes back. */
 @Composable
