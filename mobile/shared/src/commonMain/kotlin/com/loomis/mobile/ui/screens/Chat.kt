@@ -822,7 +822,7 @@ private fun PinBar(data: ChatData, onClick: () -> Unit) = Row(
     Alignment.CenterVertically,
 ) {
     Icon(Icons.Pin, null, Modifier.size(17.dp), tint = LoomisTheme.colors.link)
-    val last = data.messages.lastOrNull { it.pinned }?.said?.ifBlank { null } ?: "Pinned messages"
+    val last = data.pin?.ifBlank { null } ?: "Pinned messages"
     Text(last, Modifier.weight(1f).clearAndSetSemantics { }, style = type(14f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (data.pins > 1) Quiet("${data.pins}", Modifier.clearAndSetSemantics { }, 13f)
 }

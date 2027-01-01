@@ -183,10 +183,12 @@ impl View<'_> {
         let me = self.model.actor(None).filter(|_| !row.archived);
         let new = self.model.first_unread(channel);
         let typing = self.model.typing(channel, thread, client::now_ms());
+        let pins = self.model.pins(channel);
         Some(ChatData {
             chosen: row.writers == Writers::Chosen,
             writers: self.who_writes(row, place),
-            pins: self.model.pins(channel).len(),
+            pins: pins.len(),
+            pin: pins.first().map(|row| self.said(row)),
             news: match thread {
                 Some(thread) => self.model.unread_answers(thread).len(),
                 None => new.map_or(0, |first| self.new_since(first)),
