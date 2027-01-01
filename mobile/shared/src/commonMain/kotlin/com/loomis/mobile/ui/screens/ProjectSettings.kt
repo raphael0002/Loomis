@@ -113,17 +113,17 @@ internal fun ProjectsPage() {
         val shown = data ?: return@Column Skeleton()
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
-                item("title") { Text("Projects", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
+                item("title") { Text("Projects", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f)) }
                 itemsIndexed(shown.projects, { _, card -> card.project.id }) { at, card ->
-                    PanelRow(at, shown.projects.size, moves().padding(horizontal = 20.dp)) {
+                    PanelRow(at, shown.projects.size, moves().padding(horizontal = 16.dp)) {
                         LinkRow(card.project.name, "${card.project.key}, ${count(card.people, "person", "people")}", { go.settings(card.project.id) }) { ProjectMark(card.project) }
                     }
                 }
-                if (shown.projects.isEmpty()) item("none") { Quiet("Projects you are added to show up here.", Modifier.padding(horizontal = 20.dp), 15f) }
+                if (shown.projects.isEmpty()) item("none") { Quiet("Projects you are added to show up here.", Modifier.padding(horizontal = 16.dp), 15f) }
                 if (shown.archived.isEmpty()) return@LazyColumn
-                item("archived") { Heading("Archived", moves().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp), count = shown.archived.size) }
+                item("archived") { Heading("Archived", moves().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 10.dp), count = shown.archived.size) }
                 itemsIndexed(shown.archived, { _, one -> one.id }) { at, project ->
-                    PanelRow(at, shown.archived.size, moves().padding(horizontal = 20.dp)) {
+                    PanelRow(at, shown.archived.size, moves().padding(horizontal = 16.dp)) {
                         LinkRow(project.name, "Bring it back", {
                             haptics.confirm()
                             actions.send(Call.EditProject(project.id, ProjectChange.Archived(false)), "Restored ${project.name}")
@@ -151,7 +151,7 @@ internal fun SettingsPage(project: String) {
         OfflineBanner()
         if (data == null) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 if (data.archived) item("archived") {
                     Column(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
                         Quiet("This project is archived. Its tasks and time are kept.", size = 15f)

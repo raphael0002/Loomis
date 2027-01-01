@@ -183,7 +183,7 @@ internal fun InviteLinkSheet(onClosed: () -> Unit) {
         val now = link
         val domain = now?.domain
         val url = now?.url
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp)) {
             when {
                 failed != null -> Quiet(failed.orEmpty(), size = 15f)
                 now == null -> Waiting()

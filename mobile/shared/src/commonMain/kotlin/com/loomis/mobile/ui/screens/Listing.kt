@@ -9,16 +9,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -57,7 +58,6 @@ import com.loomis.mobile.ui.model.ListGroup
 import com.loomis.mobile.ui.model.Order
 import com.loomis.mobile.ui.model.Period
 import com.loomis.mobile.ui.model.Priority
-import com.loomis.mobile.ui.model.ProjectRef
 import com.loomis.mobile.ui.model.SavedView
 import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.SprintRef
@@ -69,16 +69,19 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.DaySheet
+import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
@@ -92,6 +95,7 @@ import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TaskRow
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Watch
+import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.before
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.days
@@ -153,13 +157,13 @@ internal sealed interface ListOver {
 
 /** Every task of a project in groups. A long press starts choosing several. */
 @Composable
-internal fun ListingView(project: ProjectRef?, list: LazyListState, fresh: Any, place: Place, head: LazyListScope.() -> Unit) {
-    if (project != null) Watch(Screen.List(project.id))
+internal fun ListingView(project: String, place: Place) {
+    Watch(Screen.List(project))
     val go = LocalGo.current
     val open by LocalActions.current.loomis.openLists.collectAsStateWithLifecycle()
-    val data = open[project?.id]
+    val data = open[project]
     val sheets = remember { Sheets<ListOver>() }
-    var picked by rememberSaveable(project?.id) { mutableStateOf(emptyList<String>()) }
+    var picked by rememberSaveable(project) { mutableStateOf(emptyList<String>()) }
     // What was finished elsewhere meanwhile, or is filtered away, is not changed unseen.
     val chosen = data?.groups.orEmpty().flatMap { it.tasks }.filter { it.id in picked }
     val choosing = chosen.isNotEmpty()
@@ -174,29 +178,30 @@ internal fun ListingView(project: ProjectRef?, list: LazyListState, fresh: Any, 
         if (choosing) place.instead = { ChosenBar(now, sheets) { picked = emptyList() } }
         onDispose { place.instead = null }
     }
-    TabPage("Tasks", LocalSession.current.loaded, list, fresh) {
-        head()
-        if (project != null) item("show") { ShowBar(data?.showing, sheets, place) }
-        if (data == null) return@TabPage item("wait list") { Skeleton() }
-        if (data.groups.isEmpty()) item("nothing") { Nothing(data) }
-        data.groups.forEach { group ->
-            item("group ${group.key}") { GroupHead(group, data.showing.group, moves()) }
-            items(group.tasks, key = { it.id }) { task ->
-                TaskRow(
-                    task,
-                    data.today,
-                    { if (choosing) pick(task) else go.task(task.id) },
-                    { pick(task) },
-                    moves(),
-                    about = listOfNotNull(task.key, task.assignee?.first).joinToString(", "),
-                    chosen = if (choosing) task in chosen else null,
-                    holdLabel = "Choose several",
-                )
+    Folds { ShowBar(project, data?.showing, sheets, place) }
+    if (data == null) Skeleton() else Entering {
+        LazyColumn(Modifier.fillMaxHeight().widthIn(max = READS).fillMaxWidth(), contentPadding = PaddingValues(bottom = LocalBottomSpace.current)) {
+            if (data.groups.isEmpty()) item("nothing") { Nothing(data) }
+            data.groups.forEach { group ->
+                item("group ${group.key}") { GroupHead(group, data.showing.group, moves().arrives()) }
+                itemsIndexed(group.tasks, key = { _, it -> it.id }) { at, task ->
+                    PanelRow(at, group.tasks.size, moves().arrives().padding(horizontal = 16.dp)) {
+                        TaskRow(
+                            task,
+                            data.today,
+                            { if (choosing) pick(task) else go.task(task.id) },
+                            { pick(task) },
+                            about = listOfNotNull(task.key, task.assignee?.first).joinToString(", "),
+                            chosen = if (choosing) task in chosen else null,
+                            holdLabel = "Choose several",
+                        )
+                    }
+                }
+                item("end ${group.key}") { Spacer(Modifier.height(20.dp)) }
             }
-            item("end ${group.key}") { Spacer(Modifier.height(18.dp)) }
         }
     }
-    if (project != null) ListSheets(project.id, sheets, place)
+    ListSheets(project, sheets, place)
     if (data != null) SeveralSheets(chosen, data, sheets) { picked = emptyList() }
 }
 
@@ -228,7 +233,7 @@ internal fun SprintPicker(task: Task, onClosed: () -> Unit) {
 @Composable
 private fun GroupHead(group: ListGroup, by: GroupBy, modifier: Modifier) {
     if (by == GroupBy.None) return
-    Row(modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Row(modifier.padding(start = 20.dp, end = 16.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         group.state?.let { StatusMark(it, size = 20.dp) }
         group.person?.let { Avatar(it, size = 26.dp) }
         group.priority?.let { PriorityBars(it) }
@@ -256,24 +261,30 @@ private fun Actions.show(project: String, showing: Showing) = send(Call.ShowAs(p
 /** Board or list. */
 @Composable
 internal fun LayoutSwitch(view: TaskView, modifier: Modifier = Modifier, onChoose: (TaskView) -> Unit) =
-    Segments(TaskView.entries.map { it to it.title }, view, onChoose, modifier.width(132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)))
+    Segments(listOf(TaskView.List, TaskView.Board).map { it to it.title }, view, onChoose, modifier.width(132.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)))
 
-/** Board or list, what the tasks are narrowed to, and on a list how they are grouped and sorted. */
+/** What the tasks of a project are narrowed to, how they are sorted, and on a list how they are grouped. */
 @Composable
-internal fun ShowBar(showing: Showing?, sheets: Sheets<ListOver>, place: Place) = Row(Modifier.fillMaxWidth().padding(start = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-    LayoutSwitch(place.view) { place.view = it }
-    if (showing != null) LazyRow(contentPadding = PaddingValues(start = 10.dp, end = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun ShowBar(project: String, showing: Showing?, sheets: Sheets<ListOver>, place: Place) {
+    val actions = LocalActions.current
+    val me = listOf(LocalSession.current.me.id)
+    val today = LocalHere.current.today
+    LazyRow(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(bottom = 8.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showing == null) return@LazyRow
+        item { ChipButton("Filter", showing.on > 0, { sheets.show(ListOver.Filter) }, icon = Icons.Filter, count = showing.on.takeIf { it > 0 }) }
         item {
-            val today = LocalHere.current.today
+            val mine = showing.assignees == me
+            ChipButton("Mine", mine, { actions.show(project, showing.copy(assignees = if (mine) emptyList() else me)) }, icon = Icons.Person)
+        }
+        item {
             val period = showing.period
             ChipButton(period?.let { it.near(today) ?: it.days(today) } ?: "All dates", period != null, { sheets.show(ListOver.Dates) }, icon = Icons.Calendar)
         }
-        item { ChipButton(if (showing.on == 0) "Filter" else "Filter, ${showing.on}", showing.on > 0, { sheets.show(ListOver.Filter) }, icon = Icons.Filter) }
         if (place.view == TaskView.List) {
-            item { ChipButton(if (showing.group == GroupBy.None) "No groups" else "By ${showing.group.title.lowercase()}", showing.group != GroupBy.Status, { sheets.show(ListOver.Group) }) }
-            item { ChipButton(if (showing.order == Order.Manual) "Sort" else showing.order.title, showing.order != Order.Manual, { sheets.show(ListOver.Sort) }) }
+            item { ChipButton(if (showing.group == GroupBy.None) "No groups" else "By ${showing.group.title.lowercase()}", showing.group != GroupBy.Status, { sheets.show(ListOver.Group) }, icon = Icons.Group) }
         }
-        item { ChipButton("Saved views", showing.saved != null, { sheets.show(ListOver.Views) }) }
+        item { ChipButton(if (showing.order == Order.Manual) "Order" else showing.order.title, showing.order != Order.Manual, { sheets.show(ListOver.Sort) }, icon = Icons.Order) }
+        item { ChipButton("Saved views", showing.saved != null, { sheets.show(ListOver.Views) }, icon = Icons.Keep) }
     }
 }
 

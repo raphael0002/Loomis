@@ -76,6 +76,7 @@ import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.first
@@ -138,7 +139,7 @@ internal fun ChannelPage(channel: String) {
         OfflineBanner()
         if (data == null) return@Column Skeleton()
         Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") { ChannelHead(data, sheets) }
                 val part = { name: String, title: String, size: Int -> part(name, title, size, name in all) { all = all + name } }
                 kept(data, sheets, all, part)
@@ -201,7 +202,7 @@ private fun ChannelHead(data: ChannelData, sheets: Sheets<ChannelOver>) {
 private fun RowScope.Deed(icon: ImageVector, text: String, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     Column(
-        Modifier.weight(1f).press(onClick, Corners.Control).background(colors.soft, Corners.Control).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 10.dp),
+        Modifier.weight(1f).press(onClick, Corners.Control).card(Corners.Control).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 10.dp),
         Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally,
     ) {
@@ -373,8 +374,8 @@ internal fun ChoosePeople(
     var chosen by rememberSaveable { mutableStateOf(emptyList<String>()) }
     Written({ chosen.isNotEmpty() }, onClosed) { closed ->
         Sheet(title, closed) { close ->
-            if (head != null) Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)) { head() }
-            if (people.size > 8) SoftField(query, "Find people", Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp), one = true)
+            if (head != null) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { head() }
+            if (people.size > 8) SoftField(query, "Find people", Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), one = true)
             val words = query.text.trim().toString()
             val shown = people.filter { it.name.contains(words, ignoreCase = true) }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
@@ -395,7 +396,7 @@ internal fun ChoosePeople(
                     chosen = emptyList()
                     onChosen(ids, close)
                 },
-                Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 22.dp),
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 22.dp),
                 enabled = chosen.isNotEmpty(),
             )
         }
@@ -463,10 +464,10 @@ internal fun DecisionsPage() {
         val log = data ?: return@Column Skeleton()
         if (log.items.isEmpty() && !log.loaded) return@Column Skeleton()
         if (log.items.isEmpty()) return@Column Message(Icons.Check, "No decisions yet", "Hold a message and mark it as a decision. Everyone in its channel finds it here.")
-        SoftField(query, "Search decisions", Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), one = true)
+        SoftField(query, "Search decisions", Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), one = true)
         val words = query.text.trim().toString()
         val found = log.items.filter { it.says(words) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = under + 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = under + 28.dp)) {
             items(found, { it.message.id }) { DecisionRow(it, places = true, moves()) }
             if (found.isEmpty()) item("none") { Quiet("No decision says “$words”.", Modifier.padding(vertical = 16.dp), 15f) }
             val more = if (!log.loaded) "Older decisions are on their way." else if (log.older) "These are the latest ${log.items.size} decisions." else null

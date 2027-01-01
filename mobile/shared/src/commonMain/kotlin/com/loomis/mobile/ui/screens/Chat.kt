@@ -98,6 +98,7 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Picked
+import com.loomis.mobile.ui.parts.PicturedText
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -139,7 +140,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
-import com.loomis.mobile.ui.parts.PicturedText
 
 /** The same person within this time stands under one name. */
 private const val GROUPED_MS = 7 * 60_000L
@@ -634,7 +634,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
         data?.going?.forEach { file ->
             key(file.id) {
-                GoingRow(file, Modifier.padding(start = 20.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
+                GoingRow(file, Modifier.padding(start = 16.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
             }
         }
         if (data?.canPost == false) {

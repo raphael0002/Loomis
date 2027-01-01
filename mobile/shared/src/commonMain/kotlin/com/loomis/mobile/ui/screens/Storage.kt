@@ -1,29 +1,14 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,11 +21,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,13 +36,20 @@ import com.loomis.mobile.ui.model.RuleChoice
 import com.loomis.mobile.ui.model.Storage
 import com.loomis.mobile.ui.model.StorageRules
 import com.loomis.mobile.ui.model.StoredList
+import com.loomis.mobile.ui.parts.ChartCard
+import com.loomis.mobile.ui.parts.ColumnChart
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Counted
+import com.loomis.mobile.ui.parts.Donut
+import com.loomis.mobile.ui.parts.Dot
+import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
+import com.loomis.mobile.ui.parts.Layer
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MONTHS
-import com.loomis.mobile.ui.parts.Message
 import com.loomis.mobile.ui.parts.Meter
+import com.loomis.mobile.ui.parts.Notice
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Segments
@@ -70,9 +59,13 @@ import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tile
+import com.loomis.mobile.ui.parts.Wedge
+import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
+import com.loomis.mobile.ui.parts.named
+import com.loomis.mobile.ui.parts.parted
+import com.loomis.mobile.ui.parts.rememberWeek
 import com.loomis.mobile.ui.parts.tap
-import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -126,7 +119,6 @@ internal fun StoragePage() {
     val haptics = LocalHaptics.current
     val online = LocalSession.current.link == Link.Online
     val sheets = remember { Sheets<StorageOver>() }
-    val list = rememberLazyListState()
     var kept by remember { mutableStateOf<Storage?>(null) }
     var rules by remember { mutableStateOf<StorageRules?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -163,25 +155,17 @@ internal fun StoragePage() {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead { }
-        OfflineBanner()
-        val storage = kept
-        if (storage == null) {
-            val why = problem ?: return@Column Skeleton()
-            Message(Icons.Offline, "Not loaded", why, action = "Try again") {
-                problem = null
-                tries++
-            }
-            return@Column
-        }
-        val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = under + 28.dp)) {
-            item("head") { Used(storage) }
-            item("ways") { Ways(storage) { sheets.show(StorageOver.Empty) } }
-            item("parts") { Parts(storage) }
-            if (storage.files.files + storage.trash.files > 0) item("months") { Months(storage.months) }
-            items(storage.health) { Quiet(it, Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) }
+    Floating(null, null) {
+        SetupPage("Files", ready = kept != null, problem = problem, onAgain = {
+            problem = null
+            tries++
+        }) {
+            val storage = kept ?: return@SetupPage
+            storage.warning?.let { item("warning") { Notice(Icons.Warning, "Little room is left", it, LoomisTheme.colors.bad, Modifier.arrives().padding(bottom = 18.dp).semantics { liveRegion = LiveRegionMode.Polite }) } }
+            item("used") { Used(storage, Modifier.arrives()) }
+            if (storage.files.files + storage.trash.files > 0) item("months") { Months(storage.months, Modifier.arrives().padding(top = 22.dp)) }
+            item("ways") { Ways(storage, Modifier.arrives().padding(top = 22.dp)) { sheets.show(StorageOver.Empty) } }
+            if (storage.health.isNotEmpty()) item("health") { Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp)) { storage.health.forEach { Quiet(it, size = 13.5f) } } }
             settings(rules, unruly, { tries++ }) { sheets.show(StorageOver.Set(it)) }
         }
     }
@@ -221,25 +205,37 @@ internal fun StoragePage() {
     }
 }
 
+/** How much room is used, as a ring of what takes it. A tap on a part lists the files behind it. */
 @Composable
-private fun Used(storage: Storage) = Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp)) {
+private fun Used(storage: Storage, modifier: Modifier) = Column(modifier, Arrangement.spacedBy(12.dp)) {
     val colors = LoomisTheme.colors
-    Text("Files", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-    Quiet("What this workspace keeps, how much room it takes, and what may be uploaded.", size = 14.5f)
-    storage.warning?.let {
-        Text(
-            it,
-            Modifier.padding(top = 6.dp).fillMaxWidth().background(colors.bad.fill, Corners.Control).padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            colors.bad.text,
-            style = type(14.5f, Medium, line = 1.4f),
-        )
+    val go = LocalGo.current
+    var by by rememberSaveable { mutableStateOf(By.Kind) }
+    val parts = when (by) {
+        By.Kind -> storage.kinds
+        By.Project -> storage.projects
+        By.Person -> storage.people
     }
-    Row(Modifier.padding(top = 10.dp).semantics(mergeDescendants = true) { }, Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-        Text(storage.used, style = type(32f, Strong, -0.03f, figures = true))
-        Quiet(storage.limit?.let { "used of $it allowed" } ?: "used. No limit is set", Modifier.weight(1f).padding(bottom = 5.dp), 14.5f)
+    val inks = parts.indices.map { colors.chosen(projectColors[it % projectColors.size].first) }
+    Segments(By.entries.map { it to it.title }, by, { by = it })
+    Entering {
+        Panel(null) {
+            Row(Modifier.padding(16.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
+                Donut(parts.mapIndexed { at, part -> Wedge(part.name, inks[at], part.percent.toLong(), part.room) }) {
+                    Counted(storage.used, type(19f, Strong, -0.025f, 1.2f, figures = true))
+                }
+                Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
+                    Text(storage.limit?.let { "${storage.used} of $it used" } ?: "${storage.used} used", style = type(16f, Strong, -0.01f, 1.3f))
+                    val percent = storage.percent
+                    if (percent == null) Quiet("No limit is set", size = 13f)
+                    else Meter(percent / 100f, if (percent >= FULL) colors.bad.mark else colors.accent, Modifier.padding(vertical = 2.dp).fillMaxWidth())
+                    storage.hidden?.let { Quiet("${it.room} of it in projects and chats you are not in. Only counted, never listed.", size = 13f) }
+                }
+            }
+            if (parts.isEmpty()) Quiet("No files yet. Files added to tasks, documents and chats are counted here.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), 14f)
+            parts.forEachIndexed { at, part -> PartRow(part, inks[at]) { go.stored(Listing(StoredList.Largest, kind = part.kind, project = part.project, person = part.person)) } }
+        }
     }
-    storage.percent?.let { Meter(it / 100f, if (it >= FULL) colors.bad.mark else colors.accent, Modifier.fillMaxWidth()) }
-    storage.hidden?.let { Quiet("${it.room} of it in projects and chats you are not in. Only counted, never listed.", size = 13.5f) }
 }
 
 /** From here the bar is red: soon nothing more can be uploaded. */
@@ -247,9 +243,9 @@ private const val FULL = 95
 
 /** The ways from here to the files themselves. */
 @Composable
-private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.padding(top = 14.dp)) {
+private fun Ways(storage: Storage, modifier: Modifier, onEmpty: () -> Unit) {
     val go = LocalGo.current
-    Panel(null, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp)) {
+    Panel("The files", modifier) {
         SheetRow("All files", "${count(storage.files.files, "file")}, ${storage.files.room} together", mark = { Tile(Icons.Folder) }) { go.stored(Listing(StoredList.Newest)) }
         SheetRow("Largest files", "What to look at when room runs out", mark = { Tile(Icons.Reports) }) { go.stored(Listing(StoredList.Largest)) }
         val room = if (storage.trash.files == 0) "Empty" else "${count(storage.trash.files, "file")}, ${storage.trash.room}"
@@ -258,71 +254,42 @@ private fun Ways(storage: Storage, onEmpty: () -> Unit) = Column(Modifier.paddin
     }
 }
 
-/** What takes the most room. A tap lists the files behind a part. */
 @Composable
-private fun Parts(storage: Storage) = Column(Modifier.padding(top = 22.dp)) {
-    val go = LocalGo.current
-    var by by rememberSaveable { mutableStateOf(By.Kind) }
-    Heading("Where the room goes", Modifier.padding(horizontal = 20.dp))
-    Segments(By.entries.map { it to it.title }, by, { by = it }, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-    val parts = when (by) {
-        By.Kind -> storage.kinds
-        By.Project -> storage.projects
-        By.Person -> storage.people
-    }
-    if (parts.isEmpty()) Quiet("No files yet. Files added to tasks, documents and chats are counted here.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), 14.5f)
-    parts.forEach { part -> PartRow(part) { go.stored(Listing(StoredList.Largest, kind = part.kind, project = part.project, person = part.person)) } }
-}
-
-@Composable
-private fun PartRow(part: Part, onClick: () -> Unit) = Column(
-    Modifier.fillMaxWidth().tap(onClick, label = "Show these files").heightIn(min = 62.dp).padding(horizontal = 20.dp, vertical = 10.dp),
-    Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(part.name, Modifier.weight(1f), style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Quiet("${count(part.files, "file")}, ${part.room}", size = 13.5f)
-    }
-    Meter(part.percent / 100f, LoomisTheme.colors.accent, Modifier.fillMaxWidth())
-}
-
-/** What each month added. The one that is tapped is told in words; at first it is this one. */
-@Composable
-private fun Months(months: List<Month>) = Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 14.dp)) {
+private fun PartRow(part: Part, color: Color, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
-    val haptics = LocalHaptics.current
-    var at by rememberSaveable { mutableIntStateOf(months.lastIndex) }
-    Heading("Added in the last 12 months")
-    months.getOrNull(at)?.let { Quiet("${it.room} in ${it.named}", Modifier.padding(top = 4.dp), 14.5f) }
-    val pick = { i: Int ->
-        if (i != at) haptics.tick()
-        at = i
-    }
-    // A bar is narrower than a finger, so sliding along them chooses too.
-    val slide = Modifier.pointerInput(months.size) {
-        detectHorizontalDragGestures { change, _ -> pick((change.position.x / size.width * months.size).toInt().coerceIn(months.indices)) }
-    }
-    Row(Modifier.padding(top = 12.dp).fillMaxWidth().height(120.dp).then(slide).selectableGroup()) {
-        months.forEachIndexed { i, month ->
-            Box(
-                Modifier.weight(1f).fillMaxHeight().selectable(i == at, remember { MutableInteractionSource() }, null, role = Role.Tab, onClick = { pick(i) })
-                    .semantics { contentDescription = "${month.named}, ${month.room}" }.padding(horizontal = 3.dp),
-                Alignment.BottomCenter,
-            ) {
-                // A month without files keeps a low bar, so there is something to tap.
-                Box(Modifier.fillMaxWidth().fillMaxHeight(month.percent.coerceAtLeast(4) / 100f).background(if (i == at) colors.accent else colors.track, Corners.Small))
-            }
+    Row(
+        Modifier.fillMaxWidth().tap(onClick, label = "Show these files").parted(38.dp).heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Dot(color, size = 10.dp)
+        Column(Modifier.weight(1f)) {
+            Text(part.name, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Quiet(count(part.files, "file"), size = 13f)
         }
+        Text(part.room, style = type(14f, Medium, figures = true))
+        Icon(Icons.Next, null, Modifier.size(15.dp), tint = colors.faint)
     }
+}
+
+/** What each month added. */
+@Composable
+private fun Months(months: List<Month>, modifier: Modifier) {
+    if (months.isEmpty()) return
+    val at = rememberWeek(months.map { it.year * 12 + it.month })
+    val names = months.map { it.named }
+    val added = Layer("Added", LoomisTheme.colors.chosen("#6366F1"), months.map { it.percent.toLong() }, months.map { it.room })
+    val marks = months.mapIndexed { i, month -> if (named(i, months.size)) MONTHS[month.month - 1].take(3) else "" }
+    ChartCard("Added in the last 12 months", names[at.at], names, listOf(Triple(added.name, added.color, added.shown)), at, modifier) { ColumnChart(listOf(added), names, marks, at) }
 }
 
 private val Month.named: String get() = "${MONTHS[month - 1]} $year"
 
 private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRetry: () -> Unit, onOpen: (Rule) -> Unit) {
-    item("settings") { Heading("Settings for files", Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp)) }
+    item("settings") { Heading("Settings for files", Modifier.arrives().padding(start = 4.dp, top = 24.dp, bottom = 8.dp)) }
     if (rules == null) {
         item("no settings") {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Column(Modifier.padding(horizontal = 4.dp)) {
                 Quiet(problem ?: "Loading", size = 14.5f)
                 if (problem != null) TextAction("Try again", onRetry)
             }
@@ -330,7 +297,7 @@ private fun LazyListScope.settings(rules: StorageRules?, problem: String?, onRet
         return
     }
     item("rules") {
-        Panel(null, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+        Panel(null, Modifier.arrives()) {
             Rule.entries.filter { rules.choices(it) != null }.forEach { rule -> SheetRow(rule.title, rules.now(rule)) { onOpen(rule) } }
         }
     }

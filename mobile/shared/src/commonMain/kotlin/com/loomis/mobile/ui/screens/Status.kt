@@ -146,7 +146,7 @@ private fun ClockSheet(onPick: (minute: Int) -> Unit, onClosed: () -> Unit) {
     val here = LocalHere.current
     val state = rememberTimePickerState((here.hour + 1) % 24, 0, here.fullDay)
     Sheet("Do not disturb until", onClosed) { close ->
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             TimePicker(state)
             MainButton("Set time", {
                 onPick(state.hour * 60 + state.minute)

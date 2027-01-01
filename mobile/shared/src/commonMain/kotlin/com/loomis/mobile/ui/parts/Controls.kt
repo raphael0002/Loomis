@@ -67,11 +67,11 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.loomis.mobile.ui.theme.Corners
-import com.loomis.mobile.ui.theme.DoneGreen
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlin.math.roundToInt
@@ -80,7 +80,7 @@ import kotlinx.coroutines.launch
 /** The name of a page. */
 @Composable
 fun Title(text: String, modifier: Modifier = Modifier) =
-    Text(text, modifier.semantics { heading() }.snug(34f, 1.1f), style = type(34f, Strong, -0.035f, 1.1f))
+    Text(text, modifier.semantics { heading() }.snug(28f, 1.2f), style = type(28f, Strong, -0.025f, 1.2f))
 
 /** What Geist asks for a line, in font sizes. */
 private const val LINE = 1.3f
@@ -96,20 +96,21 @@ internal fun Modifier.snug(size: Float, line: Float): Modifier = layout { words,
 @Composable
 fun Heading(text: String, modifier: Modifier = Modifier, count: Int? = null, color: Color = LoomisTheme.colors.text) {
     val quiet = LoomisTheme.colors.quiet
+    val mono = mono
     Text(
         buildAnnotatedString {
             append(text)
-            if (count != null) withStyle(SpanStyle(quiet, fontWeight = FontWeight.Normal)) { append(" $count") }
+            if (count != null) withStyle(SpanStyle(quiet, 12.sp, FontWeight.Normal, fontFamily = mono)) { append("  $count") }
         },
         modifier.semantics { heading() },
         color = color,
-        style = type(18f, Strong, -0.02f),
+        style = type(16f, Strong, -0.012f, 1.3f),
     )
 }
 
 /** The one large number of a page. */
 @Composable
-fun Figure(text: String, modifier: Modifier = Modifier) = Text(text, modifier, style = type(26f, Strong, -0.03f, figures = true), maxLines = 1)
+fun Figure(text: String, modifier: Modifier = Modifier) = Text(text, modifier, style = type(22f, Strong, -0.025f, 1.27f, figures = true), maxLines = 1)
 
 @Composable
 fun Quiet(text: String, modifier: Modifier = Modifier, size: Float = 14f, color: Color = LoomisTheme.colors.quiet) =
@@ -122,12 +123,13 @@ fun <T> Segments(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Uni
     val haptics = LocalHaptics.current
     val at = animateFloatAsState(options.indexOfFirst { it.first == chosen }.coerceAtLeast(0).toFloat(), moving.fastSpatialSpec())
     // Its corners run along those of the choice inside it.
-    Box(modifier.fillMaxWidth().background(colors.track, round(16)).padding(4.dp)) {
+    val inner = round(10)
+    Box(modifier.fillMaxWidth().background(colors.track, round(13)).padding(3.dp)) {
         Box(Modifier.matchParentSize()) {
             Box(
                 Modifier.fillMaxHeight().fillMaxWidth(1f / options.size).graphicsLayer { translationX = at.value * size.width }
-                    .dropShadow(Corners.Small, Shadow(radius = 3.dp, color = SEGMENT_SHADOW, offset = DpOffset(0.dp, 1.dp)))
-                    .background(colors.chosen, Corners.Small),
+                    .dropShadow(inner, Shadow(radius = 3.dp, color = SEGMENT_SHADOW, offset = DpOffset(0.dp, 1.dp)))
+                    .background(colors.chosen, inner),
             )
         }
         Row(Modifier.selectableGroup()) {
@@ -140,11 +142,11 @@ fun <T> Segments(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Uni
                             if (!on) haptics.tick()
                             onChoose(value)
                         },
-                        Corners.Small,
+                        inner,
                         role = Role.Tab,
-                    ).semantics { selected = on }.heightIn(min = 40.dp).padding(horizontal = 6.dp),
+                    ).semantics { selected = on }.heightIn(min = 38.dp).padding(horizontal = 6.dp),
                     Alignment.Center,
-                ) { OneLine(text, style = type(14f, Medium), color = ink) }
+                ) { OneLine(text, style = type(13.5f, Medium), color = ink) }
             }
         }
     }
@@ -152,35 +154,37 @@ fun <T> Segments(options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Uni
 
 private val SEGMENT_SHADOW = Color(0x1F101018)
 
-/** A round choice in a row of them. [strong] marks where one is, the accent what one picked. */
+/** A choice in a row of them, filled once it is picked. [count] says how much is behind it. */
 @Composable
-fun ChipButton(text: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color? = null, strong: Boolean = false, icon: ImageVector? = null) {
+fun ChipButton(text: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color? = null, icon: ImageVector? = null, count: Int? = null) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
-    val edge by animateColorAsState(if (!on) colors.edge else if (strong) colors.text else colors.accent, tween(150))
-    val fill by animateColorAsState(if (!on) Clear else if (strong) colors.soft else colors.info.fill, tween(150))
+    val edge by animateColorAsState(if (on) colors.main else colors.edge, tween(150))
+    val fill by animateColorAsState(if (on) colors.main else colors.card, tween(150))
+    val ink by animateColorAsState(if (on) colors.onMain else colors.text2, tween(150))
     Row(
         modifier.press(
             {
                 haptics.tick()
                 onClick()
             },
-            CircleShape,
-        ).semantics { selected = on }
-            .background(fill, CircleShape).border(1.5.dp, edge, CircleShape).heightIn(min = 44.dp).padding(horizontal = 16.dp),
-        Arrangement.spacedBy(8.dp),
+            Corners.Small,
+        ).semantics { selected = on }.padding(vertical = 4.dp)
+            .background(fill, Corners.Small).border(1.dp, edge, Corners.Small).heightIn(min = 36.dp).padding(horizontal = 13.dp),
+        Arrangement.spacedBy(7.dp),
         Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(16.dp))
+        if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
         if (color != null) Square(color, size = 9.dp)
-        Text(text, style = type(if (strong) 14f else 14.5f, Medium), maxLines = 1)
+        Text(text, color = ink, style = type(13.5f, Medium), maxLines = 1)
+        if (count != null) Text("$count", color = if (on) ink else colors.quiet, fontFamily = mono, style = type(12f, Medium), maxLines = 1)
     }
 }
 
 /** On or off. The row it stands in is what is pressed. */
 @Composable
 fun Knob(on: Boolean) {
-    val fill by animateColorAsState(if (on) DoneGreen else LoomisTheme.colors.faint, tween(180))
+    val fill by animateColorAsState(if (on) LoomisTheme.colors.ownBubble else LoomisTheme.colors.faint, tween(180))
     val at by animateDpAsState(if (on) 20.dp else 0.dp, moving.fastSpatialSpec())
     Box(Modifier.size(50.dp, 30.dp).background(fill, CircleShape).padding(3.dp)) {
         Box(Modifier.graphicsLayer { translationX = at.toPx() }.size(24.dp).background(Color.White, CircleShape))
@@ -192,20 +196,21 @@ fun Knob(on: Boolean) {
 fun MainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = LoomisTheme.colors
     Box(
-        modifier.fillMaxWidth().press(onClick, CircleShape, enabled).alpha(if (enabled) 1f else 0.4f)
-            .background(colors.main, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().press(onClick, round(16), enabled).alpha(if (enabled) 1f else 0.4f)
+            .background(colors.main, round(16)).heightIn(min = 50.dp).padding(horizontal = 18.dp, vertical = 8.dp),
         Alignment.Center,
-    ) { Text(text, color = colors.onMain, style = type(16f, Strong), textAlign = TextAlign.Center) }
+    ) { Text(text, color = colors.onMain, style = type(15.5f, Strong, -0.01f), textAlign = TextAlign.Center) }
 }
 
 /** What a card offers. */
 @Composable
-fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, main: Boolean = true) {
     val colors = LoomisTheme.colors
     Box(
-        modifier.press(onClick, CircleShape).background(colors.main, CircleShape).heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 6.dp),
+        modifier.press(onClick, round(11)).padding(vertical = 4.dp).background(if (main) colors.main else colors.card, round(11))
+            .border(1.dp, if (main) colors.main else colors.edge, round(11)).heightIn(min = 36.dp).padding(horizontal = 14.dp, vertical = 5.dp),
         Alignment.Center,
-    ) { Text(text, color = colors.onMain, style = type(14f, Medium), textAlign = TextAlign.Center) }
+    ) { Text(text, color = if (main) colors.onMain else colors.text, style = type(13.5f, Strong), textAlign = TextAlign.Center) }
 }
 
 /** A wide button that is not the main one: soft, or just an outline once it was used. */
@@ -214,33 +219,33 @@ fun WideButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     val colors = LoomisTheme.colors
     Row(
         modifier.fillMaxWidth().press(onClick, Corners.Control)
-            .then(if (outline) Modifier.border(1.5.dp, colors.edge, Corners.Control) else Modifier.background(colors.track, Corners.Control))
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-        Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            .then(if (outline) Modifier.border(1.dp, colors.edge, Corners.Control) else Modifier.background(colors.neutral.fill, Corners.Control))
+            .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
         Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, null, Modifier.size(20.dp))
-        Text(text, style = type(15.5f, Medium), textAlign = TextAlign.Center)
+        Text(text, style = type(15f, Strong), textAlign = TextAlign.Center)
     }
 }
 
 /** A small act in the accent. */
 @Composable
-fun TextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = LoomisTheme.colors.accent, size: Float = 14f) = Box(
-    modifier.press(onClick, CircleShape).heightIn(min = 48.dp).padding(horizontal = 12.dp),
+fun TextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = LoomisTheme.colors.link, size: Float = 13.5f) = Box(
+    modifier.press(onClick, Corners.Small).heightIn(min = 48.dp).padding(horizontal = 12.dp),
     Alignment.Center,
 ) { Text(text, color = color, style = type(size, Medium), maxLines = 1) }
 
 /** A picture for a button: 48 wide, whatever the icon measures. */
 @Composable
 fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 24.dp, tint: Color = LoomisTheme.colors.text) = Box(
-    modifier.press(onClick, CircleShape).semantics { contentDescription = label }.size(48.dp),
+    modifier.press(onClick, Corners.Control).semantics { contentDescription = label }.size(48.dp),
     Alignment.Center,
 ) { Icon(icon, null, Modifier.size(size), tint = tint) }
 
 /** The look of every soft round field. */
 @Composable
-internal fun Modifier.soft(): Modifier = background(LoomisTheme.colors.track, Corners.Card).heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 12.dp)
+internal fun Modifier.soft(): Modifier = background(LoomisTheme.colors.card, Corners.Control).border(1.dp, LoomisTheme.colors.edge, Corners.Control).heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 12.dp)
 
 /** A soft round field. It grows with what is written, up to a few lines, unless it takes [one] line. */
 @Composable
@@ -274,9 +279,9 @@ internal fun SendButton(ready: Boolean, label: String, onLater: (() -> Unit)? = 
     val colors = LoomisTheme.colors
     val alpha by animateFloatAsState(if (ready) 1f else 0.4f, tween(150))
     Box(
-        Modifier.press(onClick, CircleShape, ready, holdLabel = "Send later", onHold = onLater).semantics { contentDescription = label }.alpha(alpha).size(48.dp).background(colors.accent, CircleShape),
+        Modifier.press(onClick, round(16), ready, holdLabel = "Send later", onHold = onLater).semantics { contentDescription = label }.alpha(alpha).size(48.dp).padding(2.dp).background(colors.ownBubble, round(16)),
         Alignment.Center,
-    ) { Icon(Icons.Send, null, Modifier.size(22.dp), tint = colors.ground) }
+    ) { Icon(Icons.Send, null, Modifier.size(21.dp), tint = Color.White) }
 }
 
 /** Bare large words, typed straight onto the page or sheet. */

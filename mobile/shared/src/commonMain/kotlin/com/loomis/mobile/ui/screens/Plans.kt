@@ -1,22 +1,17 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,8 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,27 +29,27 @@ import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Plan
 import com.loomis.mobile.ui.model.PlansData
 import com.loomis.mobile.ui.model.Reach
-import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.Message
-import com.loomis.mobile.ui.parts.ProjectMark
+import com.loomis.mobile.ui.parts.Meter
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Ring
 import com.loomis.mobile.ui.parts.Segments
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.doneWords
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.moves
-import com.loomis.mobile.ui.parts.press
+import com.loomis.mobile.ui.parts.parted
+import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.whenWords
-import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.DoneGreen
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 
 /** The two kinds of plan a project has, and what they are called. */
@@ -104,34 +97,12 @@ internal fun PlansPage(project: String) {
     val open by LocalActions.current.loomis.openPlans.collectAsStateWithLifecycle()
     val data = open[project]
     var kind by rememberSaveable { mutableStateOf(PlanKind.Milestone) }
-    val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
-        PageHead {
-            if (data == null) return@PageHead
-            Row(Modifier.weight(1f).padding(start = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-                ProjectMark(data.project)
-                Text(data.project.name, color = LoomisTheme.colors.text2, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        OfflineBanner()
-        if (data == null) return@Column Skeleton()
-        Entering {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = under + 28.dp)) {
-                item("head") { PlansHead(data, kind) { kind = it } }
-                plans(data, kind)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlansHead(data: PlansData, kind: PlanKind, onKind: (PlanKind) -> Unit) {
     val go = LocalGo.current
-    Column(Modifier.padding(bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
-        Text("Milestones & releases", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-        Segments(PlanKind.entries.map { it to "${it.many} ${data.of(it).size}" }, kind, onKind)
-        Quiet(kind.about, size = 14.5f)
-        if (data.canPlan && data.of(kind).isNotEmpty()) WideButton("New ${kind.one}", { go.open(Over.NewPlan(data.project.id, kind)) }, icon = Icons.Plus)
+    val new = New("New ${kind.one}") { go.open(Over.NewPlan(project, kind)) }
+    ProjectBody(project, ProjectPage.Plans, data != null, new.takeIf { data?.canPlan == true }) {
+        if (data == null) return@ProjectBody
+        item("head") { Segments(PlanKind.entries.map { it to "${it.many} ${data.of(it).size}" }, kind, { kind = it }, Modifier.padding(bottom = 18.dp)) }
+        plans(data, kind)
     }
 }
 
@@ -144,17 +115,18 @@ private fun LazyListScope.plans(data: PlansData, kind: PlanKind) {
     Reach.entries.forEach { reach ->
         val some = all.filter { it.reach == reach }
         if (some.isEmpty()) return@forEach
-        item(reach.name) { Heading(reach.title(kind), Modifier.padding(top = 4.dp, bottom = 10.dp).then(moves()), some.size) }
-        items(some, key = { it.id }) { PlanCard(it, data, moves()) }
-        item("${reach.name} end") { Spacer(Modifier.height(10.dp)) }
+        item(reach.name) { Heading(reach.title(kind), moves().arrives().padding(start = 4.dp, bottom = 8.dp), some.size) }
+        itemsIndexed(some, key = { _, one -> one.id }) { at, plan -> PanelRow(at, some.size, moves().arrives()) { PlanRow(plan, kind, data) } }
+        item("${reach.name} end") { Spacer(Modifier.height(22.dp)) }
     }
+    item("about") { Quiet(kind.about, Modifier.padding(horizontal = 4.dp), 13f) }
 }
 
 @Composable
 private fun NoPlans(data: PlansData, kind: PlanKind) {
     val go = LocalGo.current
     val title = "No ${kind.many.lowercase()} yet"
-    val margin = Modifier.layoutOut(20.dp)
+    val margin = Modifier.layoutOut(16.dp)
     if (data.canPlan) {
         Message(kind.icon, title, "Make one, then add tasks to it here or on any task’s page.", margin, action = "New ${kind.one}") { go.open(Over.NewPlan(data.project.id, kind)) }
     } else {
@@ -162,26 +134,40 @@ private fun NoPlans(data: PlansData, kind: PlanKind) {
     }
 }
 
+/** A plan with its day and how far it has come. */
 @Composable
-private fun PlanCard(plan: Plan, data: PlansData, modifier: Modifier) {
+private fun PlanRow(plan: Plan, kind: PlanKind, data: PlansData) {
     val go = LocalGo.current
     val colors = LoomisTheme.colors
+    val tone = when (plan.reach) {
+        Reach.Late -> colors.bad
+        Reach.Reached -> colors.ok
+        Reach.Upcoming, Reach.Undated -> colors.info
+    }
     Row(
-        modifier.padding(bottom = 10.dp).arrives().fillMaxWidth().press({ go.open(Over.Plan(data.project.id, plan.id)) }, Corners.Card, label = "Open")
-            .background(colors.soft, Corners.Card).padding(16.dp),
-        Arrangement.spacedBy(15.dp),
+        Modifier.fillMaxWidth().tap({ go.open(Over.Plan(data.project.id, plan.id)) }, label = "Open").parted().padding(horizontal = 14.dp, vertical = 13.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
     ) {
-        PlanRing(plan)
+        Tile(if (plan.reach == Reach.Reached) Icons.Approve else kind.icon, tone)
         Column(Modifier.weight(1f)) {
-            Text(plan.name, style = type(16.5f, Strong, -0.01f, 1.3f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            PlanLines(plan, data.today)
-            if (plan.about.isNotEmpty()) Text(plan.about, Modifier.padding(top = 6.dp), colors.text2, style = type(14f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(plan.name, style = type(15.5f, Medium, -0.005f, 1.3f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(plan.whenWords(data.today), color = plan.ink(), style = type(13f, Medium, figures = true))
+                Quiet(plan.doneWords(), size = 13f)
+            }
+            if (plan.about.isNotEmpty()) Text(plan.about, Modifier.padding(top = 2.dp), colors.text2, style = type(13f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (plan.total > 0) Meter(plan.part, if (plan.reach == Reach.Reached) DoneGreen else tone.mark, Modifier.padding(top = 9.dp).fillMaxWidth())
         }
+        Icon(Icons.Next, null, Modifier.size(15.dp), tint = colors.faint)
     }
 }
 
+/** How much of it is done, from 0 to 1. */
+private val Plan.part: Float get() = if (total == 0) 0f else done.toFloat() / total
+
 @Composable
-internal fun PlanRing(plan: Plan) = Ring(if (plan.total == 0) 0f else plan.done.toFloat() / plan.total, plan.reach == Reach.Reached)
+internal fun PlanRing(plan: Plan) = Ring(plan.part, plan.reach == Reach.Reached)
 
 /** When it is, and how far it has come. */
 @Composable

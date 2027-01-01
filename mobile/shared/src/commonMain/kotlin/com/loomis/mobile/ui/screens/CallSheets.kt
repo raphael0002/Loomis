@@ -1,6 +1,5 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -44,8 +43,8 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Form
-import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Group
+import com.loomis.mobile.ui.parts.Harsh
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
@@ -60,13 +59,13 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.endOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.parts.words
-import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -104,7 +103,7 @@ internal fun JoinSheet(channel: String, onClosed: () -> Unit) {
         }) {
             if (voice.about.isNotEmpty()) Quiet(voice.about, size = 14.5f)
             Column(
-                Modifier.fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(horizontal = 16.dp, vertical = 20.dp),
+                Modifier.fillMaxWidth().card().padding(horizontal = 16.dp, vertical = 20.dp),
                 Arrangement.spacedBy(12.dp),
                 Alignment.CenterHorizontally,
             ) {
