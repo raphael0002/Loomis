@@ -89,7 +89,7 @@ internal class Number(val name: String, val value: String, val detail: String, v
 /** The numbers a page starts with, two beside each other, or four where there is room, on one card with hairlines between them. */
 @Composable
 internal fun NumberGrid(numbers: List<Number>, modifier: Modifier = Modifier) = BoxWithConstraints(modifier.fillMaxWidth()) {
-    val across = if (maxWidth >= 560.dp) numbers.size.coerceIn(1, 4) else if (LocalDensity.current.fontScale > 1.5f) 1 else 2
+    val across = if (maxWidth >= 720.dp) numbers.size.coerceIn(1, 4) else if (LocalDensity.current.fontScale > 1.5f) 1 else 2
     val line = LoomisTheme.colors.line
     Column(Modifier.card()) {
         numbers.chunked(across).forEachIndexed { row, some ->
