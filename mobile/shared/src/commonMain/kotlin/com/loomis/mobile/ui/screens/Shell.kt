@@ -410,6 +410,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
     val recent = remember { mutableStateListOf<Task>() }
     val entered = remember { arrayOfNulls<Any>(1) }
     val unsent = remember { mutableMapOf<String, Unsent>() }
+    val leave = remember { Leave() }
     val here by rememberUpdatedState(LocalHere.current)
     val me = session.me.id
     val taskDraft = rememberSaveable(stateSaver = jsonSaver(TaskDraft.serializer())) { mutableStateOf(TaskDraft()) }
@@ -658,7 +659,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
 
     val wide = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val room = if (wide >= 840.dp) Room.Wide else if (wide >= 600.dp) Room.Rail else Room.Phone
-    CompositionLocalProvider(LocalRoom provides room, LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalEntered provides entered, LocalVoices provides rememberVoices(me), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
+    CompositionLocalProvider(LocalRoom provides room, LocalGo provides go, LocalSession provides session, LocalWatching provides watching, LocalRecent provides recent, LocalUnsent provides unsent, LocalLeave provides leave, LocalEntered provides entered, LocalVoices provides rememberVoices(me), LocalOwnEmoji provides remember(session.emoji) { session.emoji.associate { it.name to it.picture } }) {
         // The running timer shows on every tab, on its own page and on its task.
         Watch(Screen.Home)
         // What sheets and tabs open with is there before they do, so none of them starts empty and jumps.
@@ -820,6 +821,7 @@ private val NavDestination.whole: Boolean get() = ofCall || hasRoute<FilesRoute>
 private fun Panes(nav: NavHostController, place: Place) {
     val room = LocalRoom.current
     val go = LocalGo.current
+    val leave = LocalLeave.current
     val haptics = LocalHaptics.current
     val kept = rememberSaveableStateHolder()
     var again by remember { mutableIntStateOf(0) }
@@ -839,7 +841,8 @@ private fun Panes(nav: NavHostController, place: Place) {
     Row(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
         if (room != Room.Phone && top?.whole != true) Rail(place.tab, pick)
         if (lead != null) {
-            Box(Modifier.width(LEAD).fillMaxHeight()) { if (lead == Leads.Tab) main() else AccountPage() }
+            val beside = remember(go, nav, lead) { Beside(go, nav, lead, leave) }
+            CompositionLocalProvider(LocalGo provides beside) { Box(Modifier.width(LEAD).fillMaxHeight()) { if (lead == Leads.Tab) main() else AccountPage() } }
             Box(Modifier.width(1.dp).fillMaxHeight().background(LoomisTheme.colors.line))
         }
         Box(Modifier.weight(1f)) { Pages(nav, place, lead, main) }
@@ -847,6 +850,32 @@ private fun Panes(nav: NavHostController, place: Place) {
 }
 
 private val LEAD = 384.dp
+
+/** The ways out of what stands at the left. What is open at the right makes room for what is picked, so Back does not go through all that was looked at. */
+private class Beside(private val go: Go, private val nav: NavHostController, private val lead: Leads, private val leave: Leave) : Go by go {
+    private val top get() = nav.currentBackStackEntry
+
+    private fun pick(open: Boolean, way: () -> Unit) {
+        if (open) return way()
+        leave.first {
+            if (lead == Leads.Tab) nav.popBackStack(MainRoute, false) else nav.popBackStack(AccountRoute, false)
+            way()
+        }
+    }
+
+    private inline fun <reified T : Any> turn(noinline way: () -> Unit) = pick(top?.destination?.hasRoute<T>() == true, way)
+
+    override fun task(id: String) = pick(top?.taskId == id) { go.task(id) }
+    override fun chat(channel: String, thread: String?, at: String?) = pick(top?.chat == Screen.Chat(channel, thread)) { go.chat(channel, thread, at) }
+    override fun profile() = turn<ProfileRoute>(go::profile)
+    override fun devices() = turn<DevicesRoute>(go::devices)
+    override fun security() = turn<SecurityRoute>(go::security)
+    override fun connections() = turn<ConnectionsRoute>(go::connections)
+    override fun workspace() = turn<WorkspaceRoute>(go::workspace)
+    override fun people() = turn<PeopleRoute>(go::people)
+    override fun rates() = turn<RatesRoute>(go::rates)
+    override fun storage() = turn<StorageRoute>(go::storage)
+}
 
 /** What the larger part of a wide window says until something is opened in it. */
 @Composable

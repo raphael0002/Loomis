@@ -28,9 +28,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Grant
@@ -179,14 +176,14 @@ private fun RoleForm(role: Role, new: Boolean) {
     val sending = rememberOnce()
     var draft by rememberSaveable(stateSaver = jsonSaver(RoleDraft.serializer())) { mutableStateOf(role.draft(new)) }
     var asking by remember { mutableStateOf(false) }
-    var leaving by remember { mutableStateOf(false) }
+    // What goes on once the changes may be dropped.
+    var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
     var picking by remember { mutableStateOf<Right?>(null) }
     val changed = draft.changed.filter { (permission, level) -> role.rights.any { it.permission == permission && it.level != level } }
     val named = draft.name.trim() != role.name || draft.about.trim() != role.about
     val unsaved = new || named || changed.isNotEmpty()
     val touched = if (new) draft != role.draft(true) else unsaved
-    val back = { if (touched) leaving = true else go.back() }
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = touched, onBackCompleted = back)
+    AsksFirst(touched) { leaving = it }
     fun save() {
         val rights = role.rights.map { Grant(it.permission, changed[it.permission] ?: it.level) }.filter { new || it.permission in changed }
         sending.send(Call.SaveRole(role.id.takeIf { !new }, role.id.takeIf { new }, draft.name, draft.about, rights), "${draft.name.trim()} saved") {
@@ -195,7 +192,7 @@ private fun RoleForm(role: Role, new: Boolean) {
         }
     }
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
-        PageHead(onBack = back) { Spacer(Modifier.weight(1f)) }
+        PageHead(onBack = { if (touched) leaving = go::back else go.back() }) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             RoleHead(role, new, draft) { draft = it }
@@ -228,7 +225,7 @@ private fun RoleForm(role: Role, new: Boolean) {
         val who = role.holders.singleOrNull()?.name ?: "${role.holders.size} people"
         Confirm("Update ${role.name}?", "What $who can see and do changes straight away.", "Update role", ::save, { asking = false }, needs = true)
     }
-    if (leaving) Confirm("Discard what you changed?", "The role was not saved.", "Discard", go::back, { leaving = false }, no = "Keep editing")
+    leaving?.let { then -> Confirm("Discard what you changed?", "The role was not saved.", "Discard", then, { leaving = null }, no = "Keep editing") }
 }
 
 @Composable

@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -48,6 +49,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -68,6 +70,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
@@ -313,6 +318,31 @@ internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>()
 
 /** Comments that were begun on tasks and not sent, with what they answer: they are there again when the task is. */
 internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, Unsent>() }
+
+/** What the page in view asks before it is left, if something on it is not saved. */
+internal class Leave {
+    var asks: ((then: () -> Unit) -> Unit)? = null
+
+    /** Goes on with [then] once the page may be left. */
+    fun first(then: () -> Unit) = asks?.invoke(then) ?: then()
+}
+
+internal val LocalLeave = staticCompositionLocalOf { Leave() }
+
+/** While something is not saved, [ask] comes before the page is left: by Back, and by a pick at its left in a wide window. */
+@Composable
+internal fun AsksFirst(unsaved: Boolean, ask: (then: () -> Unit) -> Unit) {
+    val go = LocalGo.current
+    val leave = LocalLeave.current
+    val now by rememberUpdatedState(ask)
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = unsaved) { now(go::back) }
+    if (unsaved) DisposableEffect(leave) {
+        val asks: (() -> Unit) -> Unit = { now(it) }
+        leave.asks = asks
+        // The next page may have put its own there already.
+        onDispose { if (leave.asks === asks) leave.asks = null }
+    }
+}
 
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
