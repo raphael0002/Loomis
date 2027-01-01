@@ -23,7 +23,10 @@ android {
         applicationId = "com.loomis.mobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = shipped.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionCode = shipped.split(".").map(String::toInt).fold(0) { code, part ->
+            require(part < 100) { "$shipped would count as another version: each part has two digits in the version code" }
+            code * 100 + part
+        }
         versionName = shipped
         // Libraries bring files for more processors than the Rust core is built for.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
