@@ -116,8 +116,8 @@ internal fun InsightsPage(start: String?) {
     Watch(Screen.Insights(project, weeks))
     val loomis = LocalActions.current.loomis
     val open by loomis.openInsights.collectAsStateWithLifecycle()
-    // A project that is gone leaves those of all.
-    LaunchedEffect(loomis) { loomis.gone.collect { if (it is Screen.Insights && it.project == project) project = null } }
+    // A project that is gone leaves those of all. The page of one is closed.
+    LaunchedEffect(loomis) { loomis.gone.collect { if (start == null && it is Screen.Insights && it.project == project) project = null } }
     val data = open[project]
     // The projects stay above the page while another one arrives.
     val projects = (data ?: open.values.firstOrNull())?.projects

@@ -569,6 +569,7 @@ private fun Shell(prefs: Prefs, session: Session.SignedIn, ringer: Ringer, tappe
                 Screen.Rates -> "You can no longer see the rates".takeIf { entry.destination.hasRoute<RatesRoute>() }
                 is Screen.Settings -> "That project is no longer here".takeIf { entry.settings == screen.id }
                 is Screen.Documents -> "That project is no longer here".takeIf { screen.id == entry.documents || screen.id == entry.filesOf }
+                is Screen.Insights -> "That project is no longer here".takeIf { screen.project != null && entry.insights == screen.project }
                 is Screen.Timeline -> "That project is no longer here".takeIf { entry.timeline == screen.id }
                 is Screen.Project -> {
                     if (place.project == screen.id) place.project = null
