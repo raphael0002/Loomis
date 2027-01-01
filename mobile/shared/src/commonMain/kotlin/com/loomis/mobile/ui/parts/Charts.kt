@@ -249,7 +249,7 @@ internal fun LineChart(lines: List<Line>, names: List<String>, marks: List<Strin
     val along = entrance(900, Drawn)
     Readable(marks, week, { i -> "${names.getOrElse(i) { "" }}: " + lines.joinToString { "${it.name} ${it.shown.getOrElse(i) { "none" }}" } }, modifier) {
         Box(Modifier.fillMaxSize().grid().drawWithCache {
-            val ways = morphs.map { way(it, size) }
+            val ways = morphs.mapIndexed { i, morph -> way(morph, size, !lines[i].plan) }
             val areas = ways.map { area(it, size.height) }
             val dash = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx())))
             val solid = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -284,22 +284,24 @@ internal fun LineChart(lines: List<Line>, names: List<String>, marks: List<Strin
 /** A line on the plot, and where it starts and ends. */
 private class Way(val path: Path, val from: Float, val to: Float)
 
-private fun way(morph: Morph, size: Size): Way? {
+private fun way(morph: Morph, size: Size, edges: Boolean): Way? {
     val count = morph.to.size
-    val points = (0 until count).mapNotNull { i -> morph.at(i)?.let { Offset((i + 0.5f) / count * size.width, size.height * (1f - it)) } }.toMutableList()
+    val points = (0 until count).mapNotNull { i -> morph.at(i)?.let { Offset((i + 0.5f) / count * size.width, size.height * (1f - it)) } }
     if (points.isEmpty()) return null
-    // It runs on to the edges, except where there is nothing to say yet.
-    if (morph.to.first() != null) points.add(0, Offset(0f, points.first().y))
-    if (morph.to.last() != null) points.add(Offset(size.width, points.last().y))
+    // It runs on to the [edges], except where there is nothing to say yet.
+    val from = if (edges && morph.to.first() != null) 0f else points.first().x
+    val to = if (edges && morph.to.last() != null) size.width else points.last().x
     val steep = slopes(points)
     val path = Path().apply {
-        moveTo(points[0].x, points[0].y)
+        moveTo(from, points.first().y)
+        lineTo(points.first().x, points.first().y)
         points.zipWithNext().forEachIndexed { i, (a, b) ->
             val third = (b.x - a.x) / 3
             cubicTo(a.x + third, a.y + steep[i] * third, b.x - third, b.y - steep[i + 1] * third, b.x, b.y)
         }
+        lineTo(to, points.last().y)
     }
-    return Way(path, points.first().x, points.last().x)
+    return Way(path, from, to)
 }
 
 private fun area(way: Way?, ground: Float): Path? = way?.let {
