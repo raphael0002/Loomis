@@ -97,7 +97,7 @@ internal fun PortraitSheet(workspace: Boolean, onClosed: () -> Unit) {
                 if (workspace) WorkspaceMark(session.mark, size = 104.dp) else Avatar(session.me, size = 104.dp, signed = false)
             }
             SheetRow("Choose a picture", mark = { Icon(Icons.Plus, null) }) { phone.picture(open) }
-            SheetRow("Take a photo", mark = { Icon(Icons.Camera, null) }) { phone.photo(open) }
+            SheetRow("Take a photo", mark = { Icon(Icons.Photo, null) }) { phone.photo(open) }
             if (workspace) {
                 Shapes(session.mark.look.takeIf { session.mark.picture == null }) { look ->
                     actions.send(Call.SetLook(look), "Shape changed")

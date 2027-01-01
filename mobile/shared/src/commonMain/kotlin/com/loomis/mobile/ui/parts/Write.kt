@@ -3,6 +3,7 @@ package com.loomis.mobile.ui.parts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -28,8 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -88,6 +88,8 @@ internal fun WriteBar(
     instead: (@Composable RowScope.() -> Unit)? = null,
     /** Stands where the way to send does while nothing is written. */
     end: (@Composable () -> Unit)? = null,
+    /** A sign at the end of the field. */
+    inside: (@Composable () -> Unit)? = null,
     start: @Composable () -> Unit = {},
 ) {
     val under = WindowInsets.navigationBars.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
@@ -96,16 +98,37 @@ internal fun WriteBar(
             instead()
         } else {
             start()
-            SoftField(words, hint, Modifier.weight(1f).focusRequester(focus))
+            Box(Modifier.weight(1f)) {
+                SoftField(words, hint, Modifier.fillMaxWidth().focusRequester(focus), room = if (inside == null) 0.dp else 32.dp)
+                if (inside != null) Box(Modifier.align(Alignment.BottomEnd)) { inside() }
+            }
         }
         if (end != null && (instead != null || words.text.isBlank())) end() else SendButton(ready && words.text.isNotBlank(), "Send", onLater, onSend)
+    }
+}
+
+/** Puts [sign] around what is chosen, or around the cursor, and takes it away again where it stands. */
+internal fun TextFieldState.mark(sign: String) = edit {
+    val (from, to) = selection.min to selection.max
+    val text = asCharSequence()
+    val before = text.substring(0, from)
+    // Two stars are another mark than one.
+    val other = sign == "*" && before.takeLastWhile { it == '*' }.length == 2
+    if (!other && before.endsWith(sign) && text.startsWith(sign, to)) {
+        replace(to, to + sign.length, "")
+        replace(from - sign.length, from, "")
+        selection = TextRange(from - sign.length, to - sign.length)
+    } else {
+        replace(to, to, sign)
+        replace(from, from, sign)
+        selection = TextRange(from + sign.length, to + sign.length)
     }
 }
 
 /** A named set of choices in a form, side by side and off the edges of the sheet. */
 @Composable
 internal fun Group(name: String, content: @Composable RowScope.() -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-    Quiet(name, Modifier.semantics { heading() })
+    Heading(name, Modifier.padding(start = 2.dp))
     Row(
         Modifier.layoutOut(20.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         Arrangement.spacedBy(8.dp),

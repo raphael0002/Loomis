@@ -3,11 +3,9 @@ package com.loomis.mobile.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -34,7 +31,7 @@ import com.loomis.mobile.ui.parts.DayTile
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -43,7 +40,6 @@ import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -107,11 +103,7 @@ internal fun <T : Any> kept(mine: T, was: T?, now: T?): T = if (mine == was) now
 /** A name over a field for an amount, and what to know about it below. */
 @Composable
 internal fun Typed(name: String, value: String, onChange: (String) -> Unit, hint: String, about: String? = null, keyboard: KeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)) =
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(name, Modifier.clearAndSetSemantics { }.padding(start = 2.dp), style = type(14.5f, Medium))
-        Plain(value, onChange, hint, type(17f, Medium, figures = true), Modifier.soft(), keyboard, { }, name)
-        if (about != null) Quiet(about, Modifier.padding(start = 2.dp), 13.5f)
-    }
+    Named(name, value, onChange, hint, about = about, keyboard = keyboard, style = type(17f, Medium, figures = true), onDone = { })
 
 @Composable
 private fun BudgetSheet(data: BudgetData, over: BudgetOver.Budget, sheets: Sheets<BudgetOver>) {

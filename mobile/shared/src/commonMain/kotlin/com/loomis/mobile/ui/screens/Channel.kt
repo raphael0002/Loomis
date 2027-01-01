@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +31,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +52,7 @@ import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Form
+import com.loomis.mobile.ui.parts.GridSign
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LinkRow
@@ -62,13 +61,16 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Message as Empty
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.SignGrid
 import com.loomis.mobile.ui.parts.SoftField
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TextAction
@@ -76,7 +78,6 @@ import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
-import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.fileSize
 import com.loomis.mobile.ui.parts.first
@@ -125,6 +126,9 @@ private val ChannelKind.readers: String
         else -> "A client reads this channel. Keep internal talk out of it."
     }
 
+/** What the lower part of the page shows. */
+private enum class Side(val title: String) { People("Members"), Kept("Kept"), Files("Files") }
+
 /** Everything about a channel: what it is for, what is kept in it, and who is there. */
 @Composable
 internal fun ChannelPage(channel: String) {
@@ -133,6 +137,7 @@ internal fun ChannelPage(channel: String) {
     val data = open[channel]
     val sheets = remember { Sheets<ChannelOver>() }
     var all by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var side by rememberSaveable { mutableStateOf(Side.People) }
     val under = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
         PageHead(end = { if (data?.canManage == true) TextAction("Edit", { sheets.show(ChannelOver.Edit) }, size = 15f) }) { Box(Modifier.weight(1f)) }
@@ -142,8 +147,12 @@ internal fun ChannelPage(channel: String) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = under + 28.dp)) {
                 item("head") { ChannelHead(data, sheets) }
                 val part = { name: String, title: String, size: Int -> part(name, title, size, name in all) { all = all + name } }
-                kept(data, sheets, all, part)
-                people(data, sheets, name = "people" in all, part)
+                item("sides") { Segments(Side.entries.map { it to it.title }, side, { side = it }, moves().padding(top = 18.dp)) }
+                when (side) {
+                    Side.People -> people(data, sheets, name = "people" in all, part)
+                    Side.Kept -> kept(data, sheets, all, part)
+                    Side.Files -> files(data)
+                }
                 item("end") { Ends(data, sheets) }
             }
         }
@@ -172,46 +181,31 @@ private fun ChannelHead(data: ChannelData, sheets: Sheets<ChannelOver>) {
     val session = LocalSession.current
     val me = session.me.id
     Column {
-        Row(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            ChatMark(chat, 52.dp)
-            Column {
-                Text(chat.name, Modifier.semantics { heading() }, style = type(24f, Strong, -0.025f, 1.2f))
-                Text(chat.what, color = if (chat.kind == ChannelKind.Client) colors.warn.text else colors.quiet, style = type(14f))
-            }
-        }
+        Text(chat.name, Modifier.semantics { heading() }, style = type(28f, Strong, -0.035f, 1.15f))
+        Text(chat.what, Modifier.padding(top = 2.dp, bottom = 10.dp), if (chat.kind == ChannelKind.Client) colors.warn.text else colors.quiet, style = type(14f))
         if (chat.topic.isNotEmpty()) Text(chat.topic, Modifier.padding(bottom = 6.dp), style = type(15.5f, line = 1.45f))
         else if (data.canManage) TextAction("Say what it is for", { sheets.show(ChannelOver.Edit) }, Modifier.offset(x = (-12).dp))
         val places = if (chat.voice && data.places != null) " Up to ${data.places} people fit in its call." else ""
         Quiet(chat.kind.readers + places)
         Quiet(listOfNotNull("Made", data.madeBy?.let { "by ${it.name}," }, moment(data.madeMs, LocalHere.current).inside).joinToString(" "), Modifier.padding(top = 2.dp))
-        Row(Modifier.padding(top = 16.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            if (chat.voice) Deed(Icons.Phone, "Call") { if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id)) }
-            if (chat.joined) Deed(if (chat.quiet) Icons.Mute else Icons.Bell, if (chat.quiet) "Muted" else "Alerts") { sheets.show(ChannelOver.Bell) }
-            else Deed(Icons.Plus, "Join") { actions.send(Call.SetChannelMember(chat.id, me, true), "You are in ${chat.name}") }
-            if (data.others.isNotEmpty()) Deed(Icons.Invite, "Add") { sheets.show(ChannelOver.Add) }
-            Deed(Icons.Link, "Link") {
-                phone.copy("loomis://open/${session.workspace}/channel-${chat.id}")
-                actions.say("Link copied")
-            }
-        }
+        SignGrid(
+            listOfNotNull(
+                GridSign(Icons.Phone, "Call") { if (calling.own.value?.channel == chat.id) go.call() else go.open(Over.Join(chat.id)) }.takeIf { chat.voice },
+                GridSign(Icons.Search, "Search") { go.hunt(chat.id) },
+                if (chat.joined) GridSign(if (chat.quiet) Icons.Mute else Icons.Bell, if (chat.quiet) "Muted" else "Alerts") { sheets.show(ChannelOver.Bell) }
+                else GridSign(Icons.Plus, "Join") { actions.send(Call.SetChannelMember(chat.id, me, true), "You are in ${chat.name}") },
+                GridSign(Icons.Invite, "Add") { sheets.show(ChannelOver.Add) }.takeIf { data.others.isNotEmpty() },
+                GridSign(Icons.Link, "Copy link") {
+                    phone.copy("loomis://open/${session.workspace}/channel-${chat.id}")
+                    actions.say("Link copied")
+                },
+            ),
+            Modifier.padding(top = 14.dp),
+        )
     }
 }
 
-/** One of the things one does with it most. */
-@Composable
-private fun RowScope.Deed(icon: ImageVector, text: String, onClick: () -> Unit) {
-    val colors = LoomisTheme.colors
-    Column(
-        Modifier.weight(1f).press(onClick, Corners.Control).card(Corners.Control).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 10.dp),
-        Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
-        Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = colors.text2)
-        Text(text, color = colors.text2, style = type(13f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Pinned messages, decisions, tasks and files. */
+/** Pinned messages, decisions and tasks. */
 private fun LazyListScope.kept(data: ChannelData, sheets: Sheets<ChannelOver>, all: List<String>, part: (String, String, Int) -> Unit) {
     if (data.pins > 0) {
         item("pins") {
@@ -234,14 +228,15 @@ private fun LazyListScope.kept(data: ChannelData, sheets: Sheets<ChannelOver>, a
             }
         }
     }
-    if (data.files.isNotEmpty()) {
-        part("files", "Files", data.files.size)
-        val files = data.files.few("files" in all)
-        itemsIndexed(files, { _, one -> "file ${one.id}" }) { at, file ->
-            val go = LocalGo.current
-            val about = listOfNotNull(fileSize(file.size), file.by?.first, file.createdMs?.let { moment(it, LocalHere.current).inside }).joinToString(", ")
-            PanelRow(at, files.size, moves()) { LinkRow(file.name, about, { go.files(data.files, file.id) }) { FileMark(file, 40.dp) } }
-        }
+    if (data.pins == 0 && data.decisions.isEmpty() && data.tasks.isEmpty()) item("none") { Empty(Icons.Pin, "Nothing kept yet", "Hold a message to pin it, to make it a task or to mark it as a decision.") }
+}
+
+private fun LazyListScope.files(data: ChannelData) {
+    if (data.files.isEmpty()) return item("none") { Empty(Icons.File, "No files yet", "What is sent in this channel stands here.") }
+    itemsIndexed(data.files, { _, one -> "file ${one.id}" }) { at, file ->
+        val go = LocalGo.current
+        val about = listOfNotNull(fileSize(file.size), file.by?.first, file.createdMs?.let { moment(it, LocalHere.current).inside }).joinToString(", ")
+        PanelRow(at, data.files.size, (if (at == 0) moves().padding(top = 14.dp) else moves())) { LinkRow(file.name, about, { go.files(data.files, file.id) }) { FileMark(file, 40.dp) } }
     }
 }
 

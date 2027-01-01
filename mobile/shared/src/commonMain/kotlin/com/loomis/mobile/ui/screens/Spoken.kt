@@ -2,11 +2,9 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -59,7 +57,6 @@ import com.loomis.mobile.ui.model.File
 import com.loomis.mobile.ui.model.KeptVoice
 import com.loomis.mobile.ui.model.KeptVoices
 import com.loomis.mobile.ui.model.VoiceMade
-import com.loomis.mobile.ui.parts.Clear
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
@@ -70,10 +67,12 @@ import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Speech
 import com.loomis.mobile.ui.parts.callClock
 import com.loomis.mobile.ui.parts.press
+import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -87,7 +86,6 @@ private const val LIVE_BARS = 40
 
 /** The longest a spoken message can be (crates/domain/src/spoken.rs). */
 internal const val LONGEST_VOICE_MS = 5 * 60_000
-
 
 /** In percent. */
 private val Speeds = listOf(100, 150, 200)
@@ -288,18 +286,14 @@ internal fun rememberVoices(me: String): Voices {
 
 /** A spoken message in a chat. */
 @Composable
-internal fun VoiceTile(file: File, onHold: () -> Unit) {
-    val colors = LoomisTheme.colors
+internal fun VoiceTile(file: File, own: Boolean, onHold: () -> Unit) {
     val voice = file.voice ?: return
-    Row(
-        Modifier.fillMaxWidth().background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).padding(end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) { Heard(file.id, voice.ms, voice.bars, null, onHold) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Heard(file.id, voice.ms, voice.bars, null, if (own) Color.White else LoomisTheme.colors.text, onHold) }
 }
 
 /** The way to hear a spoken message: play, where one is in it, and how fast. Its file is at [path], or asked for first. */
 @Composable
-private fun RowScope.Heard(id: String, ms: Int, bars: List<Int>, path: String?, onHold: (() -> Unit)? = null) {
+private fun RowScope.Heard(id: String, ms: Int, bars: List<Int>, path: String?, ink: Color = LoomisTheme.colors.text, onHold: (() -> Unit)? = null) {
     val colors = LoomisTheme.colors
     val voices = LocalVoices.current
     val actions = LocalActions.current
@@ -334,24 +328,25 @@ private fun RowScope.Heard(id: String, ms: Int, bars: List<Int>, path: String?, 
         }
     }
     Box(
-        Modifier.press(play, CircleShape, holdLabel = "What you can do", onHold = hold).semantics { contentDescription = if (plays) "Pause" else "Play voice message, ${voiceClock(ms)}" }.size(52.dp),
+        Modifier.press(play, CircleShape, holdLabel = "What you can do", onHold = hold).semantics { contentDescription = if (plays) "Pause" else "Play voice message, ${voiceClock(ms)}" }.size(48.dp),
         Alignment.Center,
-    ) { Icon(if (plays) Icons.Pause else Icons.Play, null, Modifier.size(24.dp), tint = colors.accent) }
-    Wave(bars, at.toFloat() / ms.coerceAtLeast(1), Modifier.weight(1f), hold) { voices.seek(id, (it * ms).toInt()) }
+    ) {
+        Box(Modifier.background(ink, CircleShape).size(38.dp), Alignment.Center) { Icon(if (plays) Icons.Pause else Icons.Play, null, Modifier.size(17.dp), tint = if (ink == colors.text) colors.ground else colors.ownBubble) }
+    }
+    Wave(bars, at.toFloat() / ms.coerceAtLeast(1), ink, Modifier.weight(1f).padding(start = 4.dp), hold) { voices.seek(id, (it * ms).toInt()) }
     if (plays || at > 0) {
         val speed = if (voices.speed % 100 == 0) "${voices.speed / 100}x" else "${voices.speed / 100f}x"
         Box(
             Modifier.press({ haptics.tick(); voices.faster() }, CircleShape).semantics { contentDescription = "Speed $speed" }.heightIn(min = 48.dp).widthIn(min = 48.dp),
             Alignment.Center,
-        ) { Text(speed, Modifier.clearAndSetSemantics { }, colors.text2, style = type(13.5f, Strong, figures = true)) }
+        ) { Text(speed, Modifier.clearAndSetSemantics { }, ink, style = type(13.5f, Strong, figures = true)) }
     }
-    Quiet(voiceClock(if (plays || at > 0) at else ms), Modifier.padding(horizontal = 8.dp).clearAndSetSemantics { }, 13f)
+    Text(voiceClock(if (plays || at > 0) at else ms), Modifier.padding(horizontal = 8.dp).clearAndSetSemantics { }, ink, fontFamily = mono, style = type(12.5f, figures = true))
 }
 
 /** How loud each part is; up to [share] it was heard. A press goes there. */
 @Composable
-private fun Wave(bars: List<Int>, share: Float, modifier: Modifier, onHold: (() -> Unit)?, onSeek: (Float) -> Unit) {
-    val colors = LoomisTheme.colors
+private fun Wave(bars: List<Int>, share: Float, ink: Color, modifier: Modifier, onHold: (() -> Unit)?, onSeek: (Float) -> Unit) {
     val seek by rememberUpdatedState(onSeek)
     val hold by rememberUpdatedState(onHold)
     Canvas(
@@ -360,7 +355,7 @@ private fun Wave(bars: List<Int>, share: Float, modifier: Modifier, onHold: (() 
             progressBarRangeInfo = ProgressBarRangeInfo(share.coerceIn(0f, 1f), 0f..1f)
             setProgress { seek(it.coerceIn(0f, 1f)); true }
         }.pointerInput(Unit) { detectTapGestures(onLongPress = { hold?.invoke() }) { seek((it.x / size.width).coerceIn(0f, 1f)) } },
-    ) { bars(bars.size, { bars[it] / 100f }) { if (it < share * bars.size) colors.accent else colors.faint } }
+    ) { bars(bars.size, { bars[it] / 100f }) { if (it < share * bars.size) ink else ink.copy(alpha = 0.35f) } }
 }
 
 /** [count] bars side by side, each as tall as [tall] says of it, from 0 to 1. */
@@ -458,9 +453,9 @@ internal fun TapeButton(tape: Tape, hold: Hold, onSend: (sent: () -> Unit) -> Un
                 hold.finger = false
                 if (hold.on) letGo()
             }
-        }.size(48.dp).background(if (tape.on) colors.accent else Clear, CircleShape),
+        }.size(48.dp).padding(2.dp).background(if (tape.on) colors.ownBubble else colors.neutral.fill, round(16)),
         Alignment.Center,
-    ) { Icon(if (tape.on) Icons.Send else Icons.Mic, null, Modifier.size(if (tape.on) 22.dp else 25.dp), tint = if (tape.on) colors.ground else colors.text) }
+    ) { Icon(if (tape.on) Icons.Send else Icons.Mic, null, Modifier.size(21.dp), tint = if (tape.on) Color.White else colors.text2) }
 }
 
 /** A finger that stays on the microphone, and whether it slid [away] from it. */

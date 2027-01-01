@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
@@ -156,7 +158,7 @@ private val SEGMENT_SHADOW = Color(0x1F101018)
 
 /** A choice in a row of them, filled once it is picked. [count] says how much is behind it. */
 @Composable
-fun ChipButton(text: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color? = null, icon: ImageVector? = null, count: Int? = null) {
+fun ChipButton(text: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color? = null, icon: ImageVector? = null, count: Int? = null, mark: (@Composable () -> Unit)? = null) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
     val edge by animateColorAsState(if (on) colors.main else colors.edge, tween(150))
@@ -176,6 +178,7 @@ fun ChipButton(text: String, on: Boolean, onClick: () -> Unit, modifier: Modifie
     ) {
         if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
         if (color != null) Square(color, size = 9.dp)
+        mark?.invoke()
         Text(text, color = ink, style = type(13.5f, Medium), maxLines = 1)
         if (count != null) Text("$count", color = if (on) ink else colors.quiet, fontFamily = mono, style = type(12f, Medium), maxLines = 1)
     }
@@ -247,6 +250,24 @@ fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit, modifier: 
 @Composable
 internal fun Modifier.soft(): Modifier = background(LoomisTheme.colors.card, Corners.Control).border(1.dp, LoomisTheme.colors.edge, Corners.Control).heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 12.dp)
 
+/** A name over a field, and what to know about it below. */
+@Composable
+internal fun Named(
+    name: String,
+    value: String,
+    onChange: (String) -> Unit,
+    hint: String,
+    modifier: Modifier = Modifier,
+    about: String? = null,
+    keyboard: KeyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+    style: TextStyle = type(16f),
+    onDone: (() -> Unit)? = null,
+) = Column(modifier.fillMaxWidth(), Arrangement.spacedBy(7.dp)) {
+    Text(name, Modifier.clearAndSetSemantics { }.padding(start = 2.dp), style = type(14.5f, Medium))
+    Plain(value, onChange, hint, style, Modifier.fillMaxWidth().soft(), keyboard, onDone, name)
+    if (about != null) Quiet(about, Modifier.padding(start = 2.dp), 13.5f)
+}
+
 /** A soft round field. It grows with what is written, up to a few lines, unless it takes [one] line. */
 @Composable
 internal fun SoftField(
@@ -256,6 +277,8 @@ internal fun SoftField(
     one: Boolean = false,
     keyboard: KeyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
     onDone: (() -> Unit)? = null,
+    /** Kept free at its end. */
+    room: Dp = 0.dp,
 ) {
     val colors = LoomisTheme.colors
     val style = type(16f)
@@ -268,8 +291,10 @@ internal fun SoftField(
         cursorBrush = SolidColor(colors.accent),
         lineLimits = if (one) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
         decorator = { field ->
-            if (state.text.isEmpty()) Text(hint, color = colors.quiet, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            field()
+            Box(Modifier.padding(end = room)) {
+                if (state.text.isEmpty()) Text(hint, color = colors.quiet, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                field()
+            }
         },
     )
 }

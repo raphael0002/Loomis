@@ -226,3 +226,6 @@ internal fun scheme(colors: LoomisColors): ColorScheme = (if (colors.dark) darkC
 
 /** Dark, on a sheet. */
 internal val RaisedColors = DarkColors.copy(ground = Color(0xFF1A1A1F), card = Color(0xFF202026), soft = Color(0xFF26262D), line = Color(0xFF2B2B32), track = Color(0xFF141418))
+
+/** A call: nearly black, so that pictures and who talks stand out. */
+internal val NightColors = DarkColors.copy(card = Color(0xFF1C1C23), soft = Color(0xFF1C1C23), track = Color(0xFF26262C))

@@ -108,6 +108,11 @@ fun LoomisTheme(look: Look, reducedMotion: Boolean, content: @Composable () -> U
     }
 }
 
+/** The dark room of a call, whatever the app looks like around it. */
+@Composable
+internal fun Night(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalColors provides NightColors, LocalContentColor provides NightColors.text, content = content)
+
 /** The only corners in use, besides fully round ones and small marks. */
 internal object Corners {
     val Small = RoundedCornerShape(12.dp)

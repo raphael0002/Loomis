@@ -156,6 +156,13 @@ internal fun Modifier.urgency(task: Task, done: Boolean): Modifier {
     return drawBehind { drawRect(tint.value) }
 }
 
+/** A hairline over what stands at the bottom of a page. */
+@Composable
+internal fun Modifier.overline(color: Color = LoomisTheme.colors.line): Modifier = drawBehind {
+    val y = 0.5.dp.toPx()
+    drawLine(color, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+}
+
 /** A hairline under a row. */
 @Composable
 internal fun Modifier.underline(color: Color = LoomisTheme.colors.line): Modifier = drawBehind {

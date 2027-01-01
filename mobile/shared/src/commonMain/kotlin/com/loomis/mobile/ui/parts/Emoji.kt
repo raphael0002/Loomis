@@ -86,8 +86,8 @@ internal fun EmojiPill(emoji: String, count: Int, mine: Boolean, enabled: Boolea
         Alignment.Center,
     ) {
         Box(
-            Modifier.pops(true, atOnce = true).background(if (mine) colors.info.fill else Clear, CircleShape)
-                .border(1.5.dp, if (mine) colors.accent else colors.line, CircleShape).heightIn(min = 36.dp).padding(horizontal = 11.dp),
+            Modifier.pops(true, atOnce = true).background(if (mine) colors.info.fill else colors.neutral.fill, round(10))
+                .border(1.dp, if (mine) colors.accent else Clear, round(10)).heightIn(min = 32.dp).padding(horizontal = 10.dp),
             Alignment.Center,
         ) { PicturedText("$emoji $count", Modifier.clearAndSetSemantics { }, style = type(13.5f, Medium)) }
     }

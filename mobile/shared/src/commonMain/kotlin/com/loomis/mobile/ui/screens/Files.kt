@@ -73,15 +73,14 @@ import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.Picked
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -136,17 +135,31 @@ private const val LARGE = 1280
 private const val SMALL_BYTES = 4L * 1024 * 1024
 private const val LARGE_BYTES = 40L * 1024 * 1024
 
-/** What stands for a file in a list: itself, or the ending of its name. */
+/** A picture in small, or the sign of what kind of file it is. */
 @Composable
 internal fun FileMark(file: File, size: Dp) {
     val colors = LoomisTheme.colors
     val picture = if (file.pictured) shot(file, small = true).picture else null
     if (picture != null) {
         Image(picture, null, Modifier.size(size).clip(Corners.Small).border(1.dp, colors.line, Corners.Small), contentScale = ContentScale.Crop)
-    } else {
-        Letters(file.name.substringAfterLast('.', "file").uppercase().take(4), colors.info.fill, colors.info.text, size = size, shape = Corners.Small, scale = 0.29f)
+        return
     }
+    val (sign, tint) = when (file.kind) {
+        FileKind.Picture -> Icons.FilePicture to colors.info.text
+        FileKind.Pdf -> Icons.FileText to colors.bad.text
+        FileKind.Word -> Icons.FileText to colors.info.text
+        FileKind.Text -> Icons.FileText to colors.text2
+        FileKind.Excel -> Icons.FileSheet to colors.ok.text
+        FileKind.PowerPoint -> Icons.Picture to colors.warn.text
+        FileKind.Video -> Icons.Camera to colors.info.text
+        FileKind.Sound -> Icons.Headphones to colors.info.text
+        FileKind.Other -> (if (file.name.substringAfterLast('.').lowercase() in Packed) Icons.FileZip else Icons.File) to colors.text2
+    }
+    Box(Modifier.size(size), Alignment.Center) { Icon(sign, null, Modifier.size(size * 0.66f), tint = tint) }
 }
+
+/** How files end that hold others. */
+private val Packed = setOf("zip", "rar", "7z", "tar", "gz")
 
 internal sealed interface FileOver {
     data object Add : FileOver
@@ -262,7 +275,7 @@ internal fun RenameSheet(file: File, onClosed: () -> Unit, onRenamed: (File) -> 
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
         Form({ MainButton("Rename", ::save, enabled = !sending.busy && name.isNotBlank()) }) {
-            Plain(name, { name = it }, "Name", type(20f, Medium, -0.02f), Modifier.fillMaxWidth().padding(vertical = 4.dp).focusRequester(focus), onDone = ::save)
+            Named("Name", name, { name = it }, "What is it called?", Modifier.focusRequester(focus), onDone = ::save)
         }
     }
 }

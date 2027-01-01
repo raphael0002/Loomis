@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +29,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -38,10 +41,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Extra
-import com.loomis.mobile.ui.model.PollChoice
 import com.loomis.mobile.ui.model.Poll
+import com.loomis.mobile.ui.model.PollChoice
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.Here
@@ -49,26 +53,27 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
-import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.nowMs
+import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.round
-import com.loomis.mobile.ui.parts.soft
-import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.delay
+
+private val Sentences = KeyboardOptions(KeyboardCapitalization.Sentences)
 
 /** As many answers as a poll can have (crates/domain/src/poll.rs). */
 private const val OPTIONS_MAX = 10
@@ -97,8 +102,7 @@ internal fun List<String>.withRoom(): List<String> = (dropLastWhile { it.isEmpty
 
 /** The answers under a question, how they stand, and a press to choose. */
 @Composable
-internal fun PollCard(id: String, poll: Poll) {
-    val colors = LoomisTheme.colors
+internal fun PollCard(id: String, poll: Poll, own: Boolean) {
     // It ends by itself while one looks at it.
     val over by produceState(poll.over(), poll) {
         val ends = poll.endsMs ?: return@produceState
@@ -110,10 +114,10 @@ internal fun PollCard(id: String, poll: Poll) {
     val open = poll.open && !over
     val most = poll.choices.maxOf { it.votes }
     var ending by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).padding(vertical = 6.dp)) {
-        poll.choices.forEachIndexed { at, choice -> Answer(id, at, choice, poll, poll.canVote && open, !open && choice.votes == most && most > 0) }
-        Quiet(poll.line(open, LocalHere.current), Modifier.padding(horizontal = 14.dp, vertical = 6.dp), 12.5f)
-        if (poll.canEnd && open) TextAction("End poll", { ending = true }, Modifier.offset(x = 2.dp))
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(7.dp)) {
+        poll.choices.forEachIndexed { at, choice -> Answer(id, at, choice, poll, poll.canVote && open, !open && choice.votes == most && most > 0, own) }
+        Text(poll.line(open, LocalHere.current), Modifier.padding(horizontal = 3.dp), if (own) Color.White.copy(alpha = 0.85f) else LoomisTheme.colors.quiet, style = type(12.5f))
+        if (poll.canEnd && open) TextAction("End poll", { ending = true }, Modifier.offset(x = (-9).dp), color = if (own) Color.White else LoomisTheme.colors.link)
     }
     if (ending) {
         val actions = LocalActions.current
@@ -132,37 +136,39 @@ private const val LONGEST_WAIT_MS = 60_000L
 
 private fun Poll.over() = endsMs != null && endsMs <= nowMs()
 
+/** One answer, filled as far as people chose it. */
 @Composable
-private fun Answer(id: String, at: Int, choice: PollChoice, poll: Poll, votes: Boolean, won: Boolean) {
+private fun Answer(id: String, at: Int, choice: PollChoice, poll: Poll, votes: Boolean, won: Boolean, own: Boolean) {
     val colors = LoomisTheme.colors
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val still = LocalReducedMotion.current
-    val share by animateFloatAsState(if (poll.voters == 0) 0f else choice.votes.toFloat() / poll.voters, if (still) snap() else tween(300))
+    val share = animateFloatAsState(if (poll.voters == 0) 0f else choice.votes.toFloat() / poll.voters, if (still) snap() else tween(500, easing = Glide))
     val names = namesOf(choice.names)
+    val ink = if (own) Color.White else colors.text
+    val fill = if (own) ink.copy(alpha = 0.22f) else colors.info.fill
     val vote = {
         haptics.toggle(!choice.mine)
         actions.send(Extra.Vote(id, at))
     }
     val press = if (!votes) Modifier else {
-        Modifier.tap(vote, Corners.Small, label = if (choice.mine) "Take back" else "Choose", role = if (poll.many) Role.Checkbox else Role.RadioButton)
+        Modifier.press(vote, Corners.Small, label = if (choice.mine) "Take back" else "Choose", role = if (poll.many) Role.Checkbox else Role.RadioButton)
             .semantics { toggleableState = ToggleableState(choice.mine) }
     }
     Column(
         Modifier.fillMaxWidth().then(press).semantics(mergeDescendants = true) {
             contentDescription = listOfNotNull(choice.text, count(choice.votes, "vote"), "your choice".takeIf { choice.mine }, "most votes".takeIf { won }, names.ifEmpty { null }).joinToString()
-        }.heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 7.dp),
-        Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        }.clip(Corners.Small).background(inset(own)).drawBehind { drawRect(fill, size = Size(size.width * share.value, size.height)) }
+            .then(if (choice.mine) Modifier.border(1.5.dp, if (own) ink else colors.accent, Corners.Small) else Modifier)
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        Arrangement.Center,
     ) {
-        Row(Modifier.clearAndSetSemantics { }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            if (votes || choice.mine) Tick(choice.mine, poll.many)
-            Text(choice.text, Modifier.weight(1f), style = type(15f, if (won || choice.mine) Strong else Medium))
-            Text("${choice.votes}", color = colors.text2, style = type(14f, Strong, figures = true))
+        Row(Modifier.clearAndSetSemantics { }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Text(choice.text, Modifier.weight(1f), ink, style = type(14.5f, if (won || choice.mine) Strong else Medium))
+            if (choice.mine) Icon(Icons.Check, null, Modifier.size(15.dp), tint = ink)
+            Text("${choice.votes}", color = ink, fontFamily = mono, style = type(13f, Medium, figures = true))
         }
-        Box(Modifier.fillMaxWidth().height(6.dp).background(colors.track, CircleShape)) {
-            Box(Modifier.fillMaxWidth(share).fillMaxHeight().background(if (choice.mine || won) colors.accent else colors.faint, CircleShape))
-        }
-        if (names.isNotEmpty()) Quiet(names, Modifier.clearAndSetSemantics { }, 12.5f)
+        if (names.isNotEmpty()) Text(names, Modifier.clearAndSetSemantics { }, if (own) ink.copy(alpha = 0.85f) else colors.quiet, style = type(12.5f))
     }
 }
 
@@ -196,12 +202,11 @@ internal fun PollSheet(channel: String, thread: String?, onClosed: () -> Unit) {
                 close()
             }
             LaunchedEffect(Unit) { focus.requestFocus() }
-            Form({ MainButton("Ask", ::ask, enabled = !sending.busy) }) {
-                Plain(question, { question = it }, "What do you want to know?", type(20f, Medium, -0.02f), Modifier.padding(vertical = 4.dp).focusRequester(focus))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    options.forEachIndexed { at, option ->
-                        Plain(option, { typed -> options = options.toMutableList().also { it[at] = typed }.withRoom() }, "Option ${at + 1}", type(16f), Modifier.soft())
-                    }
+            Form({ MainButton("Send poll", ::ask, enabled = !sending.busy) }) {
+                Box(Modifier.focusRequester(focus)) { Typed("Question", question, { question = it }, "When do we meet?", keyboard = Sentences) }
+                options.forEachIndexed { at, option ->
+                    val hint = if (at < 2) "Needed" else "If you need one more"
+                    Typed("Answer ${at + 1}", option, { typed -> options = options.toMutableList().also { it[at] = typed }.withRoom() }, hint, keyboard = Sentences)
                 }
                 Column {
                     SheetRow("Several answers", "People can choose more than one option.", turned = many) {

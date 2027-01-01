@@ -11,8 +11,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -41,9 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -90,6 +91,7 @@ import com.loomis.mobile.ui.parts.LocalOwnEmoji
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.PicturedText
 import com.loomis.mobile.ui.parts.Quiet
+import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.Swipe
 import com.loomis.mobile.ui.parts.Swiped
 import com.loomis.mobile.ui.parts.TextAction
@@ -101,7 +103,6 @@ import com.loomis.mobile.ui.parts.ownPictures
 import com.loomis.mobile.ui.parts.pictured
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.round
-import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.timeOf
 import com.loomis.mobile.ui.parts.tone
 import com.loomis.mobile.ui.theme.Corners
@@ -109,11 +110,16 @@ import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.Tone
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 
-private val TheirShape = RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp)
-private val OwnShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+private val TheirShape = RoundedCornerShape(19.dp, 19.dp, 19.dp, 7.dp)
+private val OwnShape = RoundedCornerShape(19.dp, 19.dp, 7.dp, 19.dp)
+
+/** How wide a message is that carries more than words, and the most any is where there is room. */
+private val CARRIES = 290.dp
+private val WIDEST = 520.dp
 
 internal fun replies(n: Int) = if (n == 1) "1 reply" else "$n replies"
 
@@ -163,9 +169,8 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
             Modifier.fillMaxWidth().background(glow, Corners.Small).padding(top = if (first) 15.dp else 3.dp, bottom = 1.dp).alpha(if (message.sending) 0.55f else 1f),
             horizontalAlignment = side,
         ) {
-            message.reply?.let { ReplyLine(it, mine, talk) }
             if (first && !mine) {
-                Row(Modifier.padding(start = 46.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.padding(start = 42.dp, bottom = 4.dp), Arrangement.spacedBy(5.dp)) {
                     Text(message.author?.first ?: "Former member", color = colors.text2, style = type(12.5f, Strong))
                     Quiet(timeOf(message.createdMs, here), size = 12.5f)
                 }
@@ -173,10 +178,10 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
                 Quiet(timeOf(message.createdMs, here), Modifier.padding(end = 4.dp, bottom = 4.dp), 12.5f)
             }
             Row(Modifier.fillMaxWidth(0.88f).align(side), Arrangement.spacedBy(8.dp, side)) {
-                if (!mine) if (first) Avatar(message.author, author, 32.dp) else Spacer(Modifier.width(32.dp))
-                Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(5.dp), side) {
+                if (!mine) if (first) Avatar(message.author, author.align(Alignment.Bottom), 32.dp) else Spacer(Modifier.width(32.dp))
+                Column(Modifier.weight(1f, fill = false).widthIn(max = WIDEST), Arrangement.spacedBy(5.dp), side) {
                     if (message.deleted) {
-                        Quiet("This message was deleted", Modifier.border(1.5.dp, colors.line, if (mine) OwnShape else TheirShape).padding(horizontal = 15.dp, vertical = 10.dp), 14.5f)
+                        Quiet("This message was deleted", Modifier.border(1.dp, colors.edge, if (mine) OwnShape else TheirShape).padding(horizontal = 13.dp, vertical = 9.dp), 14.5f)
                     } else {
                         Said(message, talk)
                     }
@@ -189,34 +194,51 @@ internal fun Bubble(message: Message, first: Boolean, channel: String, inThread:
     }
 }
 
-/** The words, files and marks of a message. */
+/** The words of a message with all that it carries, and the marks on it. */
 @Composable
 private fun Said(message: Message, talk: Talk) {
-    val go = LocalGo.current
     val colors = LoomisTheme.colors
+    val own = message.mine
     val touch = remember(message.body, message.shared) { Touch() }
-    if (message.large && message.shared == null) {
-        Box(Modifier.message(message, talk, touch)) { PicturedText(message.text, style = type(38f, line = 1.25f)) }
-    } else if (message.text.isNotEmpty() || message.shared != null) {
-        val shape = if (message.mine) OwnShape else TheirShape
+    val bare = message.large && message.shared == null
+    val (pictures, others) = message.files.partition { it.shows }
+    val carries = message.task != null || message.poll != null || others.isNotEmpty()
+    val hold = { talk.about(message) }
+    if (carries || message.reply != null || message.shared != null || (message.text.isNotEmpty() && !bare)) {
+        val ink = if (own) Color.White else colors.text
         Column(
-            Modifier.message(message, talk, touch).background(if (message.mine) colors.ownBubble else colors.track, shape)
+            Modifier.message(message, talk, touch).then(if (carries) Modifier.width(CARRIES) else Modifier).then(ground(own))
                 // The way to a message passed on is as tall as a finger, and brings its own room.
-                .padding(start = 15.dp, end = 15.dp, top = 10.dp, bottom = if (message.shared?.place == null) 10.dp else 0.dp),
-            Arrangement.spacedBy(6.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = if (message.shared?.place == null) 9.dp else 0.dp),
+            Arrangement.spacedBy(7.dp),
         ) {
-            val ink = if (message.mine) Color.White else colors.text
-            if (message.text.isNotEmpty()) Words(message.body, ink, message.mine, touch, talk::follow, edited = message.edited)
-            message.shared?.let { Passed(it, ink, message.mine, talk, touch) }
+            val inside = Modifier.padding(horizontal = 3.dp)
+            message.reply?.let { Quoted(it, own, talk) }
+            if (message.text.isNotEmpty() && !bare) Column(inside, Arrangement.spacedBy(6.dp)) { Words(message.body, ink, own, touch, talk::follow) }
+            message.shared?.let { Box(inside) { Passed(it, ink, own, talk, touch) } }
+            message.task?.let { TaskTile(it, hold) }
+            message.poll?.let { PollCard(message.id, it, own) }
+            others.forEach { if (it.voice != null) VoiceTile(it, own, hold) else FileTile(it, message.files, hold) }
         }
     }
-    message.poll?.let { PollCard(message.id, it) }
-    message.task?.let { TaskTile(it) { go.task(it.id) } }
-    message.files.forEach { file -> if (file.voice != null) VoiceTile(file) { talk.about(message) } else FileTile(file, message.files) }
-    if (message.decided) Mark(Icons.Check, "Decision", colors.ok.text)
-    if (message.pinned) Mark(Icons.Pin, "Pinned", colors.quiet)
+    if (bare) Box(Modifier.message(message, talk, touch)) { PicturedText(message.text, style = type(38f, line = 1.25f)) }
+    pictures.forEach { PictureTile(it, message.files, hold) }
+    if (message.edited) Quiet("Edited", Modifier.padding(horizontal = 3.dp), 12f)
+    if (message.decided) Mark(Icons.Decision, "Decision", colors.ok)
+    if (message.pinned) Mark(Icons.Pin, "Pinned", colors.neutral)
     if (message.reactions.isNotEmpty()) Reactions(message, talk)
 }
+
+/** What a message stands on: one's own on the colour of this app, all others on a card. */
+@Composable
+private fun ground(own: Boolean): Modifier {
+    val colors = LoomisTheme.colors
+    return if (own) Modifier.background(colors.ownBubble, OwnShape) else Modifier.background(colors.card, TheirShape).border(1.dp, colors.line, TheirShape)
+}
+
+/** What lies within a message: a little darker on a card, a little lighter on one's own colour. */
+@Composable
+internal fun inset(own: Boolean): Color = if (own) Color.White.copy(alpha = 0.14f) else LoomisTheme.colors.soft
 
 /** Pressed or held, a message shows what can be done with it. A press on a link in it opens that. */
 @Composable
@@ -316,20 +338,23 @@ internal fun List<Block>.leads(): List<Pair<String, Follow>> = lines().flatMap {
 }.distinct()
 
 @Composable
-private fun Mark(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, tint: Color) =
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(14.dp), tint = tint)
-        Text(text, color = tint, style = type(12.5f, Strong))
-    }
+private fun Mark(icon: ImageVector, text: String, tone: Tone) = Row(
+    Modifier.background(tone.fill, round(8)).padding(horizontal = 8.dp, vertical = 3.dp),
+    Arrangement.spacedBy(5.dp),
+    Alignment.CenterVertically,
+) {
+    Icon(icon, null, Modifier.size(14.dp), tint = tone.text)
+    Text(text, color = tone.text, style = type(12f, Strong))
+}
 
 /** "Ravi pinned a message", which leads there. All one may do with it is delete it. */
 @Composable
 private fun Happened(message: Message, glow: Color, talk: Talk) {
     val to = message.reply?.takeIf { it.state == RepliedState.Here }
     val about = { talk.about(message) }.takeIf { message.canDelete }
-    Row(
+    Box(
         Modifier.fillMaxWidth().background(glow, Corners.Small)
-            .tap(
+            .press(
                 { if (to != null) talk.jump(to.id) else about?.invoke() },
                 Corners.Small,
                 enabled = to != null || about != null,
@@ -337,14 +362,19 @@ private fun Happened(message: Message, glow: Color, talk: Talk) {
                 holdLabel = "What you can do".takeIf { about != null },
                 onHold = about,
             )
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
-        Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
-        Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Pin, null, Modifier.size(15.dp), tint = LoomisTheme.colors.quiet)
-        Quiet("${message.event}, ${timeOf(message.createdMs, LocalHere.current)}", size = 13f)
-    }
+            .heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 5.dp),
+        Alignment.Center,
+    ) { Aside { Icon(Icons.Pin, null, Modifier.size(16.dp), tint = LoomisTheme.colors.quiet); Quiet("${message.event}, ${timeOf(message.createdMs, LocalHere.current)}", size = 13f) } }
 }
+
+/** What happened in a chat, told in its middle. */
+@Composable
+private fun Aside(content: @Composable RowScope.() -> Unit) = Row(
+    Modifier.background(LoomisTheme.colors.neutral.fill, round(11)).heightIn(min = 34.dp).padding(horizontal = 12.dp),
+    Arrangement.spacedBy(8.dp),
+    Alignment.CenterVertically,
+    content,
+)
 
 /** "24 minutes", for as long as a call was. */
 internal fun lasted(ms: Long): String {
@@ -388,46 +418,30 @@ private fun Called(message: Message, call: CallLine, channel: String, talk: Talk
         missed && message.author != null -> "Call back"
         else -> null
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = if (act == null) 32.dp else 48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp), Alignment.Center) { Aside {
         if (call.went == CallWent.Missed) HangUp(Modifier.size(15.dp), if (missed) colors.bad.text else colors.quiet) else Icon(Icons.Phone, null, Modifier.size(15.dp), tint = colors.quiet)
         Quiet("${call.said(message.author, message.mine, chat?.inCall?.size ?: 0, named = chat?.person == null)}, ${timeOf(message.createdMs, LocalHere.current)}", Modifier.weight(1f, fill = false), 13f, if (missed) colors.bad.text else colors.quiet)
         if (act != null) TextAction(act, { talk.call(message) })
-    }
+    } }
 }
 
-/** What a message replies to, tied to it by a thin curve. It is as tall while that is still on its way. */
+/** What a message replies to, within it. It is as tall while that is still on its way. */
 @Composable
-private fun ReplyLine(to: Replied, mine: Boolean, talk: Talk) {
-    val colors = LoomisTheme.colors
-    val here = to.state == RepliedState.Here
-    val curve = colors.edge
-    Row(
-        Modifier.padding(start = if (mine) 40.dp else 15.dp)
-            .then(if (here) Modifier.press({ talk.jump(to.id) }, Corners.Small, label = "Go to the message") else Modifier)
-            .heightIn(min = 48.dp).padding(bottom = 4.dp),
-        Arrangement.spacedBy(6.dp),
-        Alignment.Bottom,
+private fun Quoted(to: Replied, own: Boolean, talk: Talk) {
+    val ink = if (own) Color.White else LoomisTheme.colors.text
+    val second = if (own) ink.copy(alpha = 0.85f) else LoomisTheme.colors.quiet
+    Column(
+        Modifier.then(if (to.state == RepliedState.Here) Modifier.press({ talk.jump(to.id) }, Corners.Small, label = "Go to the message") else Modifier)
+            .background(inset(own), Corners.Small).heightIn(min = 48.dp).padding(horizontal = 11.dp, vertical = 6.dp),
+        Arrangement.Center,
     ) {
-        Box(
-            Modifier.size(24.dp, 14.dp).drawBehind {
-                val bend = 7.dp.toPx()
-                val path = Path().apply {
-                    moveTo(1.dp.toPx(), size.height + 4.dp.toPx())
-                    lineTo(1.dp.toPx(), 4.dp.toPx() + bend)
-                    quadraticTo(1.dp.toPx(), 4.dp.toPx(), 1.dp.toPx() + bend, 4.dp.toPx())
-                    lineTo(size.width, 4.dp.toPx())
-                }
-                drawPath(path, curve, style = Stroke(1.5.dp.toPx()))
-            },
-        )
         when (to.state) {
             RepliedState.Here -> {
-                Avatar(to.author, size = 18.dp)
-                Text(to.author?.first ?: "Former member", color = colors.text2, style = type(13f, Strong), maxLines = 1)
-                Text(to.text, Modifier.weight(1f, fill = false), colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(to.author?.first ?: "Former member", color = ink, style = type(13f, Strong), maxLines = 1)
+                Text(to.text.replace('\n', ' '), color = second, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            RepliedState.Deleted -> Quiet("This message was deleted", size = 13f)
-            RepliedState.Loading -> Box(Modifier.padding(bottom = 3.dp).size(150.dp, 12.dp).background(colors.track, CircleShape).semantics { contentDescription = "Loading" })
+            RepliedState.Deleted -> Text("This message was deleted", color = second, style = type(13f))
+            RepliedState.Loading -> Box(Modifier.size(150.dp, 12.dp).background(second.copy(alpha = 0.25f), CircleShape).semantics { contentDescription = "Loading" })
         }
     }
 }
@@ -448,7 +462,7 @@ private fun Passed(quote: Quote, ink: Color, own: Boolean, talk: Talk, touch: To
                 Text(quote.author + at, color = second, style = type(13f, Strong))
             }
             if (quote.body.isNotEmpty()) Words(quote.body, ink, own, touch, talk::follow, "shared ")
-            quote.files.forEach { FileTile(it, quote.files) }
+            quote.files.forEach { if (it.shows) PictureTile(it, quote.files, null) else FileTile(it, quote.files, null) }
         }
         if (quote.place != null) {
             Row(
@@ -466,7 +480,7 @@ private fun Passed(quote: Quote, ink: Color, own: Boolean, talk: Talk, touch: To
 
 /** A message's text with its formatting, in [ink]. */
 @Composable
-private fun Words(body: List<Block>, ink: Color, own: Boolean, touch: Touch, onFollow: (Follow) -> Unit, name: String = "", edited: Boolean = false) {
+private fun Words(body: List<Block>, ink: Color, own: Boolean, touch: Touch, onFollow: (Follow) -> Unit, name: String = "") {
     val style = type(15.5f).copy(textDirection = TextDirection.Content)
     val look = look(ink, own)
     val faces = LocalOwnEmoji.current
@@ -503,7 +517,6 @@ private fun Words(body: List<Block>, ink: Color, own: Boolean, touch: Touch, onF
             is Block.Code -> CodeBlock(block)
         }
     }
-    if (edited) Text("edited", color = ink.copy(alpha = 0.8f), style = type(12f))
 }
 
 /** How what stands out in a text looks on its ground. */
@@ -575,45 +588,54 @@ private fun CodeBlock(code: Block.Code) {
     }
 }
 
+/** A task that a message is about: how it stands, its name and key, and whose it is. */
 @Composable
-private fun TaskTile(task: Task, onOpen: () -> Unit) {
-    val colors = LoomisTheme.colors
-    Column(
-        Modifier.press(onOpen, Corners.Control).width(262.dp).background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).padding(horizontal = 15.dp, vertical = 13.dp),
-        Arrangement.spacedBy(3.dp),
-    ) {
-        Row {
-            Text(task.key, Modifier.weight(1f), colors.quiet, fontFamily = mono, style = type(12.5f))
-            Text(task.state.name, color = task.state.tone().text, style = type(12.5f, Strong))
-        }
-        Text(task.title, style = type(15f, Medium))
+private fun TaskTile(task: Task, onHold: () -> Unit) {
+    val go = LocalGo.current
+    Carried({ go.task(task.id) }, onHold, { StatusMark(task.state, size = 21.dp) }, end = { task.assignee?.let { Avatar(it, size = 24.dp) } }) {
+        Text(task.title, color = LoomisTheme.colors.text, style = type(14.5f, Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Quiet("${task.key}, ${task.state.name}", size = 12.5f)
     }
 }
 
-/** A picture shows itself, any other file its name. */
+/** Something a message carries, which opens when it is pressed. */
 @Composable
-private fun FileTile(file: File, beside: List<File>) {
+private fun Carried(onOpen: () -> Unit, onHold: (() -> Unit)?, mark: @Composable () -> Unit, end: @Composable () -> Unit = {}, words: @Composable ColumnScope.() -> Unit) = Row(
+    Modifier.fillMaxWidth().press(onOpen, Corners.Small, label = "Open", holdLabel = "What you can do".takeIf { onHold != null }, onHold = onHold)
+        .background(LoomisTheme.colors.soft, Corners.Small).heightIn(min = 56.dp).padding(horizontal = 11.dp, vertical = 9.dp),
+    Arrangement.spacedBy(11.dp),
+    Alignment.CenterVertically,
+) {
+    mark()
+    Column(Modifier.weight(1f), content = words)
+    end()
+}
+
+private val File.shows get() = kind == FileKind.Picture && pictured
+
+/** A picture shows itself. */
+@Composable
+private fun PictureTile(file: File, beside: List<File>, onHold: (() -> Unit)?) {
     val colors = LoomisTheme.colors
     val go = LocalGo.current
-    val open = { go.files(beside, file.id) }
-    if (file.kind == FileKind.Picture && file.pictured) {
-        Box(Modifier.press(open, Corners.Control, label = "Open").semantics { contentDescription = "Picture ${file.name}" }.clip(Corners.Control).background(colors.soft).border(1.5.dp, colors.line, Corners.Control).size(232.dp, 174.dp), Alignment.Center) {
-            val shot = shot(file, small = true)
-            if (shot.picture != null) Image(shot.picture, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-            else if (shot.error != null) Quiet(file.name, Modifier.padding(14.dp), 13.5f)
-        }
-        return
-    }
-    Row(
-        Modifier.press(open, Corners.Control, label = "Open").background(colors.card, Corners.Control).border(1.5.dp, colors.line, Corners.Control).heightIn(min = 56.dp).padding(start = 9.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
-        Arrangement.spacedBy(11.dp),
-        Alignment.CenterVertically,
+    Box(
+        Modifier.press({ go.files(beside, file.id) }, Corners.Card, label = "Open", holdLabel = "What you can do".takeIf { onHold != null }, onHold = onHold)
+            .semantics { contentDescription = "Picture ${file.name}" }.clip(Corners.Card).background(colors.soft).border(1.dp, colors.line, Corners.Card).size(232.dp, 174.dp),
+        Alignment.Center,
     ) {
-        FileMark(file, 38.dp)
-        Column(Modifier.weight(1f, fill = false)) {
-            Text(file.name, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Quiet(fileSize(file.size), size = 12.5f)
-        }
+        val shot = shot(file, small = true)
+        if (shot.picture != null) Image(shot.picture, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        else if (shot.error != null) Quiet(file.name, Modifier.padding(14.dp), 13.5f)
+    }
+}
+
+/** Any other file says its name. */
+@Composable
+private fun FileTile(file: File, beside: List<File>, onHold: (() -> Unit)?) {
+    val go = LocalGo.current
+    Carried({ go.files(beside, file.id) }, onHold, { FileMark(file, 32.dp) }) {
+        Text(file.name, color = LoomisTheme.colors.text, style = type(14.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Quiet(fileSize(file.size), size = 12.5f)
     }
 }
 
@@ -622,7 +644,7 @@ private fun Reactions(message: Message, talk: Talk) {
     val actions = LocalActions.current
     val haptics = LocalHaptics.current
     val colors = LoomisTheme.colors
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         message.reactions.forEach { seen ->
             key(seen.emoji) {
                 EmojiPill(seen.emoji, seen.count, seen.mine, message.canAnswer, { talk.who(message) }) {
@@ -636,7 +658,7 @@ private fun Reactions(message: Message, talk: Talk) {
                 Modifier.press({ talk.react(message) }, CircleShape).semantics { contentDescription = "React with another emoji" }.size(48.dp),
                 Alignment.Center,
             ) {
-                Box(Modifier.border(1.5.dp, colors.line, round(18)).size(44.dp, 36.dp), Alignment.Center) { Icon(Icons.Smile, null, Modifier.size(18.dp), tint = colors.quiet) }
+                Box(Modifier.background(colors.neutral.fill, round(10)).size(42.dp, 32.dp), Alignment.Center) { Icon(Icons.Smile, null, Modifier.size(17.dp), tint = colors.quiet) }
             }
         }
     }
