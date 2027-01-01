@@ -322,20 +322,24 @@ private class Bench(val lanes: Held<Lanes>, val ids: List<String>, val shelf: Sc
         return true
     }
 
-    /** Lets the card go: it flies to its place. What it did there, if it was not carried away, is left to [onHeld]. */
-    suspend fun drop(up: Lifted, glide: FiniteAnimationSpec<Offset>, lift: FiniteAnimationSpec<Float>, onHeld: () -> Unit) = coroutineScope {
+    /** Lets the card go. What that changes is sent at once: the page may be left before the card has landed. */
+    fun letGo(up: Lifted) {
+        up.landing = true
+        if (up.from != up.column to up.index && (lanes.value.ordered || up.from.first != up.column)) {
+            haptics.dragEnd()
+            move(up.task, ids[up.column], up.index)
+        } else if (up.moved && !up.task.canEdit) {
+            haptics.reject()
+        }
+    }
+
+    /** The card flies to its place. What follows when it was held and not carried is left to [onHeld]. */
+    suspend fun land(up: Lifted, glide: FiniteAnimationSpec<Offset>, lift: FiniteAnimationSpec<Float>, onHeld: () -> Unit) = coroutineScope {
         val now = up.finger - up.grab
         settle.snapTo(now)
         launch { rise.animateTo(0f, lift) }
         settle.animateTo(spot(cards[up.task.id])?.topLeft ?: now, glide)
-        if (up.from != up.column to up.index && (lanes.value.ordered || up.from.first != up.column)) {
-            haptics.dragEnd()
-            move(up.task, ids[up.column], up.index)
-        } else if (!up.moved) {
-            onHeld()
-        } else if (!up.task.canEdit) {
-            haptics.reject()
-        }
+        if (!up.moved) onHeld()
         lifted = null
         // The edges moved the shelf by any distance: it comes to rest on a column.
         shelf.animateScrollTo(landing(shelf.value.toFloat(), 0f, stops(), shelf.maxValue.toFloat()).roundToInt())
@@ -406,8 +410,8 @@ private fun Board(lanes: Lanes, name: String, timer: Timer?, modifier: Modifier,
                         },
                         onDragEnd = {
                             desk.lifted?.takeIf { !it.landing }?.let { up ->
-                                up.landing = true
-                                scope.launch { desk.drop(up, glide, lift) { go.open(Over.Menu(up.task)) } }
+                                desk.letGo(up)
+                                scope.launch { desk.land(up, glide, lift) { go.open(Over.Menu(up.task)) } }
                             }
                         },
                         onDragCancel = { desk.lifted = null },
