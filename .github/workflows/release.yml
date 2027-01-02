@@ -201,7 +201,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # It waits for nobody else; publish adds the Mac and Android apps.
+  # It waits for nobody else; the Android and Mac apps are added below.
   release:
     name: Publish the Windows app
     needs: sign
@@ -564,51 +564,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # One of these missing does not keep the others from the release.
-  publish:
-    name: Publish the Mac and Android apps
-    needs: [release, macos, sign-android, contents]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
+  # Each goes online when it is ready: a wait for a free Mac holds back no phone. One after the other,
+  # as both write the checksums.
+  publish-android:
+    name: Publish the Android app
+    needs: [release, sign-android, contents]
     runs-on: ubuntu-24.04
-    environment: release
     timeout-minutes: 15
+    environment: release
+    concurrency: release-files-${{ github.ref }}
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Add them and their checksums to the release
-        env:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           DOWNLOADS_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
-          MACOS: ${{ needs.macos.result }}
-          ANDROID: ${{ needs.sign-android.result }}
-          CONTENTS: ${{ needs.contents.result }}
           SIGNED: ${{ needs.sign-android.outputs.signed }}
         run: |
-          [ "$MACOS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-macos
-          [ "$ANDROID" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-android
-          [ "$CONTENTS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-contents
-          downloads() { GH_TOKEN=$DOWNLOADS_TOKEN gh release "$1" "$GITHUB_REF_NAME" -R "$LOOMIS_DOWNLOADS" "${@:2}"; }
-          downloads download --pattern SHA256SUMS.txt
-          shopt -s nullglob
-          files=(*.dmg *.apk *-android-libraries.txt *-sbom.cdx.json)
-          [ ${#files[@]} -gt 0 ] || exit 0
-          for file in "${files[@]}"; do
-            sed -i "/ \*\?$file\$/d" SHA256SUMS.txt
-          done
-          sha256sum -- "${files[@]}" >> SHA256SUMS.txt
-          downloads upload --clobber -- "${files[@]}" SHA256SUMS.txt
-          # Last: with it, phones begin to fetch the app.
-          if [ "$SIGNED" = yes ]; then
-            gh run download "$GITHUB_RUN_ID" --name loomis-phone-update
-            downloads upload --clobber -- Loomis-phone-update.txt
-          fi
+          # Last the signed file: with it, phones begin to fetch the app.
+          last=()
+          [ "$SIGNED" != yes ] || last=(-- loomis-phone-update)
+          bash installer/publish.sh loomis-android loomis-contents "${last[@]}"
+
+  publish-macos:
+    name: Publish the Mac app
+    needs: [release, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    concurrency: release-files-${{ github.ref }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DOWNLOADS_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
+        run: bash installer/publish.sh loomis-macos
 
   # As an app and a person get them, without any right to them.
   check:
     name: The release as people get it
-    needs: publish
+    needs: [publish-android, publish-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -621,7 +625,7 @@ jobs:
   # that a fault here leaves the release as it is. GitHub keeps such proofs for public repositories.
   attest:
     name: Attest where the files were built
-    needs: [release, macos, sign-android, contents, publish]
+    needs: [release, publish-android, publish-macos]
     if: ${{ !cancelled() && needs.release.result == 'success' && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
