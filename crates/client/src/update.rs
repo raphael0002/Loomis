@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Where releases are, unless this build was made with another place in `LOOMIS_RELEASES`.
 const RELEASES: &str = match option_env!("LOOMIS_RELEASES") {
     Some(url) if !url.is_empty() => url,
-    _ => "https://github.com/raphael0002/Loomis/releases",
+    _ => "https://github.com/raphael0002/loomis-downloads/releases",
 };
 /// The public keys this build trusts, with a comma between them: each the one line of letters in
 /// its PEM file.

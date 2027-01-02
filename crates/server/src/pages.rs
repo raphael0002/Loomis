@@ -8,7 +8,7 @@ use axum::{
 use crate::{invite::Linked, mail::escape};
 
 /// Where the app is downloaded.
-const DOWNLOADS: &str = "https://github.com/raphael0002/Loomis/releases/latest";
+const DOWNLOADS: &str = "https://github.com/raphael0002/loomis-downloads/releases/latest";
 
 const STYLE: &str = "\
 :root{color-scheme:light dark;--page:#F4F4F5;--glow:#E4E0FF;--card:#FFF;--edge:#E4E4E7;--ink:#0A0A0B;\

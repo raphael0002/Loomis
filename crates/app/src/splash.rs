@@ -37,8 +37,8 @@ const BREATH: f32 = 2.2;
 /// When it says that there is help.
 const LATE: f32 = 6.;
 
-const HELP: &str = "https://github.com/raphael0002/Loomis#readme";
-const REPORT: &str = "https://github.com/raphael0002/Loomis/issues";
+const HELP: &str = "https://github.com/raphael0002/loomis-downloads#readme";
+const REPORT: &str = "https://github.com/raphael0002/loomis-downloads/issues";
 
 const TIPS: [&str; 12] = [
     "Press Ctrl+K to find any task, page or action.",
