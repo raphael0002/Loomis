@@ -187,10 +187,46 @@ jobs:
           GH_TOKEN=$DOWNLOADS_TOKEN gh release create "$GITHUB_REF_NAME" -R "$LOOMIS_DOWNLOADS" \
             --title "Loomis ${GITHUB_REF_NAME#v}" --notes "" -- "${files[@]}"
 
-  macos:
-    name: macOS disk image
+  # Each kind of Mac on a machine of its own, as one after the other took twice as long. The
+  # certificate is not here: what a dependency's build could do with it, it does not do.
+  mac-programs:
+    name: macOS program (${{ matrix.library }})
     needs: settings
     runs-on: macos-26
+    strategy:
+      matrix:
+        include:
+          - { library: mac-arm64, target: aarch64-apple-darwin }
+          - { library: mac-x64, target: x86_64-apple-darwin }
+    env:
+      # As LSMinimumSystemVersion in installer/macos/Info.plist.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - name: Build
+        env:
+          LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
+        run: |
+          LK_CUSTOM_WEBRTC=$(bash installer/webrtc.sh ${{ matrix.library }})
+          export LK_CUSTOM_WEBRTC
+          cargo build --release --locked -p app --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-program-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/loomis
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS disk image
+    needs: mac-programs
+    runs-on: macos-26
+    permissions:
+      actions: read
+      contents: read
     defaults:
       run:
         shell: bash
@@ -210,16 +246,17 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Build for Apple silicon and Intel
+      - name: The programs that were built
         env:
-          LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          for build in "mac-arm64 aarch64-apple-darwin" "mac-x64 x86_64-apple-darwin"; do
-            read -r library target <<< "$build"
-            LK_CUSTOM_WEBRTC=$(bash installer/webrtc.sh "$library")
-            export LK_CUSTOM_WEBRTC
-            cargo build --release --locked -p app --target "$target"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            gh run download "$GITHUB_RUN_ID" --name "loomis-program-$target" --dir "target/$target/release"
           done
+      - name: Notices
+        run: |
+          bash installer/webrtc.sh mac-arm64
           bash installer/notices.sh target/webrtc/mac-arm64-release/LICENSE.md target/notices.md
       - name: Disk image
         env:

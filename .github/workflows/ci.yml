@@ -21,6 +21,9 @@ jobs:
   guard:
     name: Paths, secrets and markers
     runs-on: ubuntu-24.04
+    outputs:
+      app: ${{ steps.changed.outputs.app }}
+      server: ${{ steps.changed.outputs.server }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,11 +53,35 @@ jobs:
             echo "::error::Remove TODO markers"
             exit 1
           fi
+      # A pull request builds what it can break. Only files known to be in neither program are left
+      # out, so a new kind of file builds both. main always builds all.
+      - name: What changed
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          neither='^(mobile/|README\.md$|LICENSE$|\.github/(assets/|dependabot\.yml$|workflows/(release|deploy|codeql)\.yml$))'
+          not_app='^(deploy/|Dockerfile$|\.dockerignore$)'
+          not_server='^(installer/|crates/(app|client|mobile|voice)/(src|assets)/)'
+          app=true server=true
+          if [ "$EVENT" = pull_request ]; then
+            # Checked out is the merge with main, so its first parent is main.
+            files=$(git -c core.quotepath=off diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            grep -qvE "$neither|$not_app" <<< "$files" || app=false
+            grep -qvE "$neither|$not_server" <<< "$files" || server=false
+          fi
+          printf 'app=%s\nserver=%s\n' "$app" "$server" | tee -a "$GITHUB_OUTPUT"
 
   windows-x64:
     name: Windows x64 (fmt, clippy, build)
     needs: guard
+    if: ${{ needs.guard.outputs.app == 'true' }}
     runs-on: windows-2025
+    # The release optimizes across all crates, which takes most of its time and finds no mistakes.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +114,12 @@ jobs:
   macos:
     name: macOS (clippy, build, Intel check)
     needs: guard
+    if: ${{ needs.guard.outputs.app == 'true' }}
     runs-on: macos-26
+    # The release optimizes across all crates, which takes most of its time and finds no mistakes.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +138,7 @@ jobs:
   linux-arm64:
     name: Linux ARM64 (server, cross-built)
     needs: guard
+    if: ${{ needs.guard.outputs.server == 'true' }}
     runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -129,6 +162,7 @@ jobs:
   image:
     name: Server image (ARM64, as the host builds it)
     needs: guard
+    if: ${{ needs.guard.outputs.server == 'true' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
