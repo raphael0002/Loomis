@@ -21,6 +21,7 @@ t true  true  true  'all()' .github/workflows/ci.yml
 t true  true  false 'all()' .config/nextest.toml
 t true  true  false 'all()' something/new
 t false true  false 'all()' Dockerfile
+t true  true  false 'all()' installer/art/disk.png
 t false false true  'all()' mobile/shared/build.gradle.kts README.md
 t false false false 'all()' README.md .github/workflows/release.yml
 [ "$(bash changed.sh push | paste -sd' ')" = 'app=true server=true phone=true tests=all()' ] || { echo "push does not build all"; bad=1; }

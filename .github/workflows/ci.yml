@@ -12,9 +12,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
   # On main each commit keeps its own result: a release asks for it.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Named, it also stops at a fault in the middle of a pipe.
+defaults:
+  run:
+    shell: bash
 
 env:
   CARGO_TERM_COLOR: always
@@ -115,7 +120,8 @@ jobs:
       - run: cargo machete
       - name: The domain stays pure
         run: |
-          if cargo tree -p domain -e normal --prefix none --locked | grep -E '^(tokio|sqlx|rusqlite|gpui|gpui-kit|reqwest|axum|tungstenite) '; then
+          tree=$(cargo tree -p domain -e normal --prefix none --locked)
+          if grep -E '^(tokio|sqlx|rusqlite|gpui|gpui-kit|reqwest|axum|tungstenite) ' <<< "$tree"; then
             echo "::error::domain must not depend on I/O, an async runtime, a database or a window"
             exit 1
           fi
@@ -142,6 +148,17 @@ jobs:
           docker run -d --name db --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
           until docker exec db pg_isready -q -h 127.0.0.1; do sleep 1; done
+      # What only a phone has would else be compiled for the first time by a release.
+      - name: The core for Android
+        run: |
+          rustup target add aarch64-linux-android
+          tools=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$tools/aarch64-linux-android26-clang
+          export CXX_aarch64_linux_android=$tools/aarch64-linux-android26-clang++
+          export AR_aarch64_linux_android=$tools/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+          export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME
+          cargo clippy -p mobile --lib --target aarch64-linux-android --locked -- -D warnings
       # The saved answers in .sqlx are what the build trusts: they must be those of the migrations.
       - name: SQL
         env:
@@ -236,7 +253,6 @@ jobs:
           # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Sound library
-        shell: bash
         run: |
           library=$(bash installer/webrtc.sh win-x64)
           echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
@@ -271,14 +287,14 @@ jobs:
           & "$env:PGBIN\pg_ctl.exe" start -w -D $data -l "$env:RUNNER_TEMP\pg.log"
           exit $LASTEXITCODE
       - name: Sound library
-        shell: bash
         run: |
           library=$(bash installer/webrtc.sh win-x64)
           echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
+      # The client again, as it keeps sign-ins and updates itself in the way of Windows here.
       - name: Tests
         env:
           DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
-        run: cargo nextest run --profile ci --locked -p app -p voice
+        run: cargo nextest run --profile ci --locked -p app -p voice -p client -E 'not binary(=sim)'
 
   macos:
     name: macOS app (clippy, build, Intel check)
@@ -321,7 +337,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - run: cd mobile && sh gradlew --no-daemon :shared:testAndroidHostTest
+      - run: cd mobile && sh gradlew --no-daemon :shared:testAndroidHostTest :androidApp:compileReleaseKotlin
 
   # Ships nothing by itself: deploy.yml takes it, once there is a host for it.
   linux-arm64:

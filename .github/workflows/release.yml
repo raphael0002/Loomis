@@ -20,7 +20,8 @@ name: release
 # half of one; installer/update-keys.sh makes them. Without them the app tells about a new version and
 # opens the Releases page.
 # The jobs that sign or publish run in the environment "release", which only `v*` tags may use. Keep
-# the secrets in it, all but the Mac's certificate: then a push to a branch cannot reach them.
+# the secrets in it, all but the Mac's certificate and GOOGLE_SERVICES_JSON, which every copy of the
+# app holds: then a push to a branch cannot reach them.
 # A change to how the Mac app is packed builds, installs and starts that one before it is merged, and
 # releases nothing.
 on:

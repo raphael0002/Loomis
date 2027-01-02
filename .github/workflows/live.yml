@@ -10,9 +10,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: live
-  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
 
 jobs:
   check:
@@ -53,8 +53,14 @@ jobs:
     name: Release a new version
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 90
+    # Two deployments one after the other must not both release. Here and not for all of this file:
+    # an event that is left out below would push a waiting one out.
+    concurrency:
+      group: live-release
+      cancel-in-progress: false
     permissions:
+      checks: read
       contents: write
       actions: write
     steps:
@@ -62,17 +68,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.check.outputs.version }}
+          DOWNLOADS: raphael0002/loomis-downloads
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' | sed 's#^refs/tags/v##')
           if grep -qxF "$VERSION" <<< "$tags"; then
-            echo "$VERSION is released already"
+            if gh api "repos/$DOWNLOADS/releases/tags/v$VERSION" --silent 2> /dev/null; then
+              echo "$VERSION is released already"
+              exit 0
+            fi
+            going=$(gh run list --workflow release.yml --branch "v$VERSION" --json status --jq '[.[] | select(.status != "completed")] | length')
+            if [ "$going" = 0 ]; then
+              gh workflow run release.yml --ref "v$VERSION"
+              echo "::notice::Release of $VERSION started again: it has its tag, but was never published"
+            fi
             exit 0
           fi
           if [ "$(printf '%s\n%s\n' "$tags" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
             echo "::error::$VERSION is older than what was released"
             exit 1
           fi
+          # Never before all checks of this commit passed: a tag stays for good.
+          while true; do
+            result=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/check-runs?check_name=All%20checks" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | max_by(.id) | .conclusion // "none yet"')
+            case $result in
+              success) break ;;
+              "none yet") sleep 30 ;;
+              *) echo "::error::$VERSION is not released, its checks ended with: $result"; exit 1 ;;
+            esac
+          done
           gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" --silent
           # A tag that a workflow makes starts no other, so this one is started by name.
           gh workflow run release.yml --ref "v$VERSION"

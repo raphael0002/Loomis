@@ -16,7 +16,7 @@ esac
 if [ -n "$files" ]; then
   neither='^(README\.md$|LICENSE$|\.github/(assets/|dependabot\.yml$|workflows/(release|live|deploy|codeql)\.yml$))'
   not_app="$neither|^(deploy/|mobile/|crates/mobile/|Dockerfile$|\.dockerignore$)"
-  not_server="$neither|^(installer/|mobile/|crates/(app|voice)/(src|assets)/)"
+  not_server="$neither|^(installer/([^a]|a[^r])|mobile/|crates/(app|voice)/(src|assets)/)"
   # The phone app tests itself against pictures of the core's answers, not the core.
   grep -qE '^(mobile/|\.github/(workflows/ci\.yml|changed\.sh)$)' <<< "$files" || phone=false
   grep -qvE "$not_app" <<< "$files" || app=false
