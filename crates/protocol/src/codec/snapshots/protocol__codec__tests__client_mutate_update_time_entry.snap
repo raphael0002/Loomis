@@ -1,0 +1,27 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000014a26f70
+84a174af55706461746554696d65456e747279a26964c4100000000000000000
+0000000000000050a76d696e7574657378a86172636869766564c0
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000014,
+        op: UpdateTimeEntry {
+            id: TimeEntryId(
+                00000000-0000-0000-0000-000000000050,
+            ),
+            billable: None,
+            minutes: Some(
+                120,
+            ),
+            archived: None,
+            note: None,
+            day: None,
+            started_ms: None,
+        },
+    },
+)

@@ -1,0 +1,16 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000029a26f70
+82a174af52656e616d65576f726b7370616365a46e616d65a441636d65
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000029,
+        op: RenameWorkspace {
+            name: "Acme",
+        },
+    },
+)

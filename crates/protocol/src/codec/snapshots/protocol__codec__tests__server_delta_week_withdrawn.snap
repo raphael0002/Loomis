@@ -1,0 +1,52 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739282a773796e635f696411a3726f7785a1
+74ac5765656b417070726f76616ca475736572c4100000000000000000000000
+0000000001aa7765656b5f7374617274cd5141a6737461747573a95375626d69
+74746564a46e6f7465a082a773796e635f696412a3726f7786a174ac5765656b
+417070726f76616ca475736572c41000000000000000000000000000000001aa
+7765656b5f7374617274cd5141a6737461747573a852656a6563746564a46e6f
+7465a0a977697468647261776ec3a575705f746f12
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 17,
+            row: WeekApproval(
+                WeekApprovalRow {
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000001,
+                    ),
+                    week_start: Day(
+                        20801,
+                    ),
+                    status: Submitted,
+                    note: "",
+                    decided_by: None,
+                    minutes: None,
+                },
+            ),
+        },
+        Change {
+            sync_id: 18,
+            row: WeekApproval(
+                WeekApprovalRow {
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000001,
+                    ),
+                    week_start: Day(
+                        20801,
+                    ),
+                    status: Withdrawn,
+                    note: "",
+                    decided_by: None,
+                    minutes: None,
+                },
+            ),
+        },
+    ],
+    up_to: 18,
+}

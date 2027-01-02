@@ -1,0 +1,121 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a8496e736967687473a770726f6a656374c410000000000000000000000000
+0000000ba67265706f72748da5746f646179cd5140a5686f75727382a5646169
+6c799292cd513f5a92cd5140cc96a6627564676574cd0960a46f70656e03a464
+6f6e6502ab696e5f70726f677265737301aa7468726f75676870757493000101
+a56379636c659183a66e756d62657204a9636f6d706c65746564cd5140a5686f
+7572731eac6379636c655f6d656469616e1ea96379636c655f7038351eab6c65
+61645f6d656469616e34a4666c6f779182a3646179cd5140a6636f756e747395
+0102010200a962795f6d656d6265729192c41000000000000000000000000000
+000001cc96a56d6f6e657983a863757272656e6379a3555344a4636f737482a5
+6461696c799192cd5140cd493ea6627564676574ce0007a120a96275726e5f72
+617465cd1250
+
+Insights {
+    project: Some(
+        ProjectId(
+            00000000-0000-0000-0000-00000000000b,
+        ),
+    ),
+    report: Some(
+        Report {
+            today: Day(
+                20800,
+            ),
+            hours: Series {
+                daily: [
+                    (
+                        Day(
+                            20799,
+                        ),
+                        90,
+                    ),
+                    (
+                        Day(
+                            20800,
+                        ),
+                        150,
+                    ),
+                ],
+                budget: Some(
+                    2400,
+                ),
+            },
+            open: 3,
+            done: 2,
+            in_progress: 1,
+            throughput: [
+                0,
+                1,
+                1,
+            ],
+            cycle: [
+                CyclePoint {
+                    number: 4,
+                    completed: Day(
+                        20800,
+                    ),
+                    hours: 30,
+                },
+            ],
+            cycle_median: Some(
+                30,
+            ),
+            cycle_p85: Some(
+                30,
+            ),
+            lead_median: Some(
+                52,
+            ),
+            flow: [
+                FlowDay {
+                    day: Day(
+                        20800,
+                    ),
+                    counts: [
+                        1,
+                        2,
+                        1,
+                        2,
+                        0,
+                    ],
+                },
+            ],
+            by_member: Some(
+                [
+                    (
+                        UserId(
+                            00000000-0000-0000-0000-000000000001,
+                        ),
+                        150,
+                    ),
+                ],
+            ),
+            money: Some(
+                MoneyReport {
+                    currency: "USD",
+                    cost: Series {
+                        daily: [
+                            (
+                                Day(
+                                    20800,
+                                ),
+                                18750,
+                            ),
+                        ],
+                        budget: Some(
+                            500000,
+                        ),
+                    },
+                    burn_rate: 4688,
+                },
+            ),
+            cycles: None,
+            status_time: [],
+        },
+    ),
+}

@@ -1,0 +1,35 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c4100000000000000000000000000000000ea26f70
+86a174af4372656174654d696c6573746f6e65a26964c4100000000000000000
+000000000000003ca770726f6a656374c4100000000000000000000000000000
+000ba46e616d65a442657461a6746172676574cd5152a8736f72745f6b6579a2
+6130
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-00000000000e,
+        op: CreateMilestone {
+            id: MilestoneId(
+                00000000-0000-0000-0000-00000000003c,
+            ),
+            project: ProjectId(
+                00000000-0000-0000-0000-00000000000b,
+            ),
+            name: "Beta",
+            target: Some(
+                Day(
+                    20818,
+                ),
+            ),
+            sort_key: SortKey(
+                "a0",
+            ),
+            description: "",
+            kind: Goal,
+        },
+    },
+)

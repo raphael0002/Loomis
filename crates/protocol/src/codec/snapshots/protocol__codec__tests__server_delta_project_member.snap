@@ -1,0 +1,29 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739182a773796e635f696406a3726f7784a1
+74ad50726f6a6563744d656d626572a770726f6a656374c41000000000000000
+00000000000000000ba475736572c41000000000000000000000000000000003
+a4726f6c65c0a575705f746f06
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 6,
+            row: ProjectMember(
+                ProjectMemberRow {
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000003,
+                    ),
+                    role: None,
+                },
+            ),
+        },
+    ],
+    up_to: 6,
+}

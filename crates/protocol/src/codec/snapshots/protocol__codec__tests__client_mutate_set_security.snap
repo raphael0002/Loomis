@@ -1,0 +1,23 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000029a26f70
+83a174ab5365745365637572697479a969646c655f6461797307a970726f7669
+6465727392a6676f6f676c65a6676974687562
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000029,
+        op: SetSecurity {
+            idle_days: Some(
+                7,
+            ),
+            providers: [
+                Google,
+                GitHub,
+            ],
+        },
+    },
+)

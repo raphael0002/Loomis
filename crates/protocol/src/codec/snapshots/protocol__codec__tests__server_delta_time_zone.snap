@@ -1,0 +1,22 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739182a773796e635f696428a3726f7782a1
+74a854696d655a6f6e65a46e616d65ac417369612f4b617261636869a575705f
+746f28
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 40,
+            row: TimeZone(
+                TimeZoneRow {
+                    name: "Asia/Karachi",
+                },
+            ),
+        },
+    ],
+    up_to: 40,
+}

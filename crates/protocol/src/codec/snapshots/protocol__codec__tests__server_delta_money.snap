@@ -1,0 +1,84 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739482a773796e635f696412a3726f7787a1
+74a452617465a26964c4100000000000000000000000000000005aa475736572
+c41000000000000000000000000000000001aa636f73745f6d696e6f72cd1d7e
+a863757272656e6379a3555344a466726f6dcd5152a86172636869766564c282
+a773796e635f696413a3726f7786a174a6427564676574a770726f6a656374c4
+100000000000000000000000000000000ba46b696e64a5486f757273a6616d6f
+756e74cd0960aa7468726573686f6c647393325064a86172636869766564c282
+a773796e635f696414a3726f7785a174ab50726f6a656374436f7374a770726f
+6a656374c4100000000000000000000000000000000baa636f73745f6d696e6f
+72cd2c3da863757272656e6379a3555344af756e72617465645f6d696e757465
+731e82a773796e635f696415a3726f7782a174a843757272656e6379a4636f64
+65a3555344a575705f746f15
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 18,
+            row: Rate(
+                RateRow {
+                    id: RateId(
+                        00000000-0000-0000-0000-00000000005a,
+                    ),
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000001,
+                    ),
+                    project: None,
+                    cost_minor: 7550,
+                    bill_minor: None,
+                    currency: "USD",
+                    from: Day(
+                        20818,
+                    ),
+                    archived: false,
+                },
+            ),
+        },
+        Change {
+            sync_id: 19,
+            row: Budget(
+                BudgetRow {
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    kind: Hours,
+                    amount: 2400,
+                    currency: None,
+                    thresholds: [
+                        50,
+                        80,
+                        100,
+                    ],
+                    archived: false,
+                },
+            ),
+        },
+        Change {
+            sync_id: 20,
+            row: ProjectCost(
+                ProjectCostRow {
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    cost_minor: 11325,
+                    currency: "USD",
+                    unrated_minutes: 30,
+                },
+            ),
+        },
+        Change {
+            sync_id: 21,
+            row: Currency(
+                CurrencyRow {
+                    code: "USD",
+                },
+            ),
+        },
+    ],
+    up_to: 21,
+}

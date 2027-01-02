@@ -1,0 +1,56 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a8496e736967687473a770726f6a656374c410000000000000000000000000
+0000000ba67265706f72748ea5746f646179cd5145a5686f75727382a5646169
+6c7990a6627564676574c0a46f70656e01a4646f6e6500ab696e5f70726f6772
+65737301aa7468726f7567687075749100a56379636c6590ac6379636c655f6d
+656469616ec0a96379636c655f703835c0ab6c6561645f6d656469616ec0a466
+6c6f7790a962795f6d656d626572c0a56d6f6e6579c0ab7374617475735f7469
+6d659183a57374617465c4100000000000000000000000000000000ca76d696e
+75746573cd0b40a669737375657302
+
+Insights {
+    project: Some(
+        ProjectId(
+            00000000-0000-0000-0000-00000000000b,
+        ),
+    ),
+    report: Some(
+        Report {
+            today: Day(
+                20805,
+            ),
+            hours: Series {
+                daily: [],
+                budget: None,
+            },
+            open: 1,
+            done: 0,
+            in_progress: 1,
+            throughput: [
+                0,
+            ],
+            cycle: [],
+            cycle_median: None,
+            cycle_p85: None,
+            lead_median: None,
+            flow: [],
+            by_member: None,
+            money: None,
+            cycles: None,
+            status_time: [
+                StatusTime {
+                    state: WorkflowStateId(
+                        00000000-0000-0000-0000-00000000000c,
+                    ),
+                    minutes: 2880,
+                    issues: 2,
+                    longest: [],
+                },
+            ],
+        },
+    ),
+}

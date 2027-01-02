@@ -1,0 +1,36 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739182a773796e635f696407a3726f7784a1
+74a9576f726b7370616365a46e616d65a441636d65a969646c655f646179731e
+a970726f76696465727392a6676f6f676c65a96d6963726f736f6674a575705f
+746f07
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 7,
+            row: Workspace(
+                WorkspaceRow {
+                    name: "Acme",
+                    idle_days: Some(
+                        30,
+                    ),
+                    providers: [
+                        Google,
+                        Microsoft,
+                    ],
+                    email_domains: [],
+                    session_days: None,
+                    second_step: false,
+                    picture: None,
+                    look: None,
+                    emoji: [],
+                },
+            ),
+        },
+    ],
+    up_to: 7,
+}

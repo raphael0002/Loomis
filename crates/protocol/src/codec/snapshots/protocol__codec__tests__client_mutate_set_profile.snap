@@ -1,0 +1,22 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000029a26f70
+85a174aa53657450726f66696c65a46e616d65a441736861a57469746c65a844
+657369676e6572a6737461727473cd021ca4656e6473c0
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000029,
+        op: SetProfile {
+            name: "Asha",
+            title: "Designer",
+            starts: Some(
+                540,
+            ),
+            ends: None,
+        },
+    },
+)

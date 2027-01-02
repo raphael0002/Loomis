@@ -1,0 +1,17 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000028a26f70
+82a174ab53657454696d655a6f6e65a46e616d65ac417369612f4b6172616368
+69
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000028,
+        op: SetTimeZone {
+            name: "Asia/Karachi",
+        },
+    },
+)

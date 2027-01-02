@@ -1,0 +1,33 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c410019000000000700080000000000000aaa26f70
+83a174a94c696e6b5461736b73a46c696e6b84a66265666f726581a549737375
+65c4100000000000000000000000000000000aa5616674657281a94d696c6573
+746f6e65c4100000000000000000000000000000003ca472756c65ac46696e69
+736846696e697368a3676170fead736b69705f646179735f6f6666c2
+
+Mutate(
+    Mutation {
+        id: 01900000-0000-7000-8000-0000000000aa,
+        op: LinkTasks {
+            link: Link {
+                before: Issue(
+                    IssueId(
+                        00000000-0000-0000-0000-00000000000a,
+                    ),
+                ),
+                after: Milestone(
+                    MilestoneId(
+                        00000000-0000-0000-0000-00000000003c,
+                    ),
+                ),
+                rule: FinishFinish,
+                gap: -2,
+            },
+            skip_days_off: false,
+        },
+    },
+)

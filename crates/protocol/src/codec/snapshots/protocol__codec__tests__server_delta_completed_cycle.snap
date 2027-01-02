@@ -1,0 +1,45 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739182a773796e635f696420a3726f778aa1
+74a54379636c65a26964c4100000000000000000000000000000005aa770726f
+6a656374c4100000000000000000000000000000000ba66e756d62657202a673
+7461727473cd5140a4656e6473cd514da86172636869766564c2a46e616d65a9
+426574612070757368a4676f616cac53686970207369676e2d696ea9636f6d70
+6c65746564cd514aa575705f746f20
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 32,
+            row: Cycle(
+                CycleRow {
+                    id: CycleId(
+                        00000000-0000-0000-0000-00000000005a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    number: 2,
+                    starts: Day(
+                        20800,
+                    ),
+                    ends: Day(
+                        20813,
+                    ),
+                    archived: false,
+                    name: "Beta push",
+                    goal: "Ship sign-in",
+                    completed: Some(
+                        Day(
+                            20810,
+                        ),
+                    ),
+                },
+            ),
+        },
+    ],
+    up_to: 32,
+}

@@ -1,0 +1,21 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c4100000000000000000000000000000000aa26f70
+84a174a55265616374a7636f6d6d656e74c41000000000000000000000000000
+00001ea87265616374696f6ea54865617274a26f6ec2
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-00000000000a,
+        op: React {
+            comment: CommentId(
+                00000000-0000-0000-0000-00000000001e,
+            ),
+            reaction: Heart,
+            on: false,
+        },
+    },
+)

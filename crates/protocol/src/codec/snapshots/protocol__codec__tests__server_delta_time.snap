@@ -1,0 +1,106 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739282a773796e635f696410a3726f778da1
+74a954696d65456e747279a26964c41000000000000000000000000000000050
+a56973737565c4100000000000000000000000000000000aa770726f6a656374
+c4100000000000000000000000000000000ba475736572c41000000000000000
+000000000000000001a3646179cd5152aa737461727465645f6d73cf0000019a
+f232b200a8656e6465645f6d73cf0000019af28517c0a76d696e757465735aa8
+62696c6c61626c65c3a46e6f7465a0a6736f75726365a554696d6572a8617263
+6869766564c282a773796e635f696411a3726f778ea174a54973737565a26964
+c4100000000000000000000000000000000aa770726f6a656374c41000000000
+00000000000000000000000ba66e756d6265727ba57469746c65b2466978206c
+6f67696e207265646972656374ae6465736372697074696f6e5f6d64d925e0a4
+a8e0a587e0a4aae0a4bee0a4b2e0a580202a2a626f6c642a2a20e697a5e69cac
+e8aa9ea57374617465c4100000000000000000000000000000000caa69737375
+655f74797065a3427567a87072696f72697479a448696768a861737369676e65
+65c41000000000000000000000000000000001a8736f72745f6b6579a26132a8
+6172636869766564c2ae6c6f676765645f6d696e757465735aa6747269616765
+c2a575705f746f11
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 16,
+            row: TimeEntry(
+                TimeEntryRow {
+                    id: TimeEntryId(
+                        00000000-0000-0000-0000-000000000050,
+                    ),
+                    issue: IssueId(
+                        00000000-0000-0000-0000-00000000000a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000001,
+                    ),
+                    day: Day(
+                        20818,
+                    ),
+                    started_ms: Some(
+                        1765000000000,
+                    ),
+                    ended_ms: Some(
+                        1765005400000,
+                    ),
+                    minutes: 90,
+                    billable: true,
+                    note: "",
+                    source: Timer,
+                    archived: false,
+                },
+            ),
+        },
+        Change {
+            sync_id: 17,
+            row: Issue(
+                IssueRow {
+                    id: IssueId(
+                        00000000-0000-0000-0000-00000000000a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    number: 123,
+                    title: "Fix login redirect",
+                    description_md: "न\u{947}पाली **bold** 日本語",
+                    state: WorkflowStateId(
+                        00000000-0000-0000-0000-00000000000c,
+                    ),
+                    issue_type: Bug,
+                    priority: High,
+                    assignee: Some(
+                        UserId(
+                            00000000-0000-0000-0000-000000000001,
+                        ),
+                    ),
+                    sort_key: SortKey(
+                        "a2",
+                    ),
+                    archived: false,
+                    parent: None,
+                    milestone: None,
+                    release: None,
+                    cycle: None,
+                    labels: [],
+                    due: None,
+                    due_minute: None,
+                    start: None,
+                    estimate: None,
+                    logged_minutes: 90,
+                    triage: false,
+                    dates_locked: false,
+                    first_start: None,
+                    first_due: None,
+                    color: None,
+                },
+            ),
+        },
+    ],
+    up_to: 17,
+}

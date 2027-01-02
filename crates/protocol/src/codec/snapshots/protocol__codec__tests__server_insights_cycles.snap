@@ -1,0 +1,85 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a8496e736967687473a770726f6a656374c410000000000000000000000000
+0000000ba67265706f72748ea5746f646179cd5145a5686f75727382a5646169
+6c7990a6627564676574c0a46f70656e02a4646f6e6501ab696e5f70726f6772
+65737301aa7468726f7567687075749101a56379636c6590ac6379636c655f6d
+656469616ec0a96379636c655f703835c0ab6c6561645f6d656469616ec0a466
+6c6f7790a962795f6d656d626572c0a56d6f6e6579c0a66379636c657382a573
+686f776e85a26964c4100000000000000000000000000000005aa66e756d6265
+7202a6737461727473cd5140a4656e6473cd514da4646179739185a3646179cd
+5145ac73636f70655f706f696e747308ab646f6e655f706f696e747303ac7363
+6f70655f69737375657303ab646f6e655f69737375657301a5656e6465649183
+a66e756d62657201a6706f696e747305a669737375657302
+
+Insights {
+    project: Some(
+        ProjectId(
+            00000000-0000-0000-0000-00000000000b,
+        ),
+    ),
+    report: Some(
+        Report {
+            today: Day(
+                20805,
+            ),
+            hours: Series {
+                daily: [],
+                budget: None,
+            },
+            open: 2,
+            done: 1,
+            in_progress: 1,
+            throughput: [
+                1,
+            ],
+            cycle: [],
+            cycle_median: None,
+            cycle_p85: None,
+            lead_median: None,
+            flow: [],
+            by_member: None,
+            money: None,
+            cycles: Some(
+                CycleReport {
+                    shown: Some(
+                        CycleProgress {
+                            id: CycleId(
+                                00000000-0000-0000-0000-00000000005a,
+                            ),
+                            number: 2,
+                            starts: Day(
+                                20800,
+                            ),
+                            ends: Day(
+                                20813,
+                            ),
+                            days: [
+                                CycleDay {
+                                    day: Day(
+                                        20805,
+                                    ),
+                                    scope_points: 8,
+                                    done_points: 3,
+                                    scope_issues: 3,
+                                    done_issues: 1,
+                                },
+                            ],
+                        },
+                    ),
+                    ended: [
+                        CycleDone {
+                            number: 1,
+                            points: 5,
+                            issues: 2,
+                        },
+                    ],
+                },
+            ),
+            status_time: [],
+        },
+    ),
+}
