@@ -10,7 +10,7 @@
 **Project management for teams that also need to know where the hours and the money went.**<br>
 Boards, timelines, sprints, chat, timesheets and budgets in one native app. Open source, hosted by us or by you.
 
-[![Release](https://img.shields.io/github/v/release/raphael0002/Loomis?style=flat-square&color=5B5BD6&label=release)](https://github.com/raphael0002/Loomis/releases/latest)
+[![Release](https://img.shields.io/github/v/release/raphael0002/loomis-downloads?style=flat-square&color=5B5BD6&label=release)](https://github.com/raphael0002/loomis-downloads/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/raphael0002/Loomis/ci.yml?branch=main&style=flat-square&label=checks)](https://github.com/raphael0002/Loomis/actions/workflows/ci.yml)
 [![Platforms](https://img.shields.io/badge/Windows%20·%20macOS%20·%20Android-18181B?style=flat-square)](#download)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-18181B?style=flat-square)](LICENSE)
@@ -43,7 +43,7 @@ Most teams plan in one tool, chat in another, track hours in a third and find ou
 
 ## Download
 
-Get the latest version from the **[Releases page](https://github.com/raphael0002/Loomis/releases/latest)**.
+Get the latest version from the **[Releases page](https://github.com/raphael0002/loomis-downloads/releases/latest)**.
 
 | Platform | File | Good to know |
 |---|---|---|

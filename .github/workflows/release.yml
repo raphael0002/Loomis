@@ -1,7 +1,10 @@
 name: release
 
-# A version tag builds the app for Windows, a Mac and Android, and puts them on the Releases page:
+# A version tag builds the app for Windows, a Mac and Android, and puts them on the Releases page of
+# LOOMIS_DOWNLOADS, a public repository with nothing but them, as apps cannot see into a private one:
 #   git tag v0.1.0 && git push origin v0.1.0
+# The secret LOOMIS_DOWNLOADS_TOKEN may write there and nowhere else: a fine-grained token for that one
+# repository, with Contents set to read and write.
 # Android needs these repository secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and
 # ANDROID_KEY_ALIAS (the one key every version is signed with), and GOOGLE_SERVICES_JSON for
 # notifications.
@@ -30,6 +33,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   LOOMIS_UPDATE_KEYS: ${{ vars.LOOMIS_UPDATE_KEYS }}
+  LOOMIS_DOWNLOADS: raphael0002/loomis-downloads
 
 jobs:
   # Before an hour of building, and whether or not this release will be signed.
@@ -41,6 +45,14 @@ jobs:
         with:
           persist-credentials: false
       - run: bash installer/update-settings.sh
+      # Only who may write there gets an answer; it changes nothing.
+      - name: The downloads can be written
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
+        run: |
+          gh api "repos/$LOOMIS_DOWNLOADS/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --silent ||
+            { echo "::error::LOOMIS_DOWNLOADS_TOKEN cannot write to $LOOMIS_DOWNLOADS: it is missing, ran out, or is for something else"; exit 1; }
 
   windows:
     name: Windows installer
@@ -156,12 +168,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: write
+      contents: read
     steps:
       - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          DOWNLOADS_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
           SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
           gh run download "$GITHUB_RUN_ID" --name loomis-windows
@@ -171,8 +184,8 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name loomis-update
             files+=(Loomis-update.txt)
           fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Loomis ${GITHUB_REF_NAME#v}" \
-            --generate-notes -- "${files[@]}"
+          GH_TOKEN=$DOWNLOADS_TOKEN gh release create "$GITHUB_REF_NAME" -R "$LOOMIS_DOWNLOADS" \
+            --title "Loomis ${GITHUB_REF_NAME#v}" --notes "" -- "${files[@]}"
 
   macos:
     name: macOS disk image
@@ -478,12 +491,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: write
+      contents: read
     steps:
       - name: Add them and their checksums to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          DOWNLOADS_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
           MACOS: ${{ needs.macos.result }}
           ANDROID: ${{ needs.sign-android.result }}
           CONTENTS: ${{ needs.contents.result }}
@@ -492,7 +506,8 @@ jobs:
           [ "$MACOS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-macos
           [ "$ANDROID" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-android
           [ "$CONTENTS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-contents
-          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt
+          downloads() { GH_TOKEN=$DOWNLOADS_TOKEN gh release "$1" "$GITHUB_REF_NAME" -R "$LOOMIS_DOWNLOADS" "${@:2}"; }
+          downloads download --pattern SHA256SUMS.txt
           shopt -s nullglob
           files=(*.dmg *.apk *-android-libraries.txt *-sbom.cdx.json)
           [ ${#files[@]} -gt 0 ] || exit 0
@@ -500,19 +515,19 @@ jobs:
             sed -i "/ \*\?$file\$/d" SHA256SUMS.txt
           done
           sha256sum -- "${files[@]}" >> SHA256SUMS.txt
-          gh release upload "$GITHUB_REF_NAME" --clobber -- "${files[@]}" SHA256SUMS.txt
+          downloads upload --clobber -- "${files[@]}" SHA256SUMS.txt
           # Last: with it, phones begin to fetch the app.
           if [ "$SIGNED" = yes ]; then
             gh run download "$GITHUB_RUN_ID" --name loomis-phone-update
-            gh release upload "$GITHUB_REF_NAME" --clobber -- Loomis-phone-update.txt
+            downloads upload --clobber -- Loomis-phone-update.txt
           fi
 
   # Proof that these files came from this workflow and commit, for `gh attestation verify`. Last, so
-  # that a fault here leaves the release as it is.
+  # that a fault here leaves the release as it is. GitHub keeps such proofs for public repositories.
   attest:
     name: Attest where the files were built
     needs: [release, macos, sign-android, contents, publish]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
