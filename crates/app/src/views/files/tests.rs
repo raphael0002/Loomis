@@ -346,8 +346,12 @@ async fn a_file_that_goes_away_leaves_the_open_preview(pool: PgPool) {
     with_owner(pool, |ui| {
         let issue = open_task(ui);
         add(ui, AttachTo::Issue(issue), "secret.bmp", PICTURE);
-        give_art(ui, issue);
         ui.click("file-secret.bmp");
+        on(ui, |this, _, cx| {
+            let image = Image::from_bytes(ImageFormat::Bmp, PICTURE.to_vec());
+            this.files.viewer.as_mut().unwrap().sent(image);
+            cx.notify();
+        });
         assert!(ui.shows("Image", "secret.bmp"), "{:#?}", ui.nodes());
         let id = on(ui, |this, _, _| this.task_files(issue)[0].id);
         on(ui, |this, _, cx| {

@@ -323,7 +323,11 @@ async fn another_call_ends_the_first(pool: PgPool) {
             .unwrap();
         ui.until("the channel is saved", |ui| ui.pending() == 0);
         ui.click("chat-call-join");
-        assert!(left(&told));
+        // The second may be there already, so not the last one.
+        assert!(
+            told.borrow()[0].1.has_changed().is_err(),
+            "the first was left"
+        );
         assert!(ui.shows("Group", "Call in design"));
         joined(ui, &told, 2);
         tell(ui, &told, talking(Vec::new()));

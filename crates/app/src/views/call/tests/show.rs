@@ -606,9 +606,15 @@ async fn a_closed_loomis_looks_through_no_camera(pool: PgPool) {
 /// The server takes its time, and whoever pressed Cancel meanwhile is not seen after all.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_camera_called_off_never_goes_on(pool: PgPool) {
-    in_call(pool, |ui, studio, _| {
+    let world = pool.clone();
+    in_call(pool, move |ui, studio, _| {
+        let runtime = tokio::runtime::Handle::current();
         for key in ["escape", "cancel"] {
             ui.click("call-dock-camera");
+            // Whoever asks the server for anything has to wait for this.
+            let mut busy = runtime.block_on(world.begin()).unwrap();
+            let lock = sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE");
+            runtime.block_on(lock.execute(&mut *busy)).unwrap();
             // Pressed without waiting for the answer.
             ui.click("choose-camera");
             assert!(setup(&studio.told).camera.is_none(), "still asking");
@@ -618,6 +624,7 @@ async fn a_camera_called_off_never_goes_on(pool: PgPool) {
                 ui.click("choose-cancel");
             }
             assert!(!ui.shows("Heading", "Your camera"));
+            runtime.block_on(busy.rollback()).unwrap();
             let asked = Instant::now();
             ui.until("the answer had its time", |_| {
                 asked.elapsed() > Duration::from_millis(800)

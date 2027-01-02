@@ -1,6 +1,17 @@
-use gpui_kit::px as raw;
+use std::sync::Arc;
+
+use gpui_kit::{Image, px as raw};
 
 use super::*;
+
+impl Viewer {
+    /// As if the server had sent the large copy of the open picture. What it really answers comes
+    /// too late then.
+    pub(in crate::views::files) fn sent(&mut self, image: Image) {
+        let art = Art::Here(Arc::new(image));
+        self.art.insert(Key::Screen, (self.drawn, art));
+    }
+}
 
 fn item(mime: &str, bytes: u64) -> Item {
     Item {
