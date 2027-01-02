@@ -897,32 +897,31 @@ async fn what_is_not_signed_is_not_read(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn one_repo_cannot_take_every_place_for_large_deliveries(pool: PgPool) {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let f = fixture(pool).await;
-    // A sender that knows the address but not the secret, and never finishes.
-    let host = f.server.http.trim_start_matches("http://").to_owned();
-    let mut slow = tokio::net::TcpStream::connect(&host).await.unwrap();
+    // Two senders that know the address but not the secret, and never finish.
+    let host = f.server.http.replace("http://", "");
     let head = format!(
-        "POST /github/{} HTTP/1.1\r\nhost: {host}\r\ncontent-length: 20000000\r\n\r\n{{",
-        f.repo
+        "POST /github/{} HTTP/1.1\r\nhost: x\r\nx-hub-signature-256: {}\r\ncontent-length: 20000000\r\n\r\n{{",
+        f.repo,
+        signature("some-other-secret-that-is-long-enough", b"{")
     );
-    slow.write_all(head.as_bytes()).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let body = vec![b' '; 3 * 1024 * 1024];
-    let started = std::time::Instant::now();
-    let sent = f
-        .http
-        .post(format!("{}/github/{}", f.server.http, f.repo))
-        .body(body)
-        .send()
+    let send = async || {
+        let mut line = tokio::net::TcpStream::connect(&host).await.unwrap();
+        line.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        line.read_exact(&mut answer).await.unwrap();
+        answer
+    };
+    // One is waited for; the other is sent away at once, not put in a queue.
+    let first = async {
+        tokio::select! { answer = send() => answer, answer = send() => answer }
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(3), first)
         .await
-        .map(|response| response.status().as_u16());
-    // The connection may close while the body is still going out.
-    assert!(matches!(sent, Ok(503) | Err(_)), "{sent:?}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "no queue"
-    );
+        .expect("no queue");
+    assert_eq!(&answer, b"HTTP/1.1 503");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
