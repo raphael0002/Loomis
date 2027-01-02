@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         app.calling.away(false)
         app.alerts.look()
         app.alerts.clear()
+        app.updates.back()
     }
 
     override fun onStop() {

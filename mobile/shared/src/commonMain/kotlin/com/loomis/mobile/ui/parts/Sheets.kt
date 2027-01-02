@@ -60,11 +60,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -86,6 +88,7 @@ import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.Raised
 import com.loomis.mobile.ui.theme.Scrim
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.moving
@@ -133,22 +136,31 @@ fun Sheet(title: String?, onClosed: () -> Unit, content: @Composable ColumnScope
         },
         sheetState = state,
         shape = Corners.Sheet,
-        containerColor = LoomisTheme.colors.card,
+        sheetMaxWidth = 560.dp,
+        containerColor = LoomisTheme.raised.ground,
         scrimColor = Scrim,
         contentWindowInsets = { WindowInsets() },
         dragHandle = {
-            Box(Modifier.fillMaxWidth().height(28.dp), Alignment.Center) {
-                Box(Modifier.size(40.dp, 5.dp).background(LoomisTheme.colors.faint, round(3)))
+            Box(Modifier.fillMaxWidth().height(24.dp), Alignment.Center) {
+                Box(Modifier.size(38.dp, 5.dp).background(LoomisTheme.raised.edge, round(3)))
             }
         },
     ) {
-        Column(Modifier.heightIn(max = tall).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-            if (title != null) {
-                Text(title, Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 12.dp).semantics { heading() }, style = type(21f, Strong, -0.025f, 1.25f))
+        Raised {
+            Column(Modifier.heightIn(max = tall).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+                if (title != null) SheetHead(title, close)
+                here.refusal?.let { Trouble(it, Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) }
+                Column(Modifier.animateContentSize(moving.defaultSpatialSpec())) { content(close) }
             }
-            here.refusal?.let { Trouble(it, Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp)) }
-            Column(Modifier.animateContentSize(moving.defaultSpatialSpec())) { content(close) }
         }
+    }
+}
+
+@Composable
+private fun SheetHead(title: String, close: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(title, Modifier.weight(1f).semantics { heading() }, style = type(20f, Strong, -0.02f, 1.25f))
+    Box(Modifier.press(close, CircleShape).semantics { contentDescription = "Close" }.size(48.dp), Alignment.Center) {
+        Icon(Icons.Close, null, Modifier.size(20.dp), tint = LoomisTheme.colors.text2)
     }
 }
 
@@ -156,16 +168,16 @@ fun Sheet(title: String?, onClosed: () -> Unit, content: @Composable ColumnScope
 @Composable
 internal fun ColumnScope.Form(act: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 18.dp),
         Arrangement.spacedBy(18.dp),
         content = content,
     )
-    val card = LoomisTheme.colors.card
+    val card = LoomisTheme.colors.ground
     Box(
         Modifier.drawBehind {
             val tall = 18.dp.toPx()
             drawRect(Brush.verticalGradient(listOf(card.copy(alpha = 0f), card), -tall, 0f), Offset(0f, -tall), Size(size.width, tall))
-        }.padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+        }.padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
     ) { act() }
 }
 
@@ -188,21 +200,23 @@ internal fun SheetRow(
     onClick: (() -> Unit)?,
 ) {
     val colors = LoomisTheme.colors
+    val panel = LocalPanel.current
+    val pressed = if (panel) RectangleShape else Corners.Control
     val acts = when {
         onClick == null -> Modifier.semantics(mergeDescendants = true) { }
-        turned != null -> Modifier.tap(onClick, Corners.Control, role = Role.Switch).semantics { toggleableState = ToggleableState(turned) }
-        else -> Modifier.tap(onClick, Corners.Control).semantics { selected = chosen == true }
+        turned != null -> Modifier.tap(onClick, pressed, role = Role.Switch).semantics { toggleableState = ToggleableState(turned) }
+        else -> Modifier.tap(onClick, pressed).semantics { selected = chosen == true }
     }
     Row(
-        Modifier.fillMaxWidth().then(acts).heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-        Arrangement.spacedBy(13.dp),
+        Modifier.fillMaxWidth().then(acts).parted(if (mark == null) 14.dp else WORDS).heightIn(min = 54.dp).padding(horizontal = if (panel) 14.dp else 10.dp, vertical = 7.dp),
+        Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
         mark?.invoke()
         // Beside a sentence the end takes no more than it needs.
         val said = !detail.isNullOrEmpty()
         Column(Modifier.weight(if (end != null && !said) 1.2f else 1f)) {
-            Text(text, color = color, style = type(16f, Medium), maxLines = if (turned != null) 2 else 1, overflow = TextOverflow.Ellipsis)
+            Text(text, color = color, style = type(15f, Medium), maxLines = if (turned != null) 2 else 1, overflow = TextOverflow.Ellipsis)
             if (said) Text(detail.orEmpty(), color = colors.quiet, style = type(13f))
         }
         if (end != null) Text(end, if (said) Modifier.widthIn(max = 140.dp) else Modifier.weight(1f), colors.quiet, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, style = type(14f, figures = true))
@@ -228,7 +242,7 @@ fun <T> Picker(
     val haptics = LocalHaptics.current
     val query = rememberTextFieldState()
     Sheet(title, onClosed) { close ->
-        if (options.size > 8) SoftField(query, "Search", Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp), one = true)
+        if (options.size > 8) SoftField(query, "Search", Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp), one = true)
         val words = query.text.trim().toString()
         val shown = options.filter { it.text.contains(words, ignoreCase = true) || it.detail?.contains(words, ignoreCase = true) == true }
         LazyColumn(
@@ -247,7 +261,7 @@ fun <T> Picker(
             }
             if (foot != null) item { foot(close) }
         }
-        if (several) MainButton("Done", close, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp))
+        if (several) MainButton("Done", close, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp))
     }
 }
 
@@ -375,7 +389,7 @@ internal fun likelyDays(today: Int): List<Pair<String, Int>> {
 internal fun DayTile(name: String, day: String, onClick: () -> Unit) {
     val colors = LoomisTheme.colors
     Row(
-        Modifier.fillMaxWidth().press(onClick, Corners.Control, label = "Change").background(colors.track, Corners.Control).heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 9.dp),
+        Modifier.fillMaxWidth().press(onClick, Corners.Control, label = "Change").card(Corners.Control).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
@@ -423,7 +437,7 @@ internal fun DaySheet(title: String, chosen: Int?, today: Int, onPick: (Int?) ->
                 MainButton(
                     "Set date",
                     { pick(state.selectedDateMillis?.let { (it / DAY_MS).toInt() }) },
-                    Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
                     enabled = state.selectedDateMillis != null,
                 )
             }
@@ -470,7 +484,7 @@ internal fun DaysSheet(title: String, from: Int?, to: Int?, today: Int, onPick: 
                     close()
                 }
             },
-            Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 22.dp),
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 22.dp),
             enabled = first != null,
         )
     }
@@ -491,7 +505,7 @@ private fun Clock(day: Int?, time: DayTime, close: () -> Unit) {
         close()
     }
     Column(
-        Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+        Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
         Arrangement.spacedBy(10.dp),
         Alignment.CenterHorizontally,
     ) {
@@ -519,7 +533,7 @@ private class Until(private val last: Int) : SelectableDates {
 @Composable
 internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit, onClosed: () -> Unit, no: String = "Cancel", needs: Boolean = false) {
     Sheet(title, onClosed) { close ->
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Text(text, Modifier.padding(start = 2.dp, bottom = 8.dp), LoomisTheme.colors.text2, style = type(15.5f, line = 1.5f))
             if (needs) {
                 MainButton(yes, { close(); onYes() })
@@ -533,13 +547,19 @@ internal fun Confirm(title: String, text: String, yes: String, onYes: () -> Unit
 /** The two ways out of a question about something that is hard to take back. */
 @Composable
 internal fun Harsh(yes: String, onYes: () -> Unit, onNo: () -> Unit, no: String = "Cancel", enabled: Boolean = true) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    val colors = LoomisTheme.colors
     MainButton(no, onNo)
+    RedButton(yes, enabled, onYes)
+}
+
+/** A wide button for what is hard to take back. */
+@Composable
+internal fun RedButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = LoomisTheme.colors
     Box(
-        Modifier.fillMaxWidth().press(onYes, CircleShape, enabled).alpha(if (enabled) 1f else 0.4f)
-            .background(colors.bad.fill, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().press(onClick, round(16), enabled).alpha(if (enabled) 1f else 0.4f)
+            .background(colors.bad.fill, round(16)).heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         Alignment.Center,
-    ) { Text(yes, color = colors.bad.text, style = type(16f, Strong), textAlign = TextAlign.Center) }
+    ) { Text(text, color = colors.bad.text, style = type(15.5f, Strong), textAlign = TextAlign.Center) }
 }
 
 /** A sheet to write on. Closed with something [unsaved], it asks before the words are lost, and comes back with them on a no. */

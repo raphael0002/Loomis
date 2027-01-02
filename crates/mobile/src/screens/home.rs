@@ -103,6 +103,10 @@ impl View<'_> {
                     .week_notices()
                     .filter_map(|row| self.about_week(row)),
             )
+            .chain(
+                (self.model.renewal_notices())
+                    .filter_map(|(row, paid)| self.about_renewal(row, paid)),
+            )
             .collect();
         items.sort_by_key(|item| Reverse((item.created_ms, item.id)));
         let unread = items.iter().filter(|item| !item.read).count();
@@ -127,6 +131,7 @@ impl View<'_> {
             task: Some(self.known(row.issue)?),
             message: None,
             week: None,
+            renewal: None,
             text: comment
                 .filter(|comment| !comment.archived)
                 .map_or_else(String::new, |comment| one_line(&comment.body_md)),
@@ -159,6 +164,7 @@ impl View<'_> {
                 message: Some(row.message),
             }),
             week: None,
+            renewal: None,
             text: message.map_or_else(String::new, |message| self.said(message)),
             created_ms: row.created_ms,
             read: self.model.notice_read(row),
@@ -184,6 +190,7 @@ impl View<'_> {
                 monday: row.week_start,
                 approval: approval(week),
             }),
+            renewal: None,
             text: returned.map_or_else(String::new, |week| one_line(&week.note)),
             created_ms: row.created_ms,
             read: row.read,

@@ -1,16 +1,13 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
@@ -41,6 +38,7 @@ import com.loomis.mobile.ui.model.Offer
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
+import com.loomis.mobile.ui.parts.Chips
 import com.loomis.mobile.ui.parts.DAY_MS
 import com.loomis.mobile.ui.parts.DaysSheet
 import com.loomis.mobile.ui.parts.Heading
@@ -62,10 +60,9 @@ import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.count
-import com.loomis.mobile.ui.parts.daysBetween
 import com.loomis.mobile.ui.parts.dayOf
+import com.loomis.mobile.ui.parts.daysBetween
 import com.loomis.mobile.ui.parts.jsonSaver
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.longDay
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
@@ -235,11 +232,6 @@ internal fun AuditPage() {
         }
     }
 }
-
-/** Chips in a line that runs to both edges of the page. */
-@Composable
-private fun Chips(content: @Composable RowScope.() -> Unit) =
-    Row(Modifier.layoutOut(20.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp), content = content)
 
 private val AuditKind.title: String
     get() = when (this) {

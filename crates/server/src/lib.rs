@@ -27,6 +27,7 @@ mod pictures;
 mod presence;
 mod push;
 mod recurring;
+mod renewals;
 mod second_step;
 mod settings;
 mod status;

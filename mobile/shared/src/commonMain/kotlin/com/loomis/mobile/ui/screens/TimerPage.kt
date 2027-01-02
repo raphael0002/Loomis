@@ -173,5 +173,5 @@ internal fun SwitchSheet(onClosed: () -> Unit) {
     val actions = LocalActions.current
     val data by actions.loomis.tasks.collectAsStateWithLifecycle()
     val open = data?.groups.orEmpty().flatMap { it.tasks }.filter { it.canTrack && !it.timing }
-    Picker("Switch to", open.map { Option(it.id, it.title, it.project.name) { ProjectMark(it.project) } }, emptySet(), actions::startTimer, onClosed)
+    Picker(if (data?.timer == null) "What are you working on?" else "Switch to", open.map { Option(it.id, it.title, it.project.name) { ProjectMark(it.project) } }, emptySet(), actions::startTimer, onClosed)
 }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,14 +63,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -94,9 +91,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.TaskChange
@@ -113,6 +107,7 @@ import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.AboutBar
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
+import com.loomis.mobile.ui.parts.Dot
 import com.loomis.mobile.ui.parts.Edit
 import com.loomis.mobile.ui.parts.EmojiPill
 import com.loomis.mobile.ui.parts.EmojiRow
@@ -121,6 +116,7 @@ import com.loomis.mobile.ui.parts.FactRow
 import com.loomis.mobile.ui.parts.FactSign
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FocusOnce
+import com.loomis.mobile.ui.parts.GridSign
 import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
@@ -128,8 +124,8 @@ import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
-import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
 import com.loomis.mobile.ui.parts.ProjectMark
@@ -139,12 +135,14 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
-import com.loomis.mobile.ui.parts.Square
+import com.loomis.mobile.ui.parts.SignGrid
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Tick
+import com.loomis.mobile.ui.parts.WORDS
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WriteBar
+import com.loomis.mobile.ui.parts.card
 import com.loomis.mobile.ui.parts.clock
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.dueAt
@@ -160,6 +158,7 @@ import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.marked
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.points
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.rememberEdit
@@ -177,6 +176,7 @@ import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.StepGreen
 import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.Tone
 import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.delay
@@ -236,11 +236,14 @@ internal fun TaskPage(id: String) {
             then()
         }
     }
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = changed) { stop(go::back) }
+    AsksFirst(changed, stop)
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
         PageHead(onBack = { stop(go::back) }, end = {
-            if (data != null) IconAction(Icons.More, "More actions", { go.open(Over.Menu(data.task, page = true, data.archived, data.parent)) })
-        }) { Text(data?.task?.key.orEmpty(), Modifier.weight(1f), LoomisTheme.colors.quiet, fontFamily = mono, style = type(14f)) }
+            if (data != null) {
+                HeadAction(Icons.Share, "Share with a chat", { go.open(Over.Share(data.task)) })
+                HeadAction(Icons.More, "More actions", { go.open(Over.Menu(data.task, page = true, data.archived, data.parent)) })
+            }
+        }) { Spacer(Modifier.weight(1f)) }
         OfflineBanner()
         if (data == null) {
             Skeleton()
@@ -385,25 +388,25 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
     val git = gits[task.id]
     val cut = { tie: Tie -> if (ties && (tie == Tie.Parent || task.canPlan)) ({ other: Task -> actions.send(tie.cut(task, other), "Link to ${other.key} removed", task.id) }) else null }
     fun save(edit: Edit, text: String, change: TaskChange) = actions.send(Call.EditTask(task.id, change), task = task.id, failed = edit::refuse) { edit.saved(text) }
-    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp)) {
+    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)) {
         item("title") {
             val title = rememberEdit(task.title)
             val save = { text: String -> save(title, text, TaskChange.Title(text)) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Square(colors.chosen(task.project.color), size = 10.dp)
-                Quiet(if (data.archived) "${task.project.name}, archived" else task.project.name)
+            Row(Modifier.padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                TheKey(task.key)
+                Row(Modifier.press({ go.project(task.project.id, TaskView.Board) }, Corners.Small, label = "Open the project").heightIn(min = 40.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+                    Dot(colors.chosen(task.project.color), size = 9.dp)
+                    Quiet(if (data.archived) "${task.project.name}, archived" else task.project.name, size = 13.5f)
+                }
             }
-            Column(Modifier.padding(top = 2.dp, bottom = 12.dp).snug(27f, 1.16f).shakes(actions.refused[task.id])) {
-                Editable(title, task.title, "Title", task.canEdit, type(27f, Strong, -0.03f, 1.16f).copy(lineBreak = LineBreak.Heading), oneLine = true, onSave = save)
+            Column(Modifier.padding(start = 4.dp, bottom = 6.dp).snug(23f, 1.26f).shakes(actions.refused[task.id])) {
+                Editable(title, task.title, "Title", task.canEdit, type(23f, Strong, -0.02f, 1.26f).copy(lineBreak = LineBreak.Heading), oneLine = true, onSave = save)
                 NotSaved(title, task.title, save)
             }
         }
         if (data.triage && !data.archived) item("triage") { OnTriage(data) }
+        item("properties") { Properties(data) }
         item("act") { Acts(data) }
-        item("facts") { Facts(data) }
-        item("description") {
-            Description(data.description, if (task.canEdit) "Add a description" else "No description", task.canEdit) { edit, text -> save(edit, text, TaskChange.Description(text)) }
-        }
         linked(Tie.Parent, listOfNotNull(data.parent), go, cut(Tie.Parent))
         linked(Tie.WaitsFor, data.blockedBy, go, cut(Tie.WaitsFor))
         linked(Tie.Blocks, data.blocking, go, cut(Tie.Blocks))
@@ -411,21 +414,27 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
         val adds = data.options.canLabel && !data.archived
         if (data.subtasks.isNotEmpty() || adds) {
             item("steps") {
-                Row(Modifier.padding(top = 24.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Heading("Steps")
+                Row(Modifier.padding(start = 4.dp, top = 24.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Heading("Subtasks")
                     val steps = task.subtasks
                     if (steps.total > 0) {
                         val part by animateFloatAsState(steps.done.toFloat() / steps.total, if (LocalReducedMotion.current) snap() else tween(350, easing = Glide))
-                        Box(Modifier.weight(1f).height(8.dp).clip(round(4)).background(colors.track)) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(part).background(StepGreen, round(4)))
+                        Quiet("${steps.done}/${steps.total}", Modifier.semantics { contentDescription = "${steps.done} of ${steps.total} done" })
+                        Box(Modifier.weight(1f).height(5.dp).clip(round(3)).background(colors.track)) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(part).background(StepGreen, round(3)))
                         }
-                        Quiet("${steps.done} of ${steps.total}")
                     }
                 }
             }
-            items(data.subtasks, key = { "step ${it.id}" }) { StepRow(it, moves()) }
-            if (adds) item("add") { AddStep(task) }
+            val rows = data.subtasks.size + if (adds) 1 else 0
+            itemsIndexed(data.subtasks, key = { _, it -> "step ${it.id}" }) { at, step -> PanelRow(at, rows, moves()) { StepRow(step, Modifier.parted()) } }
+            if (adds) item("add") { PanelRow(rows - 1, rows) { AddStep(task, Modifier.parted()) } }
         }
+        item("description") {
+            Heading("Description", Modifier.padding(start = 4.dp, top = 24.dp, bottom = 10.dp))
+            Description(data.description, if (task.canEdit) "Add a description" else "No description", task.canEdit) { edit, text -> save(edit, text, TaskChange.Description(text)) }
+        }
+        item("facts") { Facts(data) }
         git(git, task, go)
         files(data, sheets)
         item("comments") {
@@ -450,7 +459,7 @@ private fun Details(data: TaskData, list: LazyListState, modifier: Modifier, she
 /** Says that the task waits, with the two answers for whoever may give one. */
 @Composable
 private fun OnTriage(data: TaskData) {
-    Column(Modifier.padding(bottom = 14.dp).fillMaxWidth().background(LoomisTheme.colors.soft, Corners.Card).padding(16.dp)) {
+    Column(Modifier.padding(bottom = 14.dp).fillMaxWidth().card().padding(16.dp)) {
         Text("Waits on triage", style = type(16f, Strong, -0.01f))
         Quiet("It is not on the board or in the lists until someone accepts it.", size = 14f)
         if (data.task.canEdit) Decide(data.task, Modifier.padding(top = 9.dp))
@@ -495,14 +504,70 @@ private fun LazyListScope.linked(tie: Tie, tasks: List<Task>, go: Go, onCut: ((T
             task.title,
             "${task.key}, ${task.state.name.lowercase()}",
             { go.task(task.id) },
-            moves().layoutOut(20.dp),
+            moves().layoutOut(16.dp),
             58.dp,
             end = { if (onCut != null) IconAction(Icons.Close, "Remove the link to ${task.key}", { onCut(task) }, Modifier.offset(x = 14.dp), size = 18.dp) },
         ) { StatusMark(task.state, size = 22.dp) }
     }
 }
 
-/** Where the task stands and the timer: the two things done most, side by side. */
+/** The key of the task, which a press copies. */
+@Composable
+private fun TheKey(key: String) {
+    val phone = LocalPhone.current
+    val actions = LocalActions.current
+    Row(
+        Modifier.press({ phone.copy(key); actions.say("Copied") }, Corners.Small, label = "Copy").heightIn(min = 40.dp),
+        Arrangement.spacedBy(5.dp),
+        Alignment.CenterVertically,
+    ) {
+        Text(key, color = LoomisTheme.colors.quiet, fontFamily = mono, style = type(13f))
+        Icon(Icons.Copy, null, Modifier.size(14.dp), tint = LoomisTheme.colors.quiet)
+    }
+}
+
+/** Where the task stands, how much it presses, when it is due and who has it: a press changes each. */
+@Composable
+private fun Properties(data: TaskData) {
+    val go = LocalGo.current
+    val colors = LoomisTheme.colors
+    val task = data.task
+    val done = task.state.category == StatusCategory.Done
+    val (due, tint) = task.dueWord(data.today, done)
+    val urgent = !done && task.priority == Priority.Urgent
+    val late = !done && task.dueGroup == DueGroup.Overdue
+    val edit = { field: Field -> { go.open(Over.Edit(task, field)) } }
+    FlowRow(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(8.dp)) {
+        Property("Status", task.state.name, task.canEdit, edit(Field.Status)) { StatusMark(task.state, size = 16.dp) }
+        Property("Priority", task.priority.label, task.canEdit, edit(Field.Priority), colors.urgent.takeIf { urgent }) { PriorityBars(task.priority, Modifier.size(16.dp)) }
+        Property("Due", if (done) task.due?.let { dueDay(it, data.today) } ?: "No date" else due, task.canPlan, edit(Field.Due), if (late) colors.bad else if (!done && task.dueGroup == DueGroup.Today) colors.warn else null) {
+            Icon(if (late) Icons.Warning else Icons.Calendar, null, Modifier.size(16.dp), tint = tint)
+        }
+        Property("Assignee", task.assignee?.first ?: "Nobody", task.canEdit, edit(Field.Assignee)) { Avatar(task.assignee, size = 20.dp, signed = false) }
+    }
+}
+
+/** One of them. What presses stands on its [tone], in words and with its sign. */
+@Composable
+private fun Property(name: String, value: String, canEdit: Boolean, onClick: () -> Unit, tone: Tone? = null, mark: @Composable () -> Unit) {
+    val colors = LoomisTheme.colors
+    val fill by animateColorAsState(tone?.fill ?: colors.card, tween(200))
+    val edge by animateColorAsState(tone?.mark?.copy(alpha = 0.35f) ?: colors.edge, tween(200))
+    Row(
+        Modifier.press(onClick, Corners.Small, canEdit, label = "Change").clearAndSetSemantics {
+            contentDescription = "$name: $value"
+            role = Role.Button
+            if (canEdit) onClick { onClick(); true }
+        }.padding(vertical = 4.dp).background(colors.card, Corners.Small).background(fill, Corners.Small).border(1.dp, edge, Corners.Small).heightIn(min = 36.dp).padding(horizontal = 11.dp),
+        Arrangement.spacedBy(7.dp),
+        Alignment.CenterVertically,
+    ) {
+        mark()
+        Text(value, color = tone?.text ?: colors.text, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** What is done most on a task: its timer, its hours, and that it is finished. */
 @Composable
 private fun Acts(data: TaskData) {
     val go = LocalGo.current
@@ -511,42 +576,21 @@ private fun Acts(data: TaskData) {
     val task = data.task
     val home by actions.loomis.home.collectAsStateWithLifecycle()
     val timer = home?.timer?.takeIf { it.task == task.id }
-    val tone = task.state.tone()
-    // With large text the two do not fit side by side.
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.3f) 1 else 2,
-    ) {
-        val fill by animateColorAsState(tone.fill, tween(200))
-        ActButton(fill, tone.text, "Status: ${task.state.name}. Change", task.canEdit, Modifier.weight(1f), { go.open(Over.Edit(task, Field.Status)) }) {
-            StatusMark(task.state, size = 18.dp, color = tone.text)
-            OneLine(task.state.name, style = type(15f, Strong), color = tone.text)
-        }
-        if (task.canTrack) {
-            val run by animateColorAsState(if (timer != null) colors.deep(task.project.color) else colors.track, tween(200))
-            val ink = if (timer != null) Color.White else colors.text
-            ActButton(run, ink, if (timer != null) "Stop the timer" else "Start timer", true, Modifier.weight(1f), {
-                if (timer != null) actions.stopTimer(timer) else actions.startTimer(task.id)
-            }) {
-                Icon(if (timer != null) Icons.Stop else Icons.Play, null, Modifier.size(14.dp), tint = ink)
-                OneLine(if (timer != null) clock(elapsedSeconds(timer.startedMs)) else "Start timer", style = type(15f, Strong, figures = true), color = ink)
-            }
-        }
-    }
+    val wasDone = task.state.category == StatusCategory.Done
+    val done = actions.finishing[task.id] ?: wasDone
+    SignGrid(
+        listOfNotNull(
+            if (!task.canTrack) null else if (timer != null) {
+                GridSign(Icons.Stop, clock(elapsedSeconds(timer.startedMs)), tint = colors.bad.mark, said = "Stop the timer") { actions.stopTimer(timer) }
+            } else {
+                GridSign(Icons.Play, "Start timer", tint = colors.ok.mark) { actions.startTimer(task.id) }
+            },
+            if (task.canTrack) GridSign(Icons.Clock, "Log time") { go.logTime(task.id) } else null,
+            if (task.canEdit) GridSign(Icons.Link, "Link") { go.open(Over.Link(task, data.parent)) } else null,
+            if (task.canEdit) GridSign(if (done) Icons.Refresh else Icons.Check, if (done) "Reopen" else "Done", tint = if (done) colors.text else colors.ok.mark) { actions.toggleDone(task, wasDone) } else null,
+        ),
+    )
 }
-
-@Composable
-private fun ActButton(fill: Color, ink: Color, label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) = Row(
-    modifier.press(onClick, Corners.Control, enabled).clearAndSetSemantics {
-        contentDescription = label
-        role = Role.Button
-        if (enabled) onClick { onClick(); true }
-    }.background(fill, Corners.Control).heightIn(min = 52.dp).padding(horizontal = 12.dp),
-    Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
-    Alignment.CenterVertically,
-    content = content,
-)
 
 /** What is known about the task. What few tasks have waits behind a press until it is set. */
 @Composable
@@ -562,20 +606,19 @@ private fun Facts(data: TaskData) {
     val late = task.dueGroup == DueGroup.Overdue
     val day = task.due?.let { dueAt(it, task.dueMinute, here) }
     var all by rememberSaveable { mutableStateOf(false) }
-    Panel(null, Modifier.padding(top = 14.dp)) {
+    Panel("Details", Modifier.padding(top = 24.dp)) {
         FactRow("Assignee", task.assignee?.name ?: "Nobody", edit(Field.Assignee)) { Avatar(task.assignee, size = 24.dp) }
         FactRow("Due", if (late && day != null) "Overdue, ${day.inside}" else day ?: due, dates(Field.Due), if (tint == colors.quiet) colors.text else tint) { FactSign(Icons.Calendar, tint) }
-        FactRow("Priority", task.priority.label, edit(Field.Priority)) { PriorityBars(task.priority) }
         FactRow("Labels", task.labels.joinToString { it.name }.ifEmpty { "None" }, edit(Field.Labels)) { FactSign(Icons.Tag) }
         FactRow("Time logged", hm(data.loggedMinutes), if (task.canTrack) ({ go.logTime(task.id) }) else null) { FactSign(Icons.Clock) }
         FactRow("Project", task.project.name, { go.open(Over.Facts(task.project)) }) { ProjectMark(task.project) }
         if (all || data.start != null) FactRow("Starts", data.start?.let { dueDay(it, data.today) } ?: "No date", dates(Field.Start)) { FactSign(Icons.Timeline) }
-        if (all || task.estimate != null) FactRow("Estimate", points(task.estimate), edit(Field.Points)) { FactSign(Icons.Reports) }
+        if (all || task.estimate != null) FactRow("Estimate", points(task.estimate), edit(Field.Points)) { FactSign(Icons.Estimate) }
         if (all || data.sprint != null) FactRow("Sprint", data.sprint?.name ?: "None", if (task.canEdit) ({ go.open(Over.SprintOf(task)) }) else null) { FactSign(Icons.Sprint) }
         if (all || data.milestone != null) FactRow("Milestone", data.milestone?.name ?: "None", plan(PlanKind.Milestone)) { FactSign(Icons.Milestone) }
         if (all || data.release != null) FactRow("Release", data.release?.name ?: "None", plan(PlanKind.Release)) { FactSign(Icons.Release) }
         if (all) FactRow("Type", data.kind.name, edit(Field.Kind)) { FactSign(Icons.Tasks) }
-        SheetRow(if (all) "Show less" else "Start, estimate, sprint and more", color = colors.accent) { all = !all }
+        SheetRow(if (all) "Show less" else "Start, estimate, sprint and more", color = colors.link) { all = !all }
     }
 }
 
@@ -592,11 +635,11 @@ private fun StepRow(step: Task, modifier: Modifier) {
             Modifier.press({ actions.toggleDone(step, wasDone) }, enabled = step.canEdit, role = Role.Checkbox).semantics {
                 contentDescription = "Mark ${step.title} done"
                 toggleableState = ToggleableState(done)
-            }.width(38.dp).fillMaxHeight().heightIn(min = 50.dp),
-            Alignment.CenterStart,
-        ) { Tick(done, shape = round(9)) }
+            }.width(WORDS).fillMaxHeight().heightIn(min = 50.dp),
+            Alignment.Center,
+        ) { Tick(done) }
         Box(
-            Modifier.weight(1f).tap({ go.task(step.id) }, label = "Open", onHold = { go.open(Over.Menu(step)) }).heightIn(min = 50.dp).padding(vertical = 8.dp),
+            Modifier.weight(1f).tap({ go.task(step.id) }, label = "Open", onHold = { go.open(Over.Menu(step)) }).heightIn(min = 50.dp).padding(top = 8.dp, end = 14.dp, bottom = 8.dp),
             Alignment.CenterStart,
         ) { Text(step.title, color = if (done) colors.quiet else colors.text, style = type(15.5f), textDecoration = if (done) TextDecoration.LineThrough else null) }
     }
@@ -604,14 +647,14 @@ private fun StepRow(step: Task, modifier: Modifier) {
 
 /** Writes the next step where it will stand; the field stays open for the one after. */
 @Composable
-private fun AddStep(task: Task) {
+private fun AddStep(task: Task, modifier: Modifier) {
     val colors = LoomisTheme.colors
     val haptics = LocalHaptics.current
     val sending = rememberOnce()
     var text by rememberSaveable { mutableStateOf("") }
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
-        Box(Modifier.size(25.dp).border(2.dp, colors.edge, round(9)), Alignment.Center) { Icon(Icons.Plus, null, Modifier.size(14.dp), tint = colors.quiet) }
-        Plain(text, { text = it }, "Add a step", type(15.5f), Modifier.weight(1f).padding(vertical = 12.dp), onDone = {
+    Row(modifier.fillMaxWidth().heightIn(min = 50.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(WORDS), Alignment.Center) { Icon(Icons.Plus, null, Modifier.size(20.dp), tint = colors.quiet) }
+        Plain(text, { text = it }, "Add a subtask", type(15f), Modifier.weight(1f).padding(vertical = 12.dp), onDone = {
             val step = text.trim()
             if (step.isNotEmpty() && !sending.busy) {
                 text = ""
@@ -629,7 +672,7 @@ private fun Description(value: String, hint: String, canEdit: Boolean, onSave: (
     var editing by rememberSaveable { mutableStateOf(false) }
     val colors = LoomisTheme.colors
     val style = type(15.5f, line = 1.55f)
-    Column(Modifier.padding(top = 10.dp)) {
+    Column(Modifier.fillMaxWidth().card().padding(horizontal = 16.dp, vertical = 4.dp)) {
         if (editing) {
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }

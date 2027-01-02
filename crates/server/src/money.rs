@@ -331,6 +331,8 @@ pub(crate) async fn rows(tx: &mut Tx, rates: bool) -> Result<Vec<Row>, DbError> 
     .fetch_all(&mut **tx)
     .await?;
     rows.extend(expenses.into_iter().map(|e| Row::Expense(e.into())));
+    let subscriptions = crate::renewals::rows(tx, None).await?;
+    rows.extend(subscriptions.into_iter().map(Row::Subscription));
     let billing = sqlx::query_as!(
         BillingRecord,
         r#"SELECT project_id, billing_type, fee_amount, currency::text AS "currency!"

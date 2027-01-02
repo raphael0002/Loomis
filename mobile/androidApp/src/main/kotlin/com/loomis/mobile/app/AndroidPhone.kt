@@ -57,6 +57,7 @@ internal class AndroidPhone(private val activity: ComponentActivity) : Phone {
     private val app get() = activity.application as LoomisApplication
     private val asking = AndroidAlerts(activity) { app.alerts }
     override val alerts get() = asking.takeIf { app.alerts.possible }
+    override val updates get() = app.updates
     override val speech by lazy { AndroidSpeech(activity, activity.lifecycleScope, ::folder) }
     /** How many parts of the page ask for light signs on the phone's own bars. */
     private var dark by mutableIntStateOf(0)

@@ -34,6 +34,8 @@ data class LoomisColors(
     val main: Color,
     val onMain: Color,
     val accent: Color,
+    /** Words that act, in the accent. */
+    val link: Color,
     /** The track of a segmented control or a bar, and its chosen part. */
     val track: Color,
     val chosen: Color,
@@ -45,10 +47,10 @@ data class LoomisColors(
     val ok: Tone,
     val warn: Tone,
     val bad: Tone,
-    val urgent: Color,
-    val high: Color,
-    val medium: Color,
-    val low: Color,
+    val urgent: Tone,
+    val high: Tone,
+    val medium: Tone,
+    val low: Tone,
     val avatars: List<Pair<Color, Color>>,
 ) {
     fun status(category: StatusCategory, review: Boolean): Tone = when (category) {
@@ -57,8 +59,8 @@ data class LoomisColors(
         StatusCategory.Done -> ok
     }
 
-    fun priority(priority: Priority): Color = when (priority) {
-        Priority.None -> neutral.mark
+    fun priority(priority: Priority): Tone = when (priority) {
+        Priority.None -> neutral
         Priority.Urgent -> urgent
         Priority.High -> high
         Priority.Medium -> medium
@@ -114,6 +116,7 @@ private val projectShades = mapOf(
 internal val DoneGreen = Color(0xFF16A34A)
 internal val StepGreen = Color(0xFF22C55E)
 internal val SwipeGreen = Color(0xFF15803D)
+internal val SwipeRed = Color(0xFFB91C1C)
 internal val SwipeAmber = Color(0xFFB45309)
 internal val BadgeRed = Color(0xFFDC2626)
 internal val EndedGray = Color(0xFF52525B)
@@ -121,32 +124,33 @@ internal val Scrim = Color(0x7308080E)
 
 internal val LightColors = LoomisColors(
     dark = false,
-    ground = Color.White,
+    ground = Color(0xFFF7F7F8),
     card = Color.White,
-    soft = Color(0xFFF6F6F7),
+    soft = Color(0xFFF4F4F6),
     line = Color(0xFFECECEE),
     edge = Color(0xFFE0E0E4),
     faint = Color(0xFFC9C9D0),
     text = Color(0xFF0A0A0B),
     text2 = Color(0xFF3F3F46),
-    quiet = Color(0xFF6B6B74),
+    quiet = Color(0xFF66666F),
     main = Color(0xFF0A0A0B),
     onMain = Color.White,
     accent = Color(0xFF5B5BD6),
-    track = Color(0xFFF1F1F3),
+    link = Color(0xFF4F46C9),
+    track = Color(0xFFECECEF),
     chosen = Color.White,
-    bar = Color(0xFFFFFFFF),
+    bar = Color(0xF7FFFFFF),
     shadow = Color(0x24101018),
     ownBubble = Color(0xFF5B5BD6),
-    neutral = Tone(Color(0xFF6B6B74), Color(0xFFF1F1F3), Color(0xFF3F3F46)),
+    neutral = Tone(Color(0xFF66666F), Color(0xFFF1F1F3), Color(0xFF3F3F46)),
     info = Tone(Color(0xFF6366F1), Color(0xFFEEF0FF), Color(0xFF4338CA)),
     ok = Tone(Color(0xFF16A34A), Color(0xFFE9FBF0), Color(0xFF15803D)),
-    warn = Tone(Color(0xFFD97706), Color(0xFFFFF4E5), Color(0xFFA84B05)),
+    warn = Tone(Color(0xFFCF6E04), Color(0xFFFFF4E5), Color(0xFFA84B05)),
     bad = Tone(Color(0xFFDC2626), Color(0xFFFEF0F0), Color(0xFFB91C1C)),
-    urgent = Color(0xFFDC2626),
-    high = Color(0xFFEA580C),
-    medium = Color(0xFFCA8A04),
-    low = Color(0xFF2563EB),
+    urgent = Tone(Color(0xFFDC2626), Color(0xFFFEF0F0), Color(0xFFB91C1C)),
+    high = Tone(Color(0xFFEA580C), Color(0xFFFFF1E8), Color(0xFFB0430A)),
+    medium = Tone(Color(0xFFCA8A04), Color(0xFFFDF8E3), Color(0xFF854D0E)),
+    low = Tone(Color(0xFF6366F1), Color(0xFFEEF0FF), Color(0xFF4338CA)),
     avatars = listOf(
         Color(0xFFE0E7FF) to Color(0xFF3730A3),
         Color(0xFFCCFBF1) to Color(0xFF115E59),
@@ -162,7 +166,7 @@ internal val DarkColors = LoomisColors(
     dark = true,
     ground = Color(0xFF0B0B0D),
     card = Color(0xFF141418),
-    soft = Color(0xFF17171B),
+    soft = Color(0xFF1B1B20),
     line = Color(0xFF212127),
     edge = Color(0xFF2E2E36),
     faint = Color(0xFF4A4A55),
@@ -172,20 +176,21 @@ internal val DarkColors = LoomisColors(
     main = Color(0xFFF4F4F5),
     onMain = Color(0xFF0A0A0B),
     accent = Color(0xFF8B90FA),
+    link = Color(0xFFA5AAFF),
     track = Color(0xFF1A1A1F),
     chosen = Color(0xFF303039),
-    bar = Color(0xFF17171B),
+    bar = Color(0xF718181D),
     shadow = Color(0x99000000),
     ownBubble = Color(0xFF5458D8),
-    neutral = Tone(Color(0xFFA1A1AA), Color(0xFF1A1A1F), Color(0xFFD4D4D8)),
+    neutral = Tone(Color(0xFFA1A1AA), Color(0xFF222228), Color(0xFFD4D4D8)),
     info = Tone(Color(0xFF818CF8), Color(0x336366F1), Color(0xFFB4BCFE)),
     ok = Tone(Color(0xFF4ADE80), Color(0x2422C55E), Color(0xFF4ADE80)),
     warn = Tone(Color(0xFFF59E0B), Color(0x26F59E0B), Color(0xFFFBBF24)),
     bad = Tone(Color(0xFFF87171), Color(0x29EF4444), Color(0xFFFCA5A5)),
-    urgent = Color(0xFFF87171),
-    high = Color(0xFFFB923C),
-    medium = Color(0xFFFACC15),
-    low = Color(0xFF60A5FA),
+    urgent = Tone(Color(0xFFF87171), Color(0x29EF4444), Color(0xFFFCA5A5)),
+    high = Tone(Color(0xFFFB923C), Color(0x29EA580C), Color(0xFFFDBA74)),
+    medium = Tone(Color(0xFFFACC15), Color(0x21EAB308), Color(0xFFFDE047)),
+    low = Tone(Color(0xFF818CF8), Color(0x336366F1), Color(0xFFB4BCFE)),
     avatars = listOf(
         Color(0xFF2E2B6B) to Color(0xFFC7D2FE),
         Color(0xFF134E4A) to Color(0xFF99F6E4),
@@ -218,3 +223,9 @@ internal fun scheme(colors: LoomisColors): ColorScheme = (if (colors.dark) darkC
     outlineVariant = colors.line,
     scrim = Scrim,
 )
+
+/** Dark, on a sheet. */
+internal val RaisedColors = DarkColors.copy(ground = Color(0xFF1A1A1F), card = Color(0xFF202026), soft = Color(0xFF26262D), line = Color(0xFF2B2B32), track = Color(0xFF141418))
+
+/** A call: nearly black, so that pictures and who talks stand out. */
+internal val NightColors = DarkColors.copy(card = Color(0xFF1C1C23), soft = Color(0xFF1C1C23), track = Color(0xFF26262C))

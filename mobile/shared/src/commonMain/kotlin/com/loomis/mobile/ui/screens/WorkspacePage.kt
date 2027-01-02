@@ -1,7 +1,6 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
@@ -32,11 +31,11 @@ import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -50,7 +49,6 @@ import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.weekdayName
 import com.loomis.mobile.ui.theme.LocalHaptics
-import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
@@ -206,16 +204,15 @@ private fun MoneySheet(now: String?, onClosed: () -> Unit, onNext: (String) -> U
             close()
         }
         Form({ MainButton("Next", ::next, enabled = code.length == 3) }) {
-            Plain(
+            Named(
+                "Currency",
                 code,
                 { typed -> code = typed.uppercase().filter { it in 'A'..'Z' }.take(3) },
                 "EUR",
-                type(22f),
-                Modifier.fillMaxWidth(),
-                KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false),
-                ::next,
+                about = "Its three letters, such as EUR, USD or INR.",
+                keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false),
+                onDone = ::next,
             )
-            Quiet("Its three letters, such as EUR, USD or INR.")
         }
     }
 }

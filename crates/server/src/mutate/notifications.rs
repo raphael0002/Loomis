@@ -9,6 +9,7 @@ use super::{MutationError, Write, reject};
 use crate::{
     db::NotificationRecord,
     notices::{self, Notice},
+    renewals,
 };
 
 /// What a notification points at.
@@ -164,6 +165,33 @@ impl Write {
         self.log_weeks(rows).await
     }
 
+    /// As `read_chat_notices`, for reminders of renewals.
+    async fn read_renewals(&mut self, ids: &[Uuid], read: bool) -> Result<(), MutationError> {
+        let user = self.actor.user;
+        let changed = sqlx::query_scalar!(
+            "UPDATE notifications SET read_at = CASE WHEN $3 THEN now() END \
+             WHERE id = ANY($1) AND user_id = $2 AND subscription_id IS NOT NULL \
+               AND (read_at IS NOT NULL) <> $3 \
+             RETURNING id",
+            ids,
+            user.as_uuid(),
+            read
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        let mut rows = renewals::notice_rows(&mut self.tx, user, Some(&changed)).await?;
+        if rows.is_empty() && self.changes.is_empty() {
+            rows = renewals::notice_rows(&mut self.tx, user, Some(ids)).await?;
+            rows.truncate(1);
+        }
+        for row in rows {
+            let (project, id) = (row.project, row.id.as_uuid());
+            self.log(project, Row::RenewalNotice(row), id, "update")
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Marks the caller's own notifications; anyone else's ids match nothing, nor do mentions in
     /// deleted comments, which have left the Inbox.
     pub(super) async fn read_notifications(
@@ -177,6 +205,7 @@ impl Write {
         self.read_chat_notices(ids, read).await?;
         let ids: Vec<Uuid> = ids.iter().map(|id| id.as_uuid()).collect();
         self.read_week_notices(&ids, read).await?;
+        self.read_renewals(&ids, read).await?;
         let updated = sqlx::query_as!(
             NotificationRecord,
             r#"UPDATE notifications n

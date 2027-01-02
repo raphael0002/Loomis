@@ -1,0 +1,3 @@
+# Android compiles these before they first run, so that the first frame of a page does not wait.
+HSPLcom/loomis/mobile/**->**(**)**
+Lcom/loomis/mobile/**;

@@ -152,6 +152,11 @@ impl Default for Screen {
 }
 
 impl Screen {
+    /// A shared screen has the whole monitor, from edge to edge.
+    pub(super) const fn edge(&self) -> bool {
+        self.full.is_some() && matches!(self.large, Some(Spot::Screen(_)))
+    }
+
     /// A screen that somebody else begins to share fills the room, unless something does already.
     /// Someone who then wants to see everybody is left in peace.
     pub(super) fn follow(&mut self, screens: &[Spot], me: Option<UserId>) {

@@ -1,11 +1,12 @@
 //! Entity rows streamed to clients. Archive is a field: rows are never deleted.
 use domain::{
-    Approval, AttachmentId, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, Folder, FolderId,
-    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link, LinkRule,
-    LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order, PictureId,
-    PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights,
-    RoleId, RoleKind, SortKey, StatusCategory, TemplateId, TimeEntryId, UserId, ViewId, Visibility,
-    WebhookId, WorkflowStateId, WorkspaceRole,
+    Approval, AttachmentId, Cadence, Calendar, CommentId, CycleId, Day, ExpenseId, Filter, Folder,
+    FolderId, GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
+    LinkRule, LinkedMoves, MembershipStatus, MilestoneId, MilestoneKind, NotificationId, Order,
+    PictureId, PlanItem, Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId,
+    Rights, RoleId, RoleKind, SortKey, StatusCategory, SubscriptionId, SubscriptionKind,
+    SubscriptionState, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
+    WorkflowStateId, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +108,10 @@ pub enum Row {
     Folder(FolderRow),
     /// A removed folder that was erased for good.
     FolderPurged(FolderPurgedRow),
+    /// What a project pays for again and again; finance members only.
+    Subscription(SubscriptionRow),
+    /// An Inbox entry about a renewal; its person, while they see the project's money.
+    RenewalNotice(RenewalNoticeRow),
     /// A row type from a newer server; clients skip it.
     #[serde(other)]
     Unknown,
@@ -411,6 +416,25 @@ pub struct WeekNoticeRow {
     pub owner: UserId,
     pub week_start: Day,
     pub actor: UserId,
+    /// Server time, milliseconds since 1970.
+    pub created_ms: i64,
+    pub read: bool,
+}
+
+/// An Inbox entry about a subscription that renews soon: read and unread like a [`WeekNoticeRow`].
+/// It names no amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenewalNoticeRow {
+    pub id: NotificationId,
+    /// Who it is for; only they get it.
+    pub user: UserId,
+    pub subscription: SubscriptionId,
+    /// The subscription's project, so visibility checks need no lookup.
+    pub project: ProjectId,
+    /// The day it renews.
+    pub due: Day,
+    /// Which of `domain::RENEWAL_REMINDERS` it is.
+    pub before: u8,
     /// Server time, milliseconds since 1970.
     pub created_ms: i64,
     pub read: bool,
@@ -772,6 +796,43 @@ pub struct ExpenseRow {
     pub note: String,
     #[serde(default)]
     pub billable: bool,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// What a project pays for again and again; `amount_minor` is minor units of `currency`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionRow {
+    pub id: SubscriptionId,
+    pub project: ProjectId,
+    pub name: String,
+    /// Who it is paid to; empty when nobody said.
+    #[serde(default)]
+    pub provider: String,
+    pub kind: SubscriptionKind,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub cadence: Cadence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Day>,
+    /// The next renewal, and the day of the month renewals keep to.
+    pub next: Day,
+    pub anchor: u8,
+    /// The last renewal someone recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewed: Option<Day>,
+    /// It renews by itself; else someone has to do it.
+    pub auto: bool,
+    pub state: SubscriptionState,
+    /// `http` or `https`; empty for none.
+    #[serde(default)]
+    pub url: String,
+    /// Which account it is under; never a password.
+    #[serde(default)]
+    pub note: String,
+    /// Who looks after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<UserId>,
     #[serde(default)]
     pub archived: bool,
 }

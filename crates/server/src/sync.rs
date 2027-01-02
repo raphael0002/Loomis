@@ -2018,6 +2018,8 @@ async fn own(tx: &mut Tx, view: &View) -> Result<Vec<Row>, SyncError> {
     }
     let weeks = crate::notices::week_rows(tx, view.user(), None).await?;
     rows.extend(weeks.into_iter().map(Row::WeekNotice));
+    let renewals = crate::renewals::notice_rows(tx, view.user(), None).await?;
+    rows.extend(renewals.into_iter().map(Row::RenewalNotice));
     Ok(rows)
 }
 

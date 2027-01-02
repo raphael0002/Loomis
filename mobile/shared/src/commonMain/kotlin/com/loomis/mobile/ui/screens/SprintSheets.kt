@@ -2,7 +2,6 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.ui.model.Sprint
@@ -26,9 +24,9 @@ import com.loomis.mobile.ui.parts.DayTile
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -42,7 +40,6 @@ import com.loomis.mobile.ui.parts.longDay
 import com.loomis.mobile.ui.parts.planDay
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
@@ -180,8 +177,8 @@ private fun SprintForm(
             }
             Form({ MainButton(verb, ::save, enabled = !sending.busy) }) {
                 about?.invoke()
-                Plain(name, { name = it }, "${sprint.numbered}, or a name of its own", type(20f, Medium, -0.02f), Modifier.padding(vertical = 4.dp))
-                Plain(goal, { goal = it }, "What should be true when it ends?", type(16f), Modifier.soft())
+                Named("Name", name, { name = it }, sprint.numbered)
+                Named("Goal", goal, { goal = it }, "What should be true when it ends?")
                 if (from == null) DayTile("First day", firstDay(starts, today)) { dating = true }
                 DayTile("Last day", planDay(ends, today)) { dating = false }
             }

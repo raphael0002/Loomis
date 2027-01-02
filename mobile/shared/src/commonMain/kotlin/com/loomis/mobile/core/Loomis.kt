@@ -30,6 +30,7 @@ import com.loomis.mobile.ui.model.ScheduleData
 import com.loomis.mobile.ui.model.SecurityData
 import com.loomis.mobile.ui.model.SettingsData
 import com.loomis.mobile.ui.model.SprintsData
+import com.loomis.mobile.ui.model.SubscriptionsData
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.model.TasksData
@@ -86,6 +87,9 @@ interface Loomis {
     val openDocuments: StateFlow<Map<String, DocumentsData>>
     val openSprints: StateFlow<Map<String, SprintsData>>
     val openBudgets: StateFlow<Map<String, BudgetData>>
+
+    /** What projects pay for again and again, for who may see money. */
+    val openSubscriptions: StateFlow<Map<String, SubscriptionsData>>
     val rates: StateFlow<RatesData?>
 
     /** By project, and under null those of all projects. */
@@ -152,6 +156,7 @@ abstract class EventLoomis : Loomis {
     final override val openDocuments = MutableStateFlow<Map<String, DocumentsData>>(emptyMap())
     final override val openSprints = MutableStateFlow<Map<String, SprintsData>>(emptyMap())
     final override val openBudgets = MutableStateFlow<Map<String, BudgetData>>(emptyMap())
+    final override val openSubscriptions = MutableStateFlow<Map<String, SubscriptionsData>>(emptyMap())
     final override val rates = MutableStateFlow<RatesData?>(null)
     final override val openInsights = MutableStateFlow<Map<String?, InsightsData>>(emptyMap())
     final override val openSettings = MutableStateFlow<Map<String, SettingsData>>(emptyMap())
@@ -236,6 +241,7 @@ abstract class EventLoomis : Loomis {
             is Event.Documents -> openDocuments.update { it + (event.data.project.id to event.data) }
             is Event.Sprints -> openSprints.update { it + (event.data.project.id to event.data) }
             is Event.Budget -> openBudgets.update { it + (event.data.project.id to event.data) }
+            is Event.Subscriptions -> openSubscriptions.update { it + (event.data.project.id to event.data) }
             is Event.Rates -> rates.value = event.data
             is Event.Insights -> openInsights.update { it + (event.data.project?.id to event.data) }
             is Event.Settings -> openSettings.update { it + (event.data.project.id to event.data) }
@@ -271,6 +277,7 @@ abstract class EventLoomis : Loomis {
                     is Screen.Documents -> openDocuments.update { it - screen.id }
                     is Screen.Sprints -> openSprints.update { it - screen.id }
                     is Screen.Budget -> openBudgets.update { it - screen.id }
+                    is Screen.Subscriptions -> openSubscriptions.update { it - screen.id }
                     Screen.Rates -> rates.value = null
                     is Screen.Insights -> openInsights.update { it - screen.project }
                     is Screen.Settings -> openSettings.update { it - screen.id }
@@ -313,6 +320,7 @@ abstract class EventLoomis : Loomis {
         openDocuments.value = emptyMap()
         openSprints.value = emptyMap()
         openBudgets.value = emptyMap()
+        openSubscriptions.value = emptyMap()
         rates.value = null
         openInsights.value = emptyMap()
         openSettings.value = emptyMap()

@@ -43,7 +43,15 @@ val LocalReducedMotion = staticCompositionLocalOf { false }
 object LoomisTheme {
     val colors: LoomisColors
         @Composable @ReadOnlyComposable get() = LocalColors.current
+
+    /** The same on a sheet, which lies above the page: on dark it is lighter. */
+    internal val raised: LoomisColors
+        @Composable @ReadOnlyComposable get() = if (LocalColors.current.dark) RaisedColors else LightColors.copy(ground = LightColors.card)
 }
+
+/** What stands on a sheet. */
+@Composable
+internal fun Raised(content: @Composable () -> Unit) = CompositionLocalProvider(LocalColors provides LoomisTheme.raised, content = content)
 
 /** Geist Mono, for ids. */
 internal val mono: FontFamily
@@ -100,28 +108,34 @@ fun LoomisTheme(look: Look, reducedMotion: Boolean, content: @Composable () -> U
     }
 }
 
+/** The dark room of a call, whatever the app looks like around it. */
+@Composable
+internal fun Night(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalColors provides NightColors, LocalContentColor provides NightColors.text, content = content)
+
 /** The only corners in use, besides fully round ones and small marks. */
 internal object Corners {
     val Small = RoundedCornerShape(12.dp)
-    val Control = RoundedCornerShape(18.dp)
-    val Card = RoundedCornerShape(24.dp)
-    val Sheet = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+    val Control = RoundedCornerShape(14.dp)
+    val Card = RoundedCornerShape(18.dp)
+    val Column = RoundedCornerShape(20.dp)
+    val Bar = RoundedCornerShape(24.dp)
+    val Sheet = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 }
 
 /** Lands with a small bounce: what a finger let go of, or what was just chosen. */
 @Composable
 @ReadOnlyComposable
-internal fun MotionScheme.bouncySpec(): FiniteAnimationSpec<Float> = if (LocalReducedMotion.current) snap() else spring(0.5f, 700f)
+internal fun MotionScheme.bouncySpec(): FiniteAnimationSpec<Float> = if (LocalReducedMotion.current) snap() else spring(0.6f, 620f)
 
 /** The curve everything moves on. */
 internal val Glide = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
-/** Starts softer: a sheet is seen to rise. */
-private val SheetGlide = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 
+/** Movement is on springs: one that is caught halfway goes on from there at the speed it has. */
 private object Glides : MotionScheme {
-    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = tween(440, easing = SheetGlide)
-    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = tween(220, easing = Glide)
-    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = tween(420, easing = Glide)
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = spring(0.92f, 380f)
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = spring(0.85f, 900f)
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 260f)
     override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = tween(200)
     override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = tween(150)
     override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = tween(320)

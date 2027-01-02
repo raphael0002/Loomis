@@ -24,7 +24,7 @@ use crate::{
 
 /// Bump when the tables change or `Row` gains a kind or field this build stores. Older caches are
 /// dropped and refilled, so what an older build skipped as unknown is fetched again.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 /// Another app instance may hold the write lock briefly.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stands for the channel itself where a draft names its thread.
@@ -588,6 +588,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         }),
         Row::ProjectCost(cost) => Some(("project_cost", cost.project.as_uuid())),
         Row::Expense(expense) => Some(("expense", expense.id.as_uuid())),
+        Row::Subscription(paid) => Some(("subscription", paid.id.as_uuid())),
         Row::Billing(billing) => Some(("billing", billing.project.as_uuid())),
         Row::ProjectProfit(profit) => Some(("project_profit", profit.project.as_uuid())),
         Row::Template(template) => Some(("template", template.id.as_uuid())),
@@ -636,6 +637,7 @@ fn key(row: &Row) -> Option<(&'static str, Uuid)> {
         Row::SavedMessage(saved) => Some(("saved_message", saved.message.as_uuid())),
         Row::ChatNotice(notice) => Some(("chat_notice", notice.id.as_uuid())),
         Row::WeekNotice(notice) => Some(("week_notice", notice.id.as_uuid())),
+        Row::RenewalNotice(notice) => Some(("renewal_notice", notice.id.as_uuid())),
         Row::TimeOut(row) => Some(("time_out", row.user.as_uuid())),
         Row::ChannelBan(row) => {
             let id = pair(row.channel.as_uuid(), row.user.as_uuid());

@@ -4,10 +4,10 @@
 /// `stroke`: a stroked 24-grid path of the given width. `fill`: a filled 24-grid path. `raw`: a
 /// whole SVG body on its own `viewBox`.
 macro_rules! icons {
-    ($($name:ident => $kind:ident $a:literal $(, $b:literal)?;)*) => {
+    ($($(#[$meta:meta])* $name:ident => $kind:ident $a:literal $(, $b:literal)?;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Icon {
-            $($name),*
+            $($(#[$meta])* $name),*
         }
 
         impl Icon {
@@ -66,6 +66,9 @@ icons! {
     // The Loomis mark, for its tile. This cut sits on whole pixels at 16 px.
     Mark => raw "0 0 256 256", r#"<path d="M48 56A24 24 0 0 1 96 56L96 112A48 48 0 0 0 144 160L144 208A96 96 0 0 1 48 112ZM208 200A24 24 0 0 1 160 200L160 144A48 48 0 0 0 112 96L112 48A96 96 0 0 1 208 144Z"/>"#;
     MarkLarge => raw "-45 -45 346 346", r#"<path d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109ZM211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/>"#;
+    // Its two halves, which the start screen puts together.
+    MarkLeft => raw "-45 -45 346 346", r#"<path d="M45 51A27 27 0 0 1 99 51L99 109A48 48 0 0 0 147 157L147 211A102 102 0 0 1 45 109Z"/>"#;
+    MarkRight => raw "-45 -45 346 346", r#"<path d="M211 205A27 27 0 0 1 157 205L157 147A48 48 0 0 0 109 99L109 45A102 102 0 0 1 211 147Z"/>"#;
     // The sign-in screen's spinner and lock (SignIn.dc.html:107, 268).
     Spinner => stroke "2.4", "M12 3a9 9 0 1 0 9 9";
     Vault => stroke "1.8", "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v10H5z";
@@ -100,6 +103,8 @@ icons! {
     Export => stroke "1.8", "M12 4v11M7.5 11l4.5 4.5l4.5-4.5M5 20h14";
     X => stroke "2", "M18 6L6 18M6 6l12 12";
     RemoveLabel => stroke "2.6", "M6 6l12 12M18 6L6 18";
+    #[cfg_attr(not(windows), expect(dead_code, reason = "only the installer's window has disks"))]
+    Disk => stroke "1.8", "M5.2 5h13.6L21 13v4.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5V13zM3 13h18M16.5 16h1.2";
     Check => stroke "2", "M5 12.5l4.5 4.5L19 7.5";
     Doc => stroke "1.8", "M7 3h7l5 5v13H7zM14 3v5h5";
     Csv => stroke "1.8", "M4 5h16v14H4zM4 10h16M10 5v14";
@@ -130,6 +135,7 @@ icons! {
     Sun => stroke "1.8", "M12 16.5a4.5 4.5 0 1 0 0-9a4.5 4.5 0 1 0 0 9zM12 2.5v1.5M12 20v1.5M5.28 5.28l1.06 1.06M17.66 17.66l1.06 1.06M2.5 12H4M20 12h1.5M5.28 18.72l1.06-1.06M17.66 6.34l1.06-1.06";
     Moon => stroke "1.8", "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z";
     Bell => stroke "1.8", "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0";
+    Globe => stroke "1.8", "M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18";
     Cloud => stroke "1.8", "M7 18a5 5 0 0 1-.6-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z";
     Invite => stroke "1.8", "M10 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8zM3 21c1-4 4-6 7-6s4.5 1 5.5 2M19 14v6M16 17h6";
     LogOut => stroke "1.8", "M15 4h4v16h-4M10 8l-4 4l4 4M6 12h10";

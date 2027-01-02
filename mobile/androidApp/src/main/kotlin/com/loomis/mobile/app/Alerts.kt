@@ -204,17 +204,18 @@ private const val CHANNEL = "channel"
 private const val THREAD = "thread"
 private const val SPOT = "spot"
 private const val DAY = "day"
+private const val SUBSCRIPTIONS = "subscriptions"
 
 internal fun Intent.put(about: Target) =
     putExtra(WORKSPACE, about.workspace).putExtra(TASK, about.task).putExtra(CHANNEL, about.channel).putExtra(THREAD, about.thread)
-        .putExtra(SPOT, about.spot?.word).putExtra(DAY, about.day)
+        .putExtra(SPOT, about.spot?.word).putExtra(DAY, about.day).putExtra(SUBSCRIPTIONS, about.subscriptions)
 
 /** The page a tapped notification or link leads to. Opened again from the list of recent apps, it is an old one. */
 internal val Intent.target: Target?
     get() = if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) null
     else if (action == Intent.ACTION_VIEW) dataString?.let(::link)
     else try {
-        target(getStringExtra(WORKSPACE), getStringExtra(TASK), getStringExtra(CHANNEL), getStringExtra(THREAD), getStringExtra(SPOT), getIntExtra(DAY, -1).takeIf { it >= 0 })
+        target(getStringExtra(WORKSPACE), getStringExtra(TASK), getStringExtra(CHANNEL), getStringExtra(THREAD), getStringExtra(SPOT), getIntExtra(DAY, -1).takeIf { it >= 0 }, getStringExtra(SUBSCRIPTIONS))
     } catch (_: BadParcelableException) {
         // Any app can open this one, with extras only it knows.
         null

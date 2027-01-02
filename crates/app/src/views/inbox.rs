@@ -24,8 +24,8 @@ use gpui_kit::{
     transparent_black,
 };
 use protocol::{
-    ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op, Row, WeekNoticeKind,
-    WeekNoticeRow,
+    ChatNoticeKind, ChatNoticeRow, NotificationKind, NotificationRow, Op, RenewalNoticeRow, Row,
+    SubscriptionRow, WeekNoticeKind, WeekNoticeRow,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -100,6 +100,7 @@ enum Sort {
     Moved,
     Pull,
     Week,
+    Renewal,
 }
 
 impl Sort {
@@ -111,6 +112,7 @@ impl Sort {
             Self::Moved => (Icon::EventStatus, tokens::EVENT_STATUS),
             Self::Pull => (Icon::PullRequest, tokens::KIND_PULL),
             Self::Week => (Icon::Clock, tokens::KIND_WEEK),
+            Self::Renewal => (Icon::Reset, tokens::KIND_WEEK),
         }
     }
 }
@@ -214,6 +216,7 @@ fn describe(model: &client::Model, row: &Row) -> Option<(String, i64)> {
     let entry = match row {
         Row::Notification(row) => entry(model, row),
         Row::WeekNotice(row) => week_entry(model, row),
+        Row::RenewalNotice(row) => renewal_entry(model, row, model.subscription(row.subscription)?),
         _ => None,
     }?;
     Some((entry.text, entry.created_ms))
@@ -354,6 +357,32 @@ fn week_entry(model: &client::Model, row: &WeekNoticeRow) -> Option<Entry> {
     })
 }
 
+/// Something the project pays for renews soon, today or a while ago: never at what price.
+fn renewal_entry(
+    model: &client::Model,
+    row: &RenewalNoticeRow,
+    paid: &SubscriptionRow,
+) -> Option<Entry> {
+    let project = model.project(row.project)?.name.clone();
+    let day = date_text(row.due, today());
+    Some(Entry {
+        id: row.id,
+        issue: None,
+        sort: Sort::Renewal,
+        read: row.read,
+        text: format!("{} renews on {day}", paid.name),
+        when: ago(row.created_ms),
+        day: day_at(row.created_ms),
+        actor: paid.name.clone(),
+        actor_id: None,
+        slot: None,
+        created_ms: row.created_ms,
+        key: String::new(),
+        title: format!("Renews on {day}"),
+        preview: project,
+    })
+}
+
 impl Workspace {
     /// The Inbox at Activity.
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -371,6 +400,7 @@ impl Workspace {
         self.close_people(window, cx);
         self.close_work(window, cx);
         self.close_budget(window, cx);
+        self.close_subscriptions(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_docs(window, cx);
@@ -484,6 +514,10 @@ impl Workspace {
             .filter_map(|row| entry(&model, row))
             .chain(chat.filter_map(|row| chat_entry(&model, row)))
             .chain((model.week_notices()).filter_map(|row| week_entry(&model, row)))
+            .chain(
+                (model.renewal_notices())
+                    .filter_map(|(row, paid)| renewal_entry(&model, row, paid)),
+            )
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
         entries
@@ -646,6 +680,14 @@ impl Workspace {
             }
             let decides = week.kind == WeekNoticeKind::Submitted;
             self.open_week(week.week_start, decides, window, cx);
+            return true;
+        }
+        let renewal = self.engine.model().renewal_notice(id).copied();
+        if let Some(renewal) = renewal {
+            if !renewal.read {
+                self.mark(&[id], true, cx);
+            }
+            self.show_subscription(renewal.project, renewal.subscription, window, cx);
             return true;
         }
         let Some((message, read)) = self.noticed(id) else {
@@ -862,6 +904,7 @@ impl Workspace {
             let model = self.engine.model();
             let task = model.notification(id).map(|row| row.read);
             task.or_else(|| model.week_notice(id).map(|row| row.read))
+                .or_else(|| model.renewal_notice(id).map(|row| row.read))
         };
         let Some(read) = task.or_else(|| self.noticed(id).map(|(_, read)| read)) else {
             return;
@@ -896,6 +939,7 @@ impl Workspace {
                 let about = match &row {
                     Row::Notification(row) => Told::Notice(row.id),
                     Row::WeekNotice(row) => Told::Notice(row.id),
+                    Row::RenewalNotice(row) => Told::Notice(row.id),
                     Row::ChatNotice(row) => Told::Notice(row.id),
                     _ => Told::Loomis,
                 };
@@ -1206,6 +1250,7 @@ fn without_task(entry: &Entry, page: &tokens::PageColors, cx: &mut Context<Works
     let id = entry.id;
     let (go, tip) = match entry.sort {
         Sort::Week => ("Open timesheet", "Open timesheet, Enter"),
+        Sort::Renewal => ("Open subscriptions", "Open subscriptions, Enter"),
         _ => ("Open conversation", "Open conversation, Enter"),
     };
     beside()
@@ -1709,7 +1754,9 @@ impl Workspace {
                         let done = entry.preview.trim_start_matches("Pull request ");
                         format!("{done} a pull request for {key} {title}")
                     }
-                    Sort::Assigned | Sort::Week => format!("assigned you {key} {title}"),
+                    Sort::Assigned | Sort::Week | Sort::Renewal => {
+                        format!("assigned you {key} {title}")
+                    }
                 };
                 let known = row.actor.is_some_and(|user| model.member(user).is_some());
                 let name = match entry.actor.split_whitespace().next() {

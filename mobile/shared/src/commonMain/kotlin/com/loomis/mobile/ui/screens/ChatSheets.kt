@@ -41,6 +41,7 @@ import com.loomis.mobile.ui.model.Kept
 import com.loomis.mobile.ui.model.Message
 import com.loomis.mobile.ui.model.Notify
 import com.loomis.mobile.ui.model.Reacted
+import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.model.WhoWrites
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.Confirm
@@ -55,6 +56,7 @@ import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message as Empty
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Picker
+import com.loomis.mobile.ui.parts.PicturedText
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
@@ -80,8 +82,6 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
-import com.loomis.mobile.ui.model.Unsent
-import com.loomis.mobile.ui.parts.PicturedText
 
 /** How many places a message goes to at once; the core checks it too. */
 private const val FORWARD_MAX = 5
@@ -254,7 +254,7 @@ internal fun ForwardSheet(message: Message, onClosed: () -> Unit) {
             close()
         }
         if (asking) {
-            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
                 val names = picked.filter { it.client }.joinToString(" and ") { it.name }
                 val files = message.files.size + (message.shared?.files?.size ?: 0)
                 Text(
@@ -268,7 +268,7 @@ internal fun ForwardSheet(message: Message, onClosed: () -> Unit) {
             }
             return@Sheet
         }
-        SoftField(query, "Search chats and people", Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 6.dp), one = true)
+        SoftField(query, "Search chats and people", Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp), one = true)
         val words = query.text.trim().toString()
         val shown = goals.filter { it.name.contains(words, ignoreCase = true) }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(horizontal = 10.dp)) {
@@ -285,7 +285,7 @@ internal fun ForwardSheet(message: Message, onClosed: () -> Unit) {
             }
             if (data == null) item { Loading() } else if (shown.isEmpty()) item { Quiet("Nothing matches “$words”.", Modifier.padding(12.dp), 15f) }
         }
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             val by = message.shared?.author?.takeIf { message.text.isEmpty() } ?: if (message.mine) "You" else message.author?.first ?: "Former member"
             Quiet("$by: ${message.said}", Modifier.fillMaxWidth(), 13.5f)
             SoftField(note, "Add a note", Modifier.fillMaxWidth())
@@ -316,7 +316,7 @@ internal fun KeptSheet(channel: String?, onJump: ((String) -> Unit)?, onClosed: 
                 Empty(Icons.Pin, "Nothing pinned", "Hold a message and choose Pin to keep it at hand for everyone here.")
             }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 22.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 22.dp)) {
             if (data.waiting.isNotEmpty()) item("waiting") { Quiet("To be sent", Modifier.padding(top = 6.dp).semantics { heading() }, 13.5f) }
             items(data.waiting, key = { "waiting ${it.id}" }) { one ->
                 WaitingRow(one, where = true) {
@@ -467,7 +467,7 @@ internal fun WritersSheet(channel: String, writers: WhoWrites, onClosed: () -> U
         MainButton(
             "Save",
             { sending.send(Call.SetWriters(channel, everyone, if (everyone) emptyList() else people.toList()), "Saved") { close() } },
-            Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 22.dp),
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
             enabled = !sending.busy,
         )
     }
@@ -480,7 +480,7 @@ internal fun LinkSheet(link: Follow.Address, onClosed: () -> Unit) {
     val phone = LocalPhone.current
     val actions = LocalActions.current
     Sheet("Open this link?", onClosed) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp)) {
             Text("“${link.words}” leads to:", Modifier.padding(start = 2.dp), LoomisTheme.colors.text2, style = type(15f))
             Text(link.address, Modifier.padding(start = 2.dp, bottom = 8.dp), style = type(15.5f, Strong, line = 1.5f), maxLines = 6, overflow = TextOverflow.Ellipsis)
             MainButton("Open it", { close(); openLink(link.address, browser, actions) })

@@ -49,7 +49,7 @@ impl Write {
 
     /// Whether the actor may change `project`'s money: a finance member who is an admin or the
     /// project's lead.
-    async fn may_spend(&mut self, project: ProjectId) -> Result<(), MutationError> {
+    pub(super) async fn may_spend(&mut self, project: ProjectId) -> Result<(), MutationError> {
         let (actor, visibility) = self.in_project(project).await?;
         let target = Target {
             visibility,
@@ -63,7 +63,7 @@ impl Write {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn add_expense(
+    pub(super) async fn add_expense(
         &mut self,
         id: ExpenseId,
         project: ProjectId,
@@ -105,7 +105,7 @@ impl Write {
         self.expense_changed(record).await
     }
 
-    async fn update_expense(
+    pub(super) async fn update_expense(
         &mut self,
         id: ExpenseId,
         amount_minor: Option<i64>,

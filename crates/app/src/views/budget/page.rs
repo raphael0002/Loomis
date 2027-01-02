@@ -418,6 +418,17 @@ fn header(
     } else {
         "Hours"
     };
+    let subscriptions = shown.finance.is_some().then(|| {
+        ui::outlined(
+            "budget-subscriptions",
+            "Subscriptions",
+            &stops.subscriptions,
+            p,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_subscriptions(window, cx)))
+        .child(ui::icon(Icon::Reset, 14., page.tx))
+        .child(ui::words("Subscriptions"))
+    });
     let export = shown.finance.is_some().then(|| {
         ui::outlined("budget-export", "Export", &stops.export, p)
             .on_click(cx.listener(|this, _, _, cx| this.export_profit(cx)))
@@ -469,6 +480,7 @@ fn header(
                 .flex()
                 .items_center()
                 .gap(px(10.))
+                .children(subscriptions)
                 .children(export)
                 .children(edit),
         )

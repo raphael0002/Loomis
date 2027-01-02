@@ -57,6 +57,9 @@ import com.loomis.mobile.ui.model.Showing
 import com.loomis.mobile.ui.model.SprintTo
 import com.loomis.mobile.ui.model.SprintsData
 import com.loomis.mobile.ui.model.StatusTexts
+import com.loomis.mobile.ui.model.SubscriptionDraft
+import com.loomis.mobile.ui.model.SubscriptionState
+import com.loomis.mobile.ui.model.SubscriptionsData
 import com.loomis.mobile.ui.model.TaskData
 import com.loomis.mobile.ui.model.TaskGitData
 import com.loomis.mobile.ui.model.TaskKind
@@ -87,6 +90,8 @@ val LoomisJson = Json {
     classDiscriminator = "t"
     ignoreUnknownKeys = true
     explicitNulls = false
+    // A value of a newer Loomis counts as left out, so that it does not take all it came with away.
+    coerceInputValues = true
 }
 
 @Serializable
@@ -384,6 +389,25 @@ sealed interface Call {
     @Serializable
     @SerialName("RemoveExpense")
     data class RemoveExpense(val id: String) : Call
+
+    /** A new subscription of a project, or a change to the one with this [id], whose sheet [opened] with this: what was left alone stays as others made it since. */
+    @Serializable
+    @SerialName("SaveSubscription")
+    data class SaveSubscription(val project: String, val id: String? = null, val draft: SubscriptionDraft, val opened: SubscriptionDraft? = null) : Call
+
+    /** Pauses, resumes or cancels one. */
+    @Serializable
+    @SerialName("TurnSubscription")
+    data class TurnSubscription(val id: String, val state: SubscriptionState) : Call
+
+    @Serializable
+    @SerialName("ArchiveSubscription")
+    data class ArchiveSubscription(val id: String, val archived: Boolean) : Call
+
+    /** The renewal of [due] was paid: it becomes an expense of today, and the date moves on. */
+    @Serializable
+    @SerialName("RenewSubscription")
+    data class RenewSubscription(val id: String, val due: Int) : Call
 
     /** What an hour of someone costs and is billed at [from] a day on, in one project or in every one without its own. */
     @Serializable
@@ -903,6 +927,10 @@ sealed interface TaskChange {
 @Serializable
 data class Looked(val running: String, val newer: Event.Update?)
 
+/** The app file of a newer version, as the makers of Loomis signed it: one of another [size] or [sha256] is not it. */
+@Serializable
+data class NewerFile(val address: String, val size: Long, val sha256: String)
+
 @Serializable
 data class Reply(
     val error: String? = null,
@@ -993,6 +1021,11 @@ sealed interface Screen {
     @Serializable
     @SerialName("Budget")
     data class Budget(val id: String) : Screen
+
+    /** What a project pays for again and again, for who may see money. */
+    @Serializable
+    @SerialName("Subscriptions")
+    data class Subscriptions(val id: String) : Screen
 
     /** What an hour of everyone costs, for those who set it. */
     @Serializable
@@ -1149,6 +1182,7 @@ sealed interface Event {
     data class Documents(val data: DocumentsData) : Event
     data class Sprints(val data: SprintsData) : Event
     data class Budget(val data: BudgetData) : Event
+    data class Subscriptions(val data: SubscriptionsData) : Event
     data class Rates(val data: RatesData) : Event
     data class Insights(val data: InsightsData) : Event
     data class Settings(val data: SettingsData) : Event
@@ -1176,7 +1210,7 @@ sealed interface Event {
 
     /** A newer Loomis is out, on [page]. */
     @Serializable
-    data class Update(val version: String, val page: String, val file: String, val asks: Boolean) : Event
+    data class Update(val version: String, val page: String, val file: NewerFile?, val asks: Boolean) : Event
 
     companion object {
         /** The data sits beside the tag, so the tag picks the shape. Null for an event this app does not know. */
@@ -1200,6 +1234,7 @@ sealed interface Event {
                 "Documents" -> Documents(read(DocumentsData.serializer()))
                 "Sprints" -> Sprints(read(SprintsData.serializer()))
                 "Budget" -> Budget(read(BudgetData.serializer()))
+                "Subscriptions" -> Subscriptions(read(SubscriptionsData.serializer()))
                 "Rates" -> Rates(read(RatesData.serializer()))
                 "Insights" -> Insights(read(InsightsData.serializer()))
                 "Settings" -> Settings(read(SettingsData.serializer()))

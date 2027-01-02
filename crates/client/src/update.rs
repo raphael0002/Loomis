@@ -2,6 +2,7 @@
 //! workspace is sent. Only a file that one of the owner's keys signed is ever started; a build
 //! without keys, or a release without a signature, is only told about.
 use std::{
+    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -34,9 +35,26 @@ const KEY_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
-/// The signed file of a release, made by `.github/workflows/release.yml`.
-const SIGNED_FILE: &str = "Loomis-update.txt";
-const SIGNED_FIRST_LINE: &str = "loomis-update 1";
+/// A signed file of a release, made by `.github/workflows/release.yml`.
+#[derive(Clone, Copy)]
+struct Signed {
+    file: &'static str,
+    /// It keeps the file for one system from vouching for the app of another.
+    first_line: &'static str,
+    /// Whether it comes after the release itself.
+    late: bool,
+}
+
+const WINDOWS: Signed = Signed {
+    file: "Loomis-update.txt",
+    first_line: "loomis-update 1",
+    late: false,
+};
+const PHONE: Signed = Signed {
+    file: "Loomis-phone-update.txt",
+    first_line: "loomis-phone-update 1",
+    late: true,
+};
 const SIGNED_MAX: usize = 4 * 1024;
 /// No installer is this large; a wrong size must not fill the disk.
 const INSTALLER_MAX: u64 = 200 * 1024 * 1024;
@@ -50,12 +68,18 @@ pub enum UpdateError {
     Http(#[from] reqwest::Error),
     #[error("the answer was {0}")]
     Status(u16),
+    /// GitHub answers as if there were nothing where a repository is private.
+    #[error("the page with its versions is private or has moved, so nobody can look there")]
+    Hidden,
     /// This version is out, but not vouched for. No page is told: whoever replaced a release must
     /// not get people sent to it.
     #[error(
         "Loomis {0} is out, but it is not signed with a key this Loomis knows, so it was not used"
     )]
     Signature(Version),
+    /// Releases come out before their file for phones does.
+    #[error("Loomis {0} is out, but not for phones yet")]
+    NotYet(Version),
     #[error("the download is not the file that was signed, so it was deleted")]
     Changed,
     #[error("the update could not be saved or started: {0}")]
@@ -81,17 +105,39 @@ pub enum Way {
     Install(Installer),
 }
 
-/// An installer as one of the trusted keys signed it. Only `signed` makes one.
+/// An installer, or an app file for phones, as one of the trusted keys signed it. Only `signed`
+/// makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installer {
     version: Version,
     size: u64,
     sha256: [u8; 32],
+    /// The signed file itself: kept beside the download, it vouches for it at the next start.
+    signed: String,
 }
 
 impl Installer {
+    #[must_use]
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     fn name(&self) -> String {
         format!("Loomis-Setup-{}.exe", self.version)
+    }
+
+    /// In 64 small hexadecimal digits.
+    pub fn sha256(&self) -> String {
+        let mut text = String::with_capacity(64);
+        for byte in self.sha256 {
+            let _ = write!(text, "{byte:02x}");
+        }
+        text
     }
 }
 
@@ -111,6 +157,21 @@ pub fn keep_put_off(dir: &Path, version: Version) -> io::Result<()> {
     fs::write(dir.join(PUT_OFF), version.to_string())
 }
 
+/// Holds the version that was last put in place by itself.
+const TRIED: &str = "update-tried";
+
+/// Whether `version` may be put in place without asking: once, so that one which cannot be
+/// installed does not keep Loomis from opening. That is kept in the app's folder `dir`.
+pub fn first_try(dir: &Path, version: Version) -> bool {
+    was_tried(dir) != Some(version) && fs::write(dir.join(TRIED), version.to_string()).is_ok()
+}
+
+/// The version that `first_try` was last asked about.
+#[must_use]
+pub fn was_tried(dir: &Path) -> Option<Version> {
+    fs::read_to_string(dir.join(TRIED)).ok()?.parse().ok()
+}
+
 /// Whether to ask about `version` now, or it was put off not long ago.
 #[must_use]
 pub fn asks_now(version: Version, put_off: Option<(Version, SystemTime)>) -> bool {
@@ -124,6 +185,7 @@ pub struct Updates {
     http: reqwest::Client,
     releases: String,
     keys: Vec<[u8; 32]>,
+    signed: Signed,
     running: Version,
     /// Whether an installer brings the next version; else it is got by hand from its page.
     installs: bool,
@@ -149,9 +211,20 @@ impl Updates {
             http,
             releases: releases.to_owned(),
             keys: keys.split(',').filter_map(public_key).collect(),
+            signed: WINDOWS,
             running,
             installs: cfg!(windows),
         })
+    }
+
+    /// The same releases for Android phones, which fetch `phone_file` themselves.
+    #[must_use]
+    pub fn for_phones(self) -> Self {
+        Self {
+            signed: PHONE,
+            installs: true,
+            ..self
+        }
     }
 
     pub fn running(&self) -> Version {
@@ -175,7 +248,11 @@ impl Updates {
     pub async fn look(&self, server: &str) -> Result<Option<Update>, UpdateError> {
         // GitHub sends this address on to the newest release's page, which names it.
         let latest = self.http.head(format!("{}/latest", self.releases));
-        let page = answered(latest.send().await?)?.url().to_string();
+        let answer = latest.send().await?;
+        if answer.status() == StatusCode::NOT_FOUND {
+            return Err(UpdateError::Hidden);
+        }
+        let page = answered(answer)?.url().to_string();
         let tag = page
             .rsplit_once("/tag/v")
             .and_then(|(_, tag)| tag.parse().ok());
@@ -231,14 +308,18 @@ impl Updates {
         }
         let response = self
             .http
-            .get(self.file(version, SIGNED_FILE))
+            .get(self.file(version, self.signed.file))
             .send()
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(UpdateError::Signature(version));
+            return Err(if self.signed.late {
+                UpdateError::NotYet(version)
+            } else {
+                UpdateError::Signature(version)
+            });
         }
         let text = short(answered(response)?).await?.unwrap_or_default();
-        let signed = signed(&text, &self.keys)
+        let signed = signed(&text, &self.keys, self.signed.first_line)
             // The signed file of another release does not vouch for this one.
             .filter(|(_, installer)| installer.version == version)
             .ok_or(UpdateError::Signature(version))?;
@@ -249,21 +330,55 @@ impl Updates {
         format!("{}/download/v{version}/{name}", self.releases)
     }
 
-    /// Fetches `installer` into `folder` and returns where it is. What does not match the signature
-    /// is deleted; one that is there already is not fetched again. Others stay: one of them may be
-    /// started meanwhile (`clear_updates`). Only one fetch at a time may write there.
+    /// The newest installer that `fetch` left in `folder`, if it is still what was signed, newer
+    /// than this app and not `tried`. Asks nobody. Deletes those that are in place by now.
+    #[must_use]
+    pub fn waiting(&self, folder: &Path, tried: Option<Version>) -> Option<(Installer, PathBuf)> {
+        if !self.installs {
+            return None;
+        }
+        let vouched = |file: fs::DirEntry| {
+            let file = file.path();
+            let small =
+                file.extension()? == "txt" && file.metadata().ok()?.len() <= SIGNED_MAX as u64;
+            let text = small.then(|| fs::read(&file).ok()).flatten()?;
+            let (_, installer) = signed(&text, &self.keys, self.signed.first_line)?;
+            if installer.version <= self.running {
+                // What an installer that still ends holds on to, the next start deletes.
+                fs::remove_file(folder.join(installer.name())).ok();
+                return None;
+            }
+            Some(installer)
+        };
+        let found = fs::read_dir(folder).ok()?.flatten().filter_map(vouched);
+        let installer = found.max_by_key(|installer| installer.version)?;
+        if tried == Some(installer.version) {
+            return None;
+        }
+        let file = folder.join(installer.name());
+        verified(&file, &installer).ok()?;
+        Some((installer, file))
+    }
+
+    /// Fetches `installer` into `folder`, tells `done` how many bytes are here, and returns where
+    /// it is. What does not match the signature is deleted; one that is there already is not
+    /// fetched again. Others stay: one of them may be started meanwhile (`clear_updates`). Only
+    /// one fetch at a time may write there.
     pub async fn fetch(
         &self,
         installer: &Installer,
         folder: &Path,
+        done: impl Fn(u64) + Send + Sync,
     ) -> Result<PathBuf, UpdateError> {
         let whole = folder.join(installer.name());
+        let vouches = whole.with_extension("txt");
         if verify(&whole, installer).await.is_ok() {
+            fs::write(vouches, &installer.signed)?;
             return Ok(whole);
         }
         fs::create_dir_all(folder)?;
         let part = folder.join("download.part");
-        let got = match self.download(installer, &part).await {
+        let got = match self.download(installer, &part, done).await {
             Ok(()) => verify(&part, installer).await,
             Err(error) => Err(error),
         };
@@ -274,10 +389,16 @@ impl Updates {
             return Err(error);
         }
         fs::rename(&part, &whole)?;
+        fs::write(vouches, &installer.signed)?;
         Ok(whole)
     }
 
-    async fn download(&self, installer: &Installer, to: &Path) -> Result<(), UpdateError> {
+    async fn download(
+        &self,
+        installer: &Installer,
+        to: &Path,
+        done: impl Fn(u64) + Send + Sync,
+    ) -> Result<(), UpdateError> {
         let address = self.file(installer.version, &installer.name());
         let mut response = answered(self.http.get(address).send().await?)?;
         let mut file = File::create(to)?;
@@ -287,6 +408,7 @@ impl Updates {
                 .checked_sub(chunk.len() as u64)
                 .ok_or(UpdateError::Changed)?;
             file.write_all(&chunk)?;
+            done(installer.size - left);
         }
         apart(move || Ok(file.sync_all()?)).await
     }
@@ -298,12 +420,12 @@ fn is_installed(program: &Path) -> bool {
     cfg!(windows) && program.with_file_name("unins000.exe").exists()
 }
 
-/// Deletes what `fetch` left in `folder`, but for the file `kept`.
+/// Deletes what `fetch` left in `folder`, but for the installer `kept` and what vouches for it.
 pub fn clear_updates(folder: &Path, kept: Option<&Path>) -> io::Result<()> {
     if let Some(kept) = kept {
         for entry in fs::read_dir(folder)? {
             let file = entry?.path();
-            if file != kept {
+            if file.file_stem() != kept.file_stem() {
                 fs::remove_file(file)?;
             }
         }
@@ -315,8 +437,8 @@ pub fn clear_updates(folder: &Path, kept: Option<&Path>) -> io::Result<()> {
     }
 }
 
-/// Checks `file` once more and starts it. It waits for this app to close, installs without a
-/// window and opens Loomis again with `profile`, also when it could not install.
+/// Checks `file` once more and starts it. It waits for this app to close, shows how far it is, asks
+/// nothing and opens Loomis again with `profile`, also when it could not install.
 pub fn start_update(file: &Path, installer: &Installer, profile: &str) -> Result<(), UpdateError> {
     // Held until it runs: on Windows nobody can change the file while it is.
     let held = verified(file, installer).inspect_err(|error| {
@@ -326,6 +448,7 @@ pub fn start_update(file: &Path, installer: &Installer, profile: &str) -> Result
     })?;
     Command::new(file)
         .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .arg("/PROGRESS")
         .arg(format!("/REOPEN={profile}"))
         .spawn()?;
     drop(held);
@@ -378,11 +501,11 @@ fn verified(file: &Path, installer: &Installer) -> Result<File, UpdateError> {
 
 /// Reads a signed file: the server that version needs, and its installer. `None` unless one of
 /// `keys` signed everything above the last line, and it says all it must.
-fn signed(text: &[u8], keys: &[[u8; 32]]) -> Option<(Version, Installer)> {
-    let text = std::str::from_utf8(text).ok()?;
-    let (said, signature) = text.trim_end().rsplit_once("\nsignature ")?;
+fn signed(text: &[u8], keys: &[[u8; 32]], first_line: &str) -> Option<(Version, Installer)> {
+    let whole = std::str::from_utf8(text).ok()?;
+    let (said, signature) = whole.trim_end().rsplit_once("\nsignature ")?;
     // The line break before the last line is signed too.
-    let said = &text[..=said.len()];
+    let said = &whole[..=said.len()];
     let signature = STANDARD.decode(signature).ok()?;
     let by = |key: &[u8; 32]| {
         let key = UnparsedPublicKey::new(&ED25519, key);
@@ -392,7 +515,7 @@ fn signed(text: &[u8], keys: &[[u8; 32]]) -> Option<(Version, Installer)> {
         return None;
     }
     let mut lines = said.lines();
-    if lines.next() != Some(SIGNED_FIRST_LINE) {
+    if lines.next() != Some(first_line) {
         return None;
     }
     let mut value = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
@@ -404,6 +527,7 @@ fn signed(text: &[u8], keys: &[[u8; 32]]) -> Option<(Version, Installer)> {
         version,
         size,
         sha256,
+        signed: whole.to_owned(),
     };
     (size <= INSTALLER_MAX).then_some((needs, installer))
 }

@@ -43,6 +43,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -82,9 +83,9 @@ import com.loomis.mobile.ui.model.VoiceData
 import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ClockText
 import com.loomis.mobile.ui.parts.Film
+import com.loomis.mobile.ui.parts.GridSign
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
-import com.loomis.mobile.ui.parts.Letters
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
@@ -93,6 +94,8 @@ import com.loomis.mobile.ui.parts.OneLine
 import com.loomis.mobile.ui.parts.Phone
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Reel
+import com.loomis.mobile.ui.parts.Sheet
+import com.loomis.mobile.ui.parts.SignGrid
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.callClock
@@ -100,7 +103,6 @@ import com.loomis.mobile.ui.parts.elapsedSeconds
 import com.loomis.mobile.ui.parts.endOf
 import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.floats
-import com.loomis.mobile.ui.parts.initials
 import com.loomis.mobile.ui.parts.nowMs
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
@@ -112,6 +114,7 @@ import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.Night
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.SwipeGreen
 import com.loomis.mobile.ui.theme.type
@@ -159,30 +162,55 @@ internal fun CallPage() {
     val calls by loomis.calls.collectAsStateWithLifecycle()
     val voice = voices[call.channel]
     val rung = calls?.going.orEmpty().filter { ring -> ring.channel == call.channel && voice?.seats?.none { it.person.id == ring.person.id } != false }
-    val colors = LoomisTheme.colors
-    Column(Modifier.fillMaxSize().background(colors.ground).statusBarsPadding().navigationBarsPadding()) {
+    val phone = LocalPhone.current
+    DisposableEffect(phone) {
+        phone.lightBars(true)
+        onDispose { phone.lightBars(false) }
+    }
+    Night { Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.Down, "Back to Loomis", go::leaveCall, size = 26.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (call.direct) Icons.Phone else Icons.Sound, null, Modifier.size(17.dp), tint = colors.quiet)
-                    Text(call.name, Modifier.weight(1f, fill = false).semantics { heading() }, style = type(18f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(call.name, Modifier.semantics { heading() }, style = type(16.5f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (call.stage == Stage.In && !call.held && call.sinceMs != null) {
-                    ClockText(elapsedSeconds(call.sinceMs), type(13.5f, Medium, figures = true), color = colors.quiet, words = ::callClock)
+                    ClockText(elapsedSeconds(call.sinceMs), type(13.5f, Medium, figures = true), color = LoomisTheme.colors.quiet, words = ::callClock)
                 } else {
                     Quiet(call.state(), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, 13.5f)
                 }
             }
             IconAction(Icons.Chat, "Open the chat", { go.chat(call.channel) })
-            if (voice?.invite?.isNotEmpty() == true && call.stage != Stage.Over) IconAction(Icons.Invite, "Invite to the call", { go.open(Over.Invite(call.channel)) })
         }
         if (call.stage == Stage.Over) return@Column Ended(call)
         if (!voice?.about.isNullOrEmpty()) Quiet(voice.about, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), 14f)
         Asides(call, voice)
         Room(call, voice, rung, Modifier.weight(1f))
+        Talking(call, voice)
         Controls(call, voice)
-    }
+    } }
+}
+
+/** "Rohan is talking". */
+internal fun talkingText(who: List<String>): String = when (who.size) {
+    0 -> ""
+    1 -> "${who[0]} is talking"
+    else -> "${who.dropLast(1).joinToString()} and ${who.last()} are talking"
+}
+
+/** Who is heard right now. Its line stays, so that nothing jumps when somebody stops. */
+@Composable
+private fun Talking(call: OwnCall, voice: VoiceData?) {
+    val talking by LocalCalling.current.talking.collectAsStateWithLifecycle()
+    val who = voice?.seats.orEmpty().filter { !it.me && !it.muted && (talking[it.person.id] ?: 0) > 0 }.map { it.person.first }
+    // A screen reader hears them already.
+    Text(
+        talkingText(if (call.stage == Stage.In) who else emptyList()),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clearAndSetSemantics { },
+        LoomisTheme.colors.quiet,
+        style = type(13.5f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** Why it is over, and the way back in where there is one. */
@@ -303,7 +331,6 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
         onLarge()
     }
     val open = { if (!seat.me) go.open(Over.Someone(user, own?.channel)) }
-    val (fill, ink) = colors.avatar(seat.person.slot)
     val films by calling.films.collectAsStateWithLifecycle()
     // What only this person sees is not among the others yet.
     val film = films[Reel(user, Show.Camera)]?.takeIf { !seat.me || own?.shows?.camera == true }
@@ -313,8 +340,8 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
         Unit
     }
     Tile(
-        tall, wide, fill,
-        Modifier.border(ring, edge, Corners.Card)
+        tall, wide,
+        Modifier.border(ring, edge, Corners.Bar)
             .combinedClickable(onClickLabel = if (seat.me) null else "What you can do", onDoubleClick = resize, onLongClick = open, onClick = open)
             .clearAndSetSemantics {
                 contentDescription = label
@@ -327,17 +354,16 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
         large,
     ) {
         if (seat.me && film != null) FilmAction(Icons.CameraTurn, "Use the other camera", Modifier.align(Alignment.End).padding(end = 4.dp), turn) else Spacer(Modifier.height(SIGNS))
-        if (film == null) Letters(initials(seat.person.name), ink, fill, size = picture(tall), scale = 0.36f)
-        Row(Modifier.fillMaxWidth().heightIn(min = SIGNS).padding(horizontal = 12.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-            val name = if (seat.me) "You" else seat.person.first
-            if (film == null) {
-                Text(name, Modifier.weight(1f), ink, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            } else {
-                Box(Modifier.weight(1f)) { FilmName(name) }
-            }
-            if (user in weak) TileSign(Icons.Warning, colors.warn.text)
-            if (seat.soundOff || silenced) TileSign(Icons.SoundOff, colors.bad.text)
+        if (film == null) Avatar(seat.person, size = picture(tall), signed = false)
+        Row(
+            Modifier.align(Alignment.Start).padding(horizontal = 10.dp).background(Color.Black.copy(alpha = 0.5f), round(9)).padding(horizontal = 8.dp, vertical = 4.dp),
+            Arrangement.spacedBy(5.dp),
+            Alignment.CenterVertically,
+        ) {
             if (seat.muted) TileSign(Icons.MicOff, colors.bad.text)
+            if (seat.soundOff || silenced) TileSign(Icons.SoundOff, colors.bad.text)
+            if (user in weak) TileSign(Icons.Warning, colors.warn.text)
+            Text(if (seat.me) "You" else seat.person.first, Modifier.weight(1f, fill = false), Color.White, style = type(13f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -345,14 +371,13 @@ private fun SeatTile(seat: Seat, tall: Dp, wide: Dp, large: Boolean, onLarge: ()
 private val SIGNS = 30.dp
 
 @Composable
-private fun TileSign(icon: ImageVector, tint: Color) =
-    Box(Modifier.size(SIGNS).background(LoomisTheme.colors.ground, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(16.dp), tint = tint) }
+private fun TileSign(icon: ImageVector, tint: Color) = Icon(icon, null, Modifier.size(15.dp), tint = tint)
 
 private fun picture(tall: Dp): Dp = (tall * 0.4f).coerceIn(48.dp, 124.dp)
 
 @Composable
-private fun Tile(tall: Dp, wide: Dp, fill: Color, modifier: Modifier, film: Film? = null, whole: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
-    Box(Modifier.width(wide).clip(Corners.Card).background(if (film != null && whole) Color.Black else fill).then(modifier)) {
+private fun Tile(tall: Dp, wide: Dp, modifier: Modifier, film: Film? = null, whole: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    Box(Modifier.width(wide).clip(Corners.Bar).background(if (film != null && whole) Color.Black else LoomisTheme.colors.card).then(modifier)) {
         film?.Picture(whole, Modifier.matchParentSize())
         Column(Modifier.fillMaxWidth().heightIn(min = tall).padding(vertical = 10.dp), Arrangement.SpaceBetween, Alignment.CenterHorizontally, content)
     }
@@ -381,7 +406,7 @@ private fun RungTile(ring: Rings, tall: Dp, wide: Dp, direct: Boolean) {
         if (ring.againMs != null) delay(ring.againMs - nowMs())
         late = true
     }
-    Tile(tall, wide, LoomisTheme.colors.soft, Modifier) {
+    Tile(tall, wide, Modifier) {
         Spacer(Modifier.height(4.dp))
         Avatar(ring.person, if (waits) Modifier.pulses(ring.went == RingWent.Rings) else Modifier.alpha(0.6f), picture(tall), signed = false)
         Column(Modifier.padding(horizontal = 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -412,18 +437,15 @@ internal fun micTurn(call: OwnCall): () -> Unit {
     return { if (call.muted) phone.speak(calling, turn) else turn() }
 }
 
-/** Where the thumb is: microphone, camera, screen, sound and leave. */
+/** Where the thumb is: microphone, camera, sound, the rest, and leave. */
 @Composable
 private fun Controls(call: OwnCall, voice: VoiceData?) {
     val go = LocalGo.current
     val calling = LocalCalling.current
-    val actions = LocalActions.current
-    val phone = LocalPhone.current
     val haptics = LocalHaptics.current
-    val colors = LoomisTheme.colors
     val output by calling.sound.output.collectAsStateWithLifecycle()
-    val listens = voice?.maySpeak == false
-    val off = call.muted || listens
+    var more by rememberSaveable { mutableStateOf(false) }
+    val off = call.muted || voice?.maySpeak == false
     val deaf = call.soundOff || voice?.me?.soundOffBy != null
     val (sound, where) = when {
         deaf -> Icons.SoundOff to "Sound off"
@@ -431,30 +453,51 @@ private fun Controls(call: OwnCall, voice: VoiceData?) {
         output?.kind == OutputKind.Bluetooth || output?.kind == OutputKind.Headset -> Icons.Headphones to "Headset"
         else -> Icons.Sound to "Speaker"
     }
-    val bar = round(32)
-    Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp).floats(bar).background(colors.card, bar).border(1.dp, colors.line, bar)
-            .padding(horizontal = 6.dp, vertical = 12.dp),
-    ) {
-        Control(if (off) Icons.MicOff else Icons.Mic, if (off) "Muted" else "Mute", if (off) "Turn the microphone on" else "Mute", on = off, onClick = micTurn(call))
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 18.dp), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+        Control(if (off) Icons.MicOff else Icons.Mic, if (off) "Muted" else "Mute", if (off) "Turn the microphone on" else "Mute", lit = off, onClick = micTurn(call))
         if (voice?.mayShow == true) {
             val seen = Show.Camera in call.shows
-            val shares = Show.Screen in call.shows
             Control(if (seen) Icons.Camera else Icons.CameraOff, "Camera", if (seen) "Turn the camera off" else "Turn the camera on", lit = seen, onClick = cameraTurn(call))
-            Control(Icons.Screen, if (shares) "Sharing" else "Share", if (shares) "Stop sharing your screen" else "Share your screen", lit = shares) {
-                if (shares) {
-                    haptics.toggle(false)
-                    calling.hide(Show.Screen)
-                } else {
-                    phone.screen { yes -> if (yes) calling.start(Show.Screen, actions::refuse) }
-                }
-            }
         }
-        Control(sound, where, "Sound: $where. Change", on = deaf) { go.open(Over.Outputs) }
-        Control(Icons.Phone, "Leave", "Leave the call", fill = BadgeRed, ink = Color.White, turn = 135f, label = colors.text2) {
+        Control(sound, where, "Sound: $where. Change", lit = deaf) { go.open(Over.Outputs) }
+        Control(Icons.More, "More", "More for this call", lit = Show.Screen in call.shows) { more = true }
+        Control(Icons.Phone, "Leave", "Leave the call", fill = BadgeRed, turn = 135f) {
             haptics.reject()
             calling.leave()
         }
+    }
+    if (more) MoreSheet(call, voice) { more = false }
+}
+
+/** What is not needed all the time in a call. */
+@Composable
+private fun MoreSheet(call: OwnCall, voice: VoiceData?, onClosed: () -> Unit) {
+    val go = LocalGo.current
+    val calling = LocalCalling.current
+    val actions = LocalActions.current
+    val phone = LocalPhone.current
+    val haptics = LocalHaptics.current
+    Sheet("Call options", onClosed) { close ->
+        val sign = { icon: ImageVector, name: String, lit: Boolean, act: () -> Unit -> GridSign(icon, name, lit = lit) { close(); act() } }
+        val shares = Show.Screen in call.shows
+        val share = sign(Icons.Screen, if (shares) "Stop sharing" else "Share screen", shares) {
+            if (shares) {
+                haptics.toggle(false)
+                calling.hide(Show.Screen)
+            } else {
+                phone.screen { yes -> if (yes) calling.start(Show.Screen, actions::refuse) }
+            }
+        }
+        val turn = sign(Icons.CameraTurn, "Flip camera", false) { calling.look(!call.front)?.let(actions::refuse) }
+        SignGrid(
+            listOfNotNull(
+                share.takeIf { voice?.mayShow == true },
+                turn.takeIf { Show.Camera in call.shows },
+                sign(Icons.Chat, "Chat", false) { go.chat(call.channel) },
+                sign(Icons.Invite, "Invite", false) { go.open(Over.Invite(call.channel)) }.takeIf { voice?.invite?.isNotEmpty() == true },
+            ),
+            Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        )
     }
 }
 
@@ -463,21 +506,17 @@ private fun RowScope.Control(
     icon: ImageVector,
     text: String,
     says: String,
-    on: Boolean = false,
-    // The others see something of this person.
     lit: Boolean = false,
-    fill: Color = if (on) LoomisTheme.colors.bad.fill else if (lit) LoomisTheme.colors.ownBubble else LoomisTheme.colors.track,
-    ink: Color = if (on) LoomisTheme.colors.bad.text else if (lit) Color.White else LoomisTheme.colors.text,
+    fill: Color = if (lit) Color.White else Color.White.copy(alpha = 0.13f),
     turn: Float = 0f,
-    label: Color = LoomisTheme.colors.text2,
     onClick: () -> Unit,
 ) = Column(
-    Modifier.weight(1f).press(onClick, Corners.Card).semantics { contentDescription = says },
-    Arrangement.spacedBy(6.dp),
+    Modifier.weight(1f, fill = false).widthIn(min = 64.dp, max = 96.dp).press(onClick, Corners.Card).semantics { contentDescription = says },
+    Arrangement.spacedBy(7.dp),
     Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.size(56.dp).background(fill, CircleShape), Alignment.Center) { Icon(icon, null, Modifier.size(25.dp).rotate(turn), tint = ink) }
-    OneLine(text, Modifier.fillMaxWidth().clearAndSetSemantics { }, type(12.5f, Medium).copy(textAlign = TextAlign.Center), label)
+    Box(Modifier.size(56.dp).background(fill, Corners.Column), Alignment.Center) { Icon(icon, null, Modifier.size(24.dp).rotate(turn), tint = if (lit) LoomisTheme.colors.ground else Color.White) }
+    OneLine(text, Modifier.clearAndSetSemantics { }, type(12.5f, Medium).copy(textAlign = TextAlign.Center), Color.White)
 }
 
 /** The call, over every other page. */

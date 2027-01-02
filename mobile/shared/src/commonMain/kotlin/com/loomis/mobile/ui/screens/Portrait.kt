@@ -39,8 +39,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -65,10 +65,10 @@ import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.type
-import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** This person's picture, or what stands for the [workspace]: chosen, cut, or taken away. */
 @Composable
@@ -97,7 +97,7 @@ internal fun PortraitSheet(workspace: Boolean, onClosed: () -> Unit) {
                 if (workspace) WorkspaceMark(session.mark, size = 104.dp) else Avatar(session.me, size = 104.dp, signed = false)
             }
             SheetRow("Choose a picture", mark = { Icon(Icons.Plus, null) }) { phone.picture(open) }
-            SheetRow("Take a photo", mark = { Icon(Icons.Camera, null) }) { phone.photo(open) }
+            SheetRow("Take a photo", mark = { Icon(Icons.Photo, null) }) { phone.photo(open) }
             if (workspace) {
                 Shapes(session.mark.look.takeIf { session.mark.picture == null }) { look ->
                     actions.send(Call.SetLook(look), "Shape changed")
@@ -174,7 +174,7 @@ internal fun CropSheet(picture: ImageBitmap, verb: String, corner: Float?, onClo
     val zoom = rememberSliderState(1f, 0, 1f..ZOOM_MOST)
     SideEffect { zoom.value = cut.zoom }
     Sheet("Place your picture", onClosed) { close ->
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Text("Drag to move it, pinch to zoom.", color = LoomisTheme.colors.text2, style = type(14.5f), textAlign = TextAlign.Center)
             Canvas(
                 // On a low screen it gives way to the buttons.

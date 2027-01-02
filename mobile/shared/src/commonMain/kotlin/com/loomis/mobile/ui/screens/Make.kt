@@ -3,11 +3,15 @@ package com.loomis.mobile.ui.screens
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -18,12 +22,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Priority
-import com.loomis.mobile.ui.parts.Avatar
 import com.loomis.mobile.ui.parts.ChipButton
 import com.loomis.mobile.ui.parts.DaySheet
 import com.loomis.mobile.ui.parts.Draft
@@ -32,15 +39,16 @@ import com.loomis.mobile.ui.parts.FactSign
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.FieldPicker
 import com.loomis.mobile.ui.parts.Form
+import com.loomis.mobile.ui.parts.Group
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Loading
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Panel
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.PriorityBars
 import com.loomis.mobile.ui.parts.ProjectMark
 import com.loomis.mobile.ui.parts.Quiet
@@ -49,13 +57,15 @@ import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.StatusMark
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.dueAt
+import com.loomis.mobile.ui.parts.first
 import com.loomis.mobile.ui.parts.hm
 import com.loomis.mobile.ui.parts.label
 import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.parts.target
+import com.loomis.mobile.ui.parts.weekday
 import com.loomis.mobile.ui.theme.LocalHaptics
+import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
 import kotlin.math.min
@@ -98,7 +108,7 @@ internal fun MakeSheet(time: Boolean, task: MutableState<TaskDraft>, spent: Muta
         spent.value = spent.value.copy(day = null)
         onClosed()
     }) { close ->
-        if (tracks) Segments(listOf(false to "Task", true to "Time"), timed, { asked = it }, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp))
+        if (tracks) Segments(listOf(false to "Task", true to "Time"), timed, { asked = it }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp))
         if (timed) LogTime(spent, close) else NewTask(task, close)
     }
 }
@@ -118,7 +128,7 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     var making by rememberSaveable { mutableStateOf(false) }
     val offer = data ?: return Loading()
     val chosen = offer.projects.find { it.project.id == draft.project } ?: offer.projects.firstOrNull()
-        ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), 15f)
+        ?: return Quiet("There is no project you may add tasks to. Ask for a role that may, or make a project first.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), 15f)
     val options = chosen.options
     val fields = draft.fields
     // Someone from another project is nobody in this one.
@@ -152,17 +162,29 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     Form({
         MainButton("Add task", ::create, enabled = !sending.busy)
     }) {
-        Plain(draft.title, { draft = draft.copy(title = it) }, "What needs doing?", type(22f, Medium, -0.02f), Modifier.padding(vertical = 4.dp), onDone = ::create)
-        Plain(draft.details, { draft = draft.copy(details = it) }, "Add details", type(16f), Modifier.soft())
-        Panel(null) {
-            val state = options.states.find { it.id == fields.state } ?: options.states.firstOrNull()
-            FactRow("Project", chosen.project.name, if (offer.projects.size > 1) ({ placing = true }) else null) { ProjectMark(chosen.project) }
-            FactRow("Assignee", options.people.find { it.id == who }?.let { if (it.id == session.me.id) "Me" else it.name } ?: "Nobody", { field = Field.Assignee }) { Avatar(options.people.find { it.id == who }, size = 24.dp) }
-            if (options.canPlan) FactRow("Due", fields.due?.let { dueAt(it, fields.dueMinute, here) } ?: "No date", { field = Field.Due }) { FactSign(Icons.Calendar) }
-            FactRow("Priority", fields.priority.label, { field = Field.Priority }) { PriorityBars(fields.priority) }
-            if (state != null) FactRow("Status", state.name, { field = Field.Status }) { StatusMark(state) }
-            FactRow("Labels", options.labels.filter { it.id in fields.labels }.joinToString { it.name }.ifEmpty { "None" }, { field = Field.Labels }) { FactSign(Icons.Tag) }
+        Named("Title", draft.title, { draft = draft.copy(title = it) }, "What needs to be done?", onDone = ::create)
+        val state = options.states.find { it.id == fields.state } ?: options.states.firstOrNull()
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Project", chosen.project.name, { placing = true }.takeIf { offer.projects.size > 1 }) { ProjectMark(chosen.project) }
+            if (state != null) Choice("Status", state.name, { field = Field.Status }) { StatusMark(state, size = 16.dp) }
+            Choice("Priority", fields.priority.label, { field = Field.Priority }) { PriorityBars(fields.priority) }
+            val tags = options.labels.filter { it.id in fields.labels }.joinToString { it.name }
+            Choice(if (tags.isEmpty()) "Add" else "Labels", tags.ifEmpty { "Labels" }, { field = Field.Labels }) { Icon(Icons.Tag, null, Modifier.size(16.dp)) }
         }
+        if (options.canPlan) Group("Due") {
+            val days = dueDays(today)
+            days.forEach { (day, name) -> ChipButton(name, fields.due == day && fields.dueMinute == null, { set(fields.copy(due = day, dueMinute = null)) }) }
+            val other = fields.due?.takeIf { day -> fields.dueMinute != null || days.none { it.first == day } }
+            ChipButton(other?.let { dueAt(it, fields.dueMinute, here) } ?: "Another day", other != null, { field = Field.Due }, icon = Icons.Calendar)
+        }
+        Group("Assign") {
+            val near = listOfNotNull(options.people.find { it.id == session.me.id }) + options.people.filter { it.id != session.me.id }
+            val shown = near.take(5).let { some -> if (who == null || some.any { it.id == who }) some else some + near.filter { it.id == who } }
+            ChipButton("Nobody", who == null, { set(fields.copy(assignee = null)) })
+            shown.forEach { one -> ChipButton(if (one.id == session.me.id) "You" else one.first, who == one.id, { set(fields.copy(assignee = one.id)) }) }
+            if (near.size > shown.size) ChipButton("More", false, { field = Field.Assignee }, icon = Icons.Invite)
+        }
+        Named("Details", draft.details, { draft = draft.copy(details = it) }, "Anything that helps")
     }
     if (placing) {
         Picker("Which project?", offer.projects.map { (project) -> Option(project.id, project.name) { ProjectMark(project) } }, setOf(chosen.project.id), {
@@ -171,6 +193,23 @@ private fun ColumnScope.NewTask(kept: MutableState<TaskDraft>, close: () -> Unit
     }
     if (making) return NewLabelSheet(chosen.project.id, options.labels.size, { set(fields.copy(labels = fields.labels + it)) }) { making = false }
     field?.let { FieldPicker(it, options, today, fields, ::set, { making = true }) { field = null } }
+}
+
+/** The days a task is mostly due on, none first. */
+internal fun dueDays(today: Int): List<Pair<Int?, String>> {
+    val monday = today + 7 - weekday(today)
+    return listOf(null to "No date", today to "Today", today + 1 to "Tomorrow", monday to "Monday", today + 7 to "In a week").distinctBy { it.first }
+}
+
+/** What a new task has, and the way to change it, when there is one. */
+@Composable
+private fun Choice(name: String, value: String, onClick: (() -> Unit)?, mark: @Composable () -> Unit) {
+    val said = "$name, $value"
+    if (onClick != null) return ChipButton(value, false, onClick, Modifier.semantics { contentDescription = said }, mark = mark)
+    Row(Modifier.clearAndSetSemantics { contentDescription = said }.heightIn(min = 48.dp).padding(start = 2.dp, end = 6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        mark()
+        Text(value, color = LoomisTheme.colors.text2, style = type(13.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable
@@ -218,13 +257,7 @@ private fun ColumnScope.LogTime(kept: MutableState<TimeDraft>, close: () -> Unit
                 FactRow("Day", pastDay(day, here.today), { dating = true }) { FactSign(Icons.Calendar) }
             }
         }
-        Plain(
-            draft.note,
-            { draft = draft.copy(note = it) },
-            "Add a note",
-            type(16f),
-            Modifier.soft(),
-        )
+        Named("Note", draft.note, { draft = draft.copy(note = it) }, "What did you do?")
     }
     if (choosing) {
         Picker("Which task?", tasks.map { Option(it.id, it.title, "${it.key}, ${it.project.name}") { ProjectMark(it.project) } }, setOfNotNull(task?.id), { draft = draft.copy(task = it) }, { choosing = false })

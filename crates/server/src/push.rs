@@ -116,7 +116,11 @@ pub(crate) fn queues() -> (Phones, [mpsc::Receiver<News>; 2]) {
 pub(crate) const fn may_ring(row: &Row) -> bool {
     matches!(
         row,
-        Row::Notification(_) | Row::ChatNotice(_) | Row::WeekNotice(_) | Row::Message(_)
+        Row::Notification(_)
+            | Row::ChatNotice(_)
+            | Row::WeekNotice(_)
+            | Row::RenewalNotice(_)
+            | Row::Message(_)
     )
 }
 
@@ -444,6 +448,7 @@ async fn pushes(
             Row::Notification(row) if !row.read => (row.id.as_uuid(), row.created_ms),
             Row::ChatNotice(row) if !row.read => (row.id.as_uuid(), row.created_ms),
             Row::WeekNotice(row) if !row.read => (row.id.as_uuid(), row.created_ms),
+            Row::RenewalNotice(row) if !row.read => (row.id.as_uuid(), row.created_ms),
             Row::Message(row) if new_to_channel(row) => (row.id.as_uuid(), row.created_ms),
             _ => continue,
         };
@@ -600,6 +605,14 @@ async fn ring(tx: &mut Tx, row: &Row) -> Result<Option<Ring>, DbError> {
             data.insert("user", row.owner.to_string());
             data.insert("week", row.week_start.days().to_string());
             (vec![row.user], Some(row.actor))
+        }
+        // Neither its name nor what it costs: both are for finance members only.
+        Row::RenewalNotice(row) => {
+            data.insert("kind", "renewal".into());
+            data.insert("project", row.project.to_string());
+            data.insert("subscription", row.subscription.to_string());
+            data.insert("day", row.due.days().to_string());
+            (vec![row.user], None)
         }
         Row::Message(row) => {
             data.insert("kind", "message".into());

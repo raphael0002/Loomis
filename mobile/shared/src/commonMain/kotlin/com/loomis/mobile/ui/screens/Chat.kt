@@ -2,6 +2,7 @@ package com.loomis.mobile.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -64,9 +66,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Extra
 import com.loomis.mobile.core.Screen
@@ -89,6 +88,7 @@ import com.loomis.mobile.ui.parts.Actions
 import com.loomis.mobile.ui.parts.Confirm
 import com.loomis.mobile.ui.parts.EmojiSheet
 import com.loomis.mobile.ui.parts.FocusOnce
+import com.loomis.mobile.ui.parts.GridSign
 import com.loomis.mobile.ui.parts.Here
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
@@ -98,16 +98,17 @@ import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.LocalPrefs
 import com.loomis.mobile.ui.parts.Picked
+import com.loomis.mobile.ui.parts.PicturedText
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
-import com.loomis.mobile.ui.parts.SheetRow
-import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.SignGrid
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Waiting
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.WriteBar
 import com.loomis.mobile.ui.parts.among
+import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.dayOf
 import com.loomis.mobile.ui.parts.first
@@ -115,13 +116,17 @@ import com.loomis.mobile.ui.parts.floats
 import com.loomis.mobile.ui.parts.inside
 import com.loomis.mobile.ui.parts.jsonSaver
 import com.loomis.mobile.ui.parts.line
+import com.loomis.mobile.ui.parts.mark
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
 import com.loomis.mobile.ui.parts.nowMs
+import com.loomis.mobile.ui.parts.overline
 import com.loomis.mobile.ui.parts.pastDay
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
 import com.loomis.mobile.ui.parts.rememberOnce
+import com.loomis.mobile.ui.parts.tap
+import com.loomis.mobile.ui.parts.underline
 import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LocalReducedMotion
@@ -139,7 +144,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
-import com.loomis.mobile.ui.parts.PicturedText
 
 /** The same person within this time stands under one name. */
 private const val GROUPED_MS = 7 * 60_000L
@@ -318,6 +322,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
     var held by rememberSaveable { mutableStateOf(false) }
     var went by rememberSaveable { mutableStateOf(false) }
     val write = remember { mutableStateOf(false) }
+    var marks by rememberSaveable { mutableStateOf(false) }
     val sending = rememberOnce()
     val tape = LocalVoices.current.tape(channel, thread)
     val grip = remember { Hold() }
@@ -472,6 +477,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
 
     /** Asks when to send what is written: only words can wait. */
     fun askLater() {
+        if (words.text.isBlank()) return actions.refuse("Write something first. Then choose when it goes.")
         if (data?.shout != null && shoutIn(words.text.toString()) != null) return actions.refuse("@everyone and @here only work in a message sent now.")
         if (about != null || linked?.let { it.second in words.text } == true) return actions.refuse("Only words can wait. Take off the task or the reply first.")
         haptics.dragStart()
@@ -611,11 +617,10 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
     } }
 
-    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = changed()) { stopEdit(go::back) }
+    AsksFirst(changed(), ::stopEdit)
     Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground).imePadding()) {
         PageHead(line = true, onBack = { stopEdit(go::back) }, end = {
             if (thread == null && data != null) {
-                if (data.pins > 0) PinsButton(data.pins) { sheets.show(ChatOver.Pins) }
                 if (data.chat.calls) CallButton(data.chat)
                 IconAction(if (data.chat.quiet) Icons.Mute else Icons.More, if (data.chat.quiet) "More about this chat, muted" else "More about this chat", { sheets.show(ChatOver.Bell) }, size = 22.dp)
             }
@@ -623,6 +628,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             if (data != null) Head(data.chat, thread != null, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
         }
         OfflineBanner()
+        if (thread == null && data != null && data.pins > 0) PinBar(data) { sheets.show(ChatOver.Pins) }
         Box(Modifier.weight(1f)) {
             if (data == null || (!data.loaded && data.messages.isEmpty())) {
                 Loading()
@@ -634,7 +640,7 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
         }
         data?.going?.forEach { file ->
             key(file.id) {
-                GoingRow(file, Modifier.padding(start = 20.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
+                GoingRow(file, Modifier.padding(start = 16.dp, end = 10.dp), { actions.send(Call.RetryFile(file.id)) }) { sheets.show(ChatOver.DropFile(file)) }
             }
         }
         if (data?.canPost == false) {
@@ -642,59 +648,62 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
             Quiet(why, Modifier.navigationBarsPadding().padding(20.dp))
             return@Column
         }
-        Suggestions(words, data, { picked = picked + it.id }) { linked = it.id to it.key }
-        if (!edits) Slashes(words, ::means, ::slash)
-        about?.let { id ->
-            val message = data?.messages?.find { it.id == id } ?: data?.root?.takeIf { it.id == id }
-            val who = message?.author?.first
-            AboutBar(
-                if (edits) "Edit your message" else if (message?.mine == true) "Replying to yourself" else if (who != null) "Replying to $who" else "Replying to a message",
-                message?.said.orEmpty(),
-                if (edits) "Stop editing" else "Cancel reply",
-                end = {
-                    if (!edits && message?.mine == false) {
-                        TellSwitch(who ?: "them", !quiet) {
-                            quiet = !quiet
-                            prefs.quiet = quiet
-                            haptics.toggle(!quiet)
+        Column(Modifier.background(LoomisTheme.colors.bar).overline()) {
+            Suggestions(words, data, { picked = picked + it.id }) { linked = it.id to it.key }
+            if (!edits) Slashes(words, ::means, ::slash)
+            about?.let { id ->
+                val message = data?.messages?.find { it.id == id } ?: data?.root?.takeIf { it.id == id }
+                val who = message?.author?.first
+                AboutBar(
+                    if (edits) "Edit your message" else if (message?.mine == true) "Replying to yourself" else if (who != null) "Replying to $who" else "Replying to a message",
+                    message?.said.orEmpty(),
+                    if (edits) "Stop editing" else "Cancel reply",
+                    end = {
+                        if (!edits && message?.mine == false) {
+                            TellSwitch(who ?: "them", !quiet) {
+                                quiet = !quiet
+                                prefs.quiet = quiet
+                                haptics.toggle(!quiet)
+                            }
+                        }
+                    },
+                ) { if (edits) stopEdit() else about = null }
+            }
+            if (data != null && data.waiting > 0) WaitingLine(data.waiting) { sheets.show(ChatOver.Waiting) }
+            if (marks) Marks(words, { insert("@") }, { sheets.show(ChatOver.Smile) }, if (edits) null else ::askLater)
+            val name = data?.chat?.let { it.person?.first ?: it.name }.orEmpty()
+            WriteBar(
+                words,
+                if (thread != null) "Reply in the thread" else "Message $name",
+                !sending.busy,
+                { send() },
+                Modifier.padding(start = 6.dp, top = 8.dp, end = 10.dp),
+                focus,
+                gap = 2.dp,
+                onLater = if (edits) null else ::askLater,
+                // Behind a message being changed a recording waits.
+                instead = if (tape.on && !edits) {
+                    { TapeBar(tape, grip) }
+                } else {
+                    null
+                },
+                end = if (edits) {
+                    null
+                } else {
+                    {
+                        TapeButton(tape, grip) { sent ->
+                            val message = about
+                            tape.send(channel, thread, message, message != null && quiet) {
+                                if (about == message) about = null
+                                sent()
+                            }
                         }
                     }
                 },
-            ) { if (edits) stopEdit() else about = null }
-        }
-        if (data != null && data.waiting > 0) WaitingLine(data.waiting) { sheets.show(ChatOver.Waiting) }
-        val name = data?.chat?.let { it.person?.first ?: it.name }.orEmpty()
-        WriteBar(
-            words,
-            if (thread != null) "Reply" else "Message $name",
-            !sending.busy,
-            { send() },
-            Modifier.padding(start = 6.dp, top = 8.dp, end = 10.dp),
-            focus,
-            gap = 2.dp,
-            onLater = if (edits) null else ::askLater,
-            // Behind a message being changed a recording waits.
-            instead = if (tape.on && !edits) {
-                { TapeBar(tape, grip) }
-            } else {
-                null
-            },
-            end = if (edits) {
-                null
-            } else {
-                {
-                    TapeButton(tape, grip) { sent ->
-                        val message = about
-                        tape.send(channel, thread, message, message != null && quiet) {
-                            if (about == message) about = null
-                            sent()
-                        }
-                    }
-                }
-            },
-        ) {
-            IconAction(Icons.Attach, "Attach", { sheets.show(ChatOver.Attach) }, size = 25.dp)
-            IconAction(Icons.Smile, "Emoji", { sheets.show(ChatOver.Smile) }, size = 24.dp)
+                inside = {
+                    IconAction(Icons.Letter, if (marks) "Hide text formatting" else "Text formatting", { marks = !marks }, size = 18.dp, tint = if (marks) LoomisTheme.colors.link else LoomisTheme.colors.quiet)
+                },
+            ) { IconAction(Icons.Attach, "Add a file, poll, task or more", { sheets.show(ChatOver.Attach) }, size = 25.dp) }
         }
     }
 
@@ -731,19 +740,20 @@ internal fun ChatPage(channel: String, thread: String?, at: String?, jump: Strin
                 sheets::closed,
             )
             is ChatOver.StopEdit -> Confirm("Discard your change?", "The message stays as it was, and what you wrote is lost.", "Discard", { resume(); sheet.then() }, sheets::closed, no = "Keep writing")
-            ChatOver.Attach -> Sheet("Add to message", sheets::closed) { close ->
-                val after = { act: () -> Unit -> { close(); act() } }
-                SheetRows {
-                    SheetRow("Take a photo", onClick = after { phone.photo(::upload) })
-                    SheetRow("Choose photos", onClick = after { phone.media(::upload) })
-                    SheetRow("Choose files", onClick = after { phone.files(::upload) })
-                    SheetRow("Link a task", onClick = after { insert("#") })
-                    SheetRow("Mention someone", onClick = after { insert("@") })
-                    SheetRow("Ask with a poll") {
-                        close()
-                        sheets.show(ChatOver.Poll)
-                    }
-                }
+            ChatOver.Attach -> Sheet("Add to the message", sheets::closed) { close ->
+                val sign = { icon: ImageVector, name: String, act: () -> Unit -> GridSign(icon, name) { close(); act() } }
+                SignGrid(
+                    listOf(
+                        sign(Icons.Photo, "Camera") { phone.photo(::upload) },
+                        sign(Icons.Picture, "Photos") { phone.media(::upload) },
+                        sign(Icons.File, "Files") { phone.files(::upload) },
+                        sign(Icons.Poll, "Poll") { sheets.show(ChatOver.Poll) },
+                        sign(Icons.Tasks, "Link a task") { insert("#") },
+                        sign(Icons.AddStep, "New task") { go.open(Over.Make(time = false)) },
+                        sign(Icons.At, "Mention") { insert("@") },
+                    ),
+                    Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                )
             }
             ChatOver.Bell -> if (data != null) BellSheet(data.chat, data.writers, data.chosen, { sheets.show(ChatOver.Writers) }, sheets::closed)
             ChatOver.Writers -> data?.writers?.let { WritersSheet(channel, it, sheets::closed) }
@@ -801,14 +811,44 @@ private fun TellSwitch(who: String, on: Boolean, onClick: () -> Unit) {
     ) { Text(if (on) "@ On" else "@ Off", Modifier.clearAndSetSemantics { }, if (on) colors.info.text else colors.quiet, style = type(13.5f, Strong), maxLines = 1) }
 }
 
+/** What was pinned last, and the way to all of it. */
 @Composable
-private fun PinsButton(pins: Int, onClick: () -> Unit) = Row(
-    Modifier.press(onClick, CircleShape).semantics { contentDescription = count(pins, "pinned message") }.heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 8.dp),
-    Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+private fun PinBar(data: ChatData, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().tap(onClick).semantics { contentDescription = count(data.pins, "pinned message") }.underline().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+    Arrangement.spacedBy(10.dp),
     Alignment.CenterVertically,
 ) {
-    Icon(Icons.Pin, null, Modifier.size(21.dp))
-    Text("$pins", Modifier.clearAndSetSemantics { }, style = type(13.5f, Strong))
+    Icon(Icons.Pin, null, Modifier.size(17.dp), tint = LoomisTheme.colors.link)
+    val last = data.pin?.ifBlank { null } ?: "Pinned messages"
+    Text(last, Modifier.weight(1f).clearAndSetSemantics { }, style = type(14f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (data.pins > 1) Quiet("${data.pins}", Modifier.clearAndSetSemantics { }, 13f)
+}
+
+/** Above the first message: whose chat it is, or what the channel is for. */
+@Composable
+private fun Start(chat: Chat) = Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 28.dp, bottom = 10.dp)) {
+    if (chat.kind == ChannelKind.Direct) Box(Modifier.padding(bottom = 14.dp)) { ChatMark(chat, 76.dp) }
+    Text(chat.name, style = type(25f, Strong, -0.03f, 1.2f))
+    val about = when {
+        chat.topic.isNotEmpty() -> chat.topic
+        chat.person != null -> "This is the start of your messages with ${chat.person.first}."
+        else -> "This is the start of ${chat.name}."
+    }
+    Quiet(about, Modifier.padding(top = 4.dp), 15f)
+}
+
+/** What can be done to the words being written, and what goes between them. */
+@Composable
+private fun Marks(words: TextFieldState, onMention: () -> Unit, onEmoji: () -> Unit, onLater: (() -> Unit)?) = Row(Modifier.arrives().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
+    val sign = @Composable { icon: ImageVector, name: String, act: () -> Unit -> IconAction(icon, name, act, size = 19.dp, tint = LoomisTheme.colors.text2) }
+    sign(Icons.Bold, "Bold") { words.mark("**") }
+    sign(Icons.Italic, "Italic") { words.mark("*") }
+    sign(Icons.Struck, "Strike through") { words.mark("~~") }
+    sign(Icons.Code, "Code") { words.mark("`") }
+    sign(Icons.Hidden, "Hide until pressed") { words.mark("||") }
+    sign(Icons.At, "Mention someone", onMention)
+    sign(Icons.Smile, "Emoji", onEmoji)
+    if (onLater != null) sign(Icons.Clock, "Send later", onLater)
 }
 
 /** Calls the person, or shows who is in the call and the way in. */
@@ -839,7 +879,7 @@ private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
         else -> null
     }
     val about = when {
-        answers -> chat.name
+        answers -> "in ${chat.name}"
         chat.status != null -> chat.status.line(LocalHere.current)
         chat.kind == ChannelKind.Client -> "Shared with a client"
         chat.kind == ChannelKind.Private -> "${count(chat.people, "member")}, private"
@@ -851,7 +891,7 @@ private fun Head(chat: Chat, answers: Boolean, modifier: Modifier) {
         Arrangement.spacedBy(11.dp),
         Alignment.CenterVertically,
     ) {
-        if (!answers) ChatMark(chat, 36.dp)
+        if (!answers && chat.kind == ChannelKind.Direct) ChatMark(chat, 36.dp)
         Column {
             Text(
                 if (answers) "Thread" else chat.name,
@@ -882,7 +922,7 @@ private fun Messages(data: ChatData, finder: Finder, news: News?, talk: Talk, mo
                 val who = data.typing.map { it.substringBefore(' ') }
                 val text = if (who.size == 1) "${who[0]} is typing" else "${who.dropLast(1).joinToString()} and ${who.last()} are typing"
                 Row(
-                    Modifier.padding(start = 46.dp, top = 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    Modifier.padding(start = 42.dp, top = 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                     Arrangement.spacedBy(9.dp),
                     Alignment.CenterVertically,
                 ) {
@@ -929,8 +969,8 @@ private fun Messages(data: ChatData, finder: Finder, news: News?, talk: Talk, mo
                     Bubble(root, true, data.chat.id, true, root.id == finder.lit, talk)
                 }
             }
-        } else if (all.isEmpty() && !data.older) {
-            item("none") { Quiet("No messages yet. Say hello.", Modifier.fillMaxWidth().padding(20.dp), 14.5f) }
+        } else if (!data.older) {
+            item("start") { Start(data.chat) }
         }
     }
 }
@@ -941,8 +981,8 @@ private fun DayLine(day: Int, here: Here) = Box(Modifier.fillMaxWidth().padding(
     val colors = LoomisTheme.colors
     Text(
         pastDay(day, dayOf(nowMs(), here)),
-        Modifier.semantics { heading() }.background(colors.track, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
-        colors.text2,
+        Modifier.semantics { heading() },
+        colors.quiet,
         style = type(12.5f, Medium),
     )
 }
@@ -952,8 +992,10 @@ private fun DayLine(day: Int, here: Here) = Box(Modifier.fillMaxWidth().padding(
 private fun NewLine() {
     val red = LoomisTheme.colors.bad
     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp).semantics(mergeDescendants = true) { heading() }, Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-        Box(Modifier.weight(1f).height(1.5.dp).background(red.mark))
+        val line = Modifier.weight(1f).height(1.dp).background(red.mark.copy(alpha = 0.4f))
+        Box(line)
         Text("New", color = red.text, style = type(12.5f, Strong))
+        Box(line)
     }
 }
 

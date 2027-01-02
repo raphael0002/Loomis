@@ -339,6 +339,8 @@ struct Item {
     /// The channel it is from, for whoever left it.
     channel: Option<domain::ChannelId>,
     project: Option<ProjectId>,
+    /// The project whose money it is about.
+    money: Option<ProjectId>,
     /// Whose week waits for a decision.
     decides: Option<UserId>,
 }
@@ -391,7 +393,7 @@ pub(crate) async fn mail(
 
 /// Notices no email told of yet and nobody read. One about a message is read with its channel,
 /// unless it is in a thread, and nobody is told about one they muted; a week that was decided or
-/// taken back needs no decision.
+/// taken back needs no decision, and what was renewed or stopped no reminder.
 async fn unread_notices(
     tx: &mut Tx,
     workspace: WorkspaceId,
@@ -402,7 +404,9 @@ async fn unread_notices(
                i.project_id AS "project_id?", p.key AS "key?", i.number AS "number?",
                i.title AS "title?", s.name AS "state?", c.body_md AS "comment?",
                m.channel_id AS "channel_id?", m.body AS "message?", ch.name AS "channel?",
-               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS "week?"
+               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS "week?",
+               sb.project_id AS "pays_id?", sb.name AS "paid?", sp.name AS "pays?",
+               to_char(n.renews_on, 'FMMon FMDD, YYYY') AS "renews?"
            FROM notifications n
            LEFT JOIN users a ON a.id = n.actor_id
            LEFT JOIN issues i ON i.id = n.issue_id
@@ -413,7 +417,11 @@ async fn unread_notices(
            LEFT JOIN channels ch ON ch.id = m.channel_id
            LEFT JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = n.user_id
            LEFT JOIN week_approvals wa ON wa.user_id = n.week_user AND wa.week_start = n.week_start
+           LEFT JOIN subscriptions sb ON sb.id = n.subscription_id
+           LEFT JOIN projects sp ON sp.id = sb.project_id
            WHERE n.mail_at IS NOT NULL AND n.read_at IS NULL
+             AND sb.archived_at IS NULL AND sp.archived_at IS NULL
+             AND (sb.id IS NULL OR (sb.state = 'active' AND sb.next_on = n.renews_on))
              AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL
              AND p.archived_at IS NULL
              AND (m.id IS NULL OR m.thread_id IS NOT NULL
@@ -450,6 +458,10 @@ async fn unread_notices(
             "week_submitted" => (MailGroup::Timesheets, format!("{by} handed in a week")),
             "week_approved" => (MailGroup::Timesheets, format!("{by} approved your week")),
             "week_rejected" => (MailGroup::Timesheets, format!("{by} sent back your week")),
+            "renewal" => {
+                let (paid, day) = notice.paid.zip(notice.renews).unwrap_or_default();
+                (MailGroup::Tasks, format!("{paid} renews on {day}"))
+            }
             _ => continue,
         };
         let week = (notice.week).map_or_else(String::new, |day| format!("Week of {day}"));
@@ -461,6 +473,7 @@ async fn unread_notices(
             MailGroup::Chat => mail::open_link(workspace, "chat"),
             MailGroup::Timesheets if decides.is_some() => mail::open_link(workspace, "approvals"),
             MailGroup::Timesheets => mail::open_link(workspace, "timesheet"),
+            _ if notice.pays_id.is_some() => mail::open_link(workspace, "inbox"),
             MailGroup::Tasks | MailGroup::GitHub => mail::open_link(workspace, &task),
         };
         let said = notice.comment.or(notice.message).unwrap_or_default();
@@ -469,11 +482,12 @@ async fn unread_notices(
             group,
             due: notice.due,
             line: text,
-            title: notice.title.unwrap_or(week),
+            title: notice.title.or(notice.pays).unwrap_or(week),
             text: excerpt(&said),
             link,
             channel: notice.channel_id.map(domain::ChannelId::from_uuid),
             project: notice.project_id.map(ProjectId::from_uuid),
+            money: notice.pays_id.map(ProjectId::from_uuid),
             decides,
         });
     }
@@ -521,6 +535,7 @@ async fn unread_messages(
             link: mail::open_link(workspace, "chat"),
             channel: Some(domain::ChannelId::from_uuid(message.channel_id)),
             project: None,
+            money: None,
             decides: None,
         });
     }
@@ -557,6 +572,7 @@ async fn write_to(
         })
         .filter(|item| item.channel.is_none_or(|id| view.sees_channel(id)))
         .filter(|item| item.project.is_none_or(|id| view.sees_project(id)))
+        .filter(|item| item.money.is_none_or(|id| view.sees_money(id)))
         .filter(|item| item.decides.is_none_or(|owner| view.decides_week(owner)))
         .collect();
     if !wanted.iter().any(|item| item.due) {

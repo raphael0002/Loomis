@@ -1567,6 +1567,7 @@ impl SyncTask {
                     known.is_some_and(|known| known.created_ms >= row.created_ms)
                 }
                 Row::WeekNotice(row) if !row.read => model.week_notice(row.id).is_some(),
+                Row::RenewalNotice(row) if !row.read => model.renewal_notice(row.id).is_some(),
                 _ => true,
             };
             if !known {

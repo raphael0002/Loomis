@@ -1,7 +1,6 @@
 package com.loomis.mobile.ui.parts
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,14 +22,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,9 +42,7 @@ import com.loomis.mobile.ui.model.DueGroup
 import com.loomis.mobile.ui.model.Priority
 import com.loomis.mobile.ui.model.StatusCategory
 import com.loomis.mobile.ui.model.Task
-import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.DoneGreen
-import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.SwipeAmber
@@ -66,9 +57,24 @@ internal fun Task.dueWord(today: Int, done: Boolean): Pair<String, Color> {
     return when {
         done -> "Done" to colors.quiet
         day == null -> "No date" to colors.quiet
-        dueGroup == DueGroup.Overdue -> "Overdue" to colors.bad.text
+        dueGroup == DueGroup.Overdue -> (if (day < today) "${count(today - day, "day")} late" else "Late") to colors.bad.text
         day == today -> (dueMinute?.let { clockTime(it, LocalHere.current.fullDay) } ?: "Today") to colors.warn.text
         else -> dueDay(day, today) to colors.quiet
+    }
+}
+
+/** When a task is due, with a sign. What is late stands on a tint, so that a glance finds it. */
+@Composable
+internal fun DueMark(task: Task, today: Int, done: Boolean, modifier: Modifier = Modifier) {
+    val (due, tint) = task.dueWord(today, done)
+    val late = !done && task.dueGroup == DueGroup.Overdue
+    Row(
+        modifier.then(if (late) Modifier.background(LoomisTheme.colors.bad.fill, round(7)).padding(start = 5.dp, end = 7.dp, top = 2.dp, bottom = 2.dp) else Modifier),
+        Arrangement.spacedBy(4.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(if (late) Icons.Warning else Icons.Calendar, null, Modifier.size(13.dp), tint = tint)
+        Text(due, color = tint, style = type(12.5f, Medium, figures = true), maxLines = 1)
     }
 }
 
@@ -94,14 +100,13 @@ fun TaskRow(
     val done = actions.finishing[task.id] ?: wasDone
     val toggle = { actions.toggleDone(task, wasDone) }
     val tomorrow = { actions.setDue(task, today + 1, today) }
-    val (due, tint) = task.dueWord(today, done)
     Swiped(
         right = if (task.canEdit && chosen == null) Swipe(if (done) "Reopen" else "Done", SwipeGreen, if (done) Icons.Refresh else Icons.Check, leaves = true) { actions.toggleDone(task, wasDone, seen = false) } else null,
         left = if (task.canPlan && !done && chosen == null) Swipe("Tomorrow", SwipeAmber, Icons.Calendar, leaves = true, act = tomorrow) else null,
         modifier.shakes(actions.refused[task.id]),
     ) {
         Row(
-            Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.ground).urgent(task, done).clipToBounds().height(IntrinsicSize.Min).semantics {
+            Modifier.fillMaxWidth().background(if (chosen == true) colors.soft else colors.card).urgency(task, done).parted().height(IntrinsicSize.Min).semantics {
                 customActions = if (!task.canEdit || chosen != null) emptyList() else listOfNotNull(
                     CustomAccessibilityAction(if (done) "Reopen" else "Finish") { toggle(); true },
                     if (task.canPlan) CustomAccessibilityAction("Move to tomorrow") { tomorrow(); true } else null,
@@ -114,61 +119,48 @@ fun TaskRow(
                         contentDescription = if (chosen == null) "Mark ${task.title} done" else "Choose ${task.title}"
                         toggleableState = ToggleableState(chosen ?: done)
                     }
-                    .width(56.dp).fillMaxHeight().padding(start = 8.dp),
+                    .width(WORDS).fillMaxHeight(),
                 Alignment.Center,
             ) { Tick(chosen ?: done, color = if (chosen == null) DoneGreen else colors.ownBubble) }
             Column(
-                Modifier.weight(1f).tap(onOpen, label = if (chosen == null) "Open" else "Choose", holdLabel = holdLabel, onHold = onHold).underline()
-                    .heightIn(min = 65.dp).padding(start = 6.dp, top = 11.dp, end = 20.dp, bottom = 11.dp),
-                Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                Modifier.weight(1f).tap(onOpen, label = if (chosen == null) "Open" else "Choose", holdLabel = holdLabel, onHold = onHold)
+                    .heightIn(min = 60.dp).padding(top = 10.dp, end = 14.dp, bottom = 10.dp),
+                Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
             ) {
                 Text(
                     task.title,
                     color = if (done) colors.quiet else colors.text,
-                    style = type(16f, Medium, -0.01f),
+                    style = type(15f, Medium, -0.005f, 1.33f),
                     textDecoration = if (done) TextDecoration.LineThrough else null,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Square(colors.chosen(task.project.color), Modifier.padding(end = 7.dp))
-                    Text(about, Modifier.weight(1f), colors.quiet, style = type(13f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!done && task.priority != Priority.None) PriorityBars(task.priority, Modifier.padding(start = 7.dp).semantics { contentDescription = "${task.priority.label} priority" })
-                    Text(due, Modifier.padding(start = 7.dp), tint, style = type(13f, Medium), maxLines = 1)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!done && task.priority != Priority.None) PriorityTag(task.priority)
+                    if (done || task.due != null) DueMark(task, today, done)
+                    Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                        Square(colors.chosen(task.project.color))
+                        Text(about, color = colors.quiet, style = type(12.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
     }
 }
 
-/** A bar down the left edge in the colour of the task's priority, and a wash from there while it presses. */
+/** Urgent work stands on a tint of its colour until it is done. */
 @Composable
-internal fun Modifier.urgent(task: Task, done: Boolean): Modifier {
-    if (done || task.priority == Priority.None) return this
-    val color = LoomisTheme.colors.priority(task.priority)
-    val wash by animateFloatAsState(if (task.pressing) 0.13f else 0f, if (LocalReducedMotion.current) snap() else tween(300))
-    return drawBehind {
-        if (wash > 0f) drawRect(Brush.horizontalGradient(listOf(color.copy(alpha = wash), color.copy(alpha = 0f)), endX = size.width * 0.6f))
-        val (wide, gap) = 4.dp.toPx() to 11.dp.toPx()
-        // Half of it lies outside: its right side alone is round.
-        drawRoundRect(color, Offset(-wide, gap), Size(wide * 2, size.height - gap * 2), CornerRadius(wide))
-    }
+internal fun Modifier.urgency(task: Task, done: Boolean): Modifier {
+    val fill = LoomisTheme.colors.urgent.fill
+    val tint = animateColorAsState(if (!done && task.priority == Priority.Urgent) fill else fill.copy(alpha = 0f), tween(300))
+    return drawBehind { drawRect(tint.value) }
 }
 
-/** A card's light from above in its priority's colour: the more it matters the stronger, and stronger once it presses. */
+/** A hairline over what stands at the bottom of a page. */
 @Composable
-internal fun Modifier.glow(task: Task, done: Boolean): Modifier {
-    val strength = when (task.priority) {
-        Priority.Urgent -> 0.2f
-        Priority.High -> if (task.pressing) 0.15f else 0.09f
-        Priority.Medium -> if (task.pressing) 0.1f else 0f
-        Priority.Low, Priority.None -> 0f
-    }
-    val color = LoomisTheme.colors.priority(task.priority)
-    val light by animateFloatAsState(if (done) 0f else strength, if (LocalReducedMotion.current) snap() else tween(300))
-    return drawBehind {
-        if (light > 0f) drawRect(Brush.verticalGradient(listOf(color.copy(alpha = light), color.copy(alpha = 0f)), endY = size.height * 0.6f))
-    }
+internal fun Modifier.overline(color: Color = LoomisTheme.colors.line): Modifier = drawBehind {
+    val y = 0.5.dp.toPx()
+    drawLine(color, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
 }
 
 /** A hairline under a row. */
@@ -185,8 +177,8 @@ internal fun LinkRow(
     detail: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 62.dp,
-    gap: Dp = 14.dp,
+    height: Dp = 60.dp,
+    gap: Dp = 12.dp,
     holdLabel: String = "More actions",
     onHold: (() -> Unit)? = null,
     end: (@Composable RowScope.() -> Unit)? = null,
@@ -194,14 +186,14 @@ internal fun LinkRow(
 ) {
     val card = LocalPanel.current
     Row(
-        modifier.fillMaxWidth().tap(onClick, if (card) Corners.Control else RectangleShape, holdLabel = holdLabel, onHold = onHold).heightIn(min = height)
-            .padding(horizontal = if (card) 12.dp else 20.dp, vertical = 9.dp),
+        modifier.fillMaxWidth().tap(onClick, holdLabel = holdLabel, onHold = onHold).parted().heightIn(min = height)
+            .padding(horizontal = if (card) 14.dp else 16.dp, vertical = 9.dp),
         Arrangement.spacedBy(gap),
         Alignment.CenterVertically,
     ) {
         mark()
         Column(Modifier.weight(1f)) {
-            Text(title, style = type(15.5f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = type(15f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!detail.isNullOrEmpty()) Text(detail, color = LoomisTheme.colors.quiet, style = type(13f), maxLines = if (card) 2 else 1, overflow = TextOverflow.Ellipsis)
         }
         if (end != null) end() else if (card) Icon(Icons.Next, null, Modifier.size(15.dp), tint = LoomisTheme.colors.faint)

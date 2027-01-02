@@ -88,7 +88,7 @@ pub(super) fn ops(model: &Model, view: &View, call: Call) -> Result<Vec<Op>, Str
     }
 }
 
-fn permit(view: &View, project: ProjectId, action: Action) -> Result<(), String> {
+pub(super) fn permit(view: &View, project: ProjectId, action: Action) -> Result<(), String> {
     if view.may(project, None, action) {
         Ok(())
     } else {

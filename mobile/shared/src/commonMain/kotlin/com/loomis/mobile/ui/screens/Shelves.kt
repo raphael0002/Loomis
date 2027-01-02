@@ -19,15 +19,13 @@ import com.loomis.mobile.ui.model.Kin
 import com.loomis.mobile.ui.parts.Form
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.theme.LocalHaptics
-import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.type
 
 /** The chats of a group, in its order. */
 internal fun Kin.of(chats: List<Chat>): List<Chat> = this.chats.mapNotNull { id -> chats.find { it.id == id } }
@@ -126,7 +124,7 @@ private fun GroupNameSheet(title: String, verb: String, was: String, call: (Stri
         }
         LaunchedEffect(Unit) { focus.requestFocus() }
         Form({ MainButton(verb, ::save, enabled = !sending.busy) }) {
-            Plain(name, { name = it }, "Clients, Design, Fun", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::save)
+            Named("Name", name, { name = it }, "Clients, Design, Fun", Modifier.focusRequester(focus), onDone = ::save)
         }
     }
 }

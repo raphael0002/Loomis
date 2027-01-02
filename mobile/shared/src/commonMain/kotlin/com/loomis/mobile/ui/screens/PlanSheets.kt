@@ -44,9 +44,9 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
@@ -57,10 +57,8 @@ import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.planDay
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.soft
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
 
@@ -258,8 +256,8 @@ private fun PlanForm(title: String, verb: String, kind: PlanKind, plan: Plan?, c
             }
             if (plan == null) LaunchedEffect(Unit) { focus.requestFocus() }
             Form({ MainButton(verb, ::save, enabled = !sending.busy) }) {
-                Plain(name, { name = it }, kind.example, type(22f, Medium, -0.02f), Modifier.padding(vertical = 4.dp).focusRequester(focus), onDone = ::save)
-                Plain(about, { about = it }, "Description (optional)", type(16f), Modifier.soft())
+                Named("Name", name, { name = it }, kind.example, Modifier.focusRequester(focus), onDone = ::save)
+                Named("Description", about, { about = it }, "Optional")
                 DayTile(if (kind == PlanKind.Release) "Release date" else "Target date", day?.let { planDay(it, LocalHere.current.today) } ?: "No date") { dating = true }
             }
         }

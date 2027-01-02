@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -48,6 +49,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.Glide
 import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
@@ -76,7 +78,7 @@ private fun State<Float>.along(delay: Int, lasts: Int, easing: Easing = Glide): 
 @Composable
 internal fun entrance(lasts: Int, easing: Easing): () -> Float {
     val clock = LocalEntrance.current
-    return { clock.along(0, lasts, easing) }
+    return remember(clock, lasts, easing) { { clock.along(0, lasts, easing) } }
 }
 
 /** Fades in while it rises a little, what stands lower on the page a moment later. */
@@ -177,7 +179,7 @@ internal fun Modifier.press(
     val touch = remember { MutableInteractionSource() }
     val down by touch.collectIsPressedAsState()
     val focused by touch.collectIsFocusedAsState()
-    val size = animateFloatAsState(if (down && !LocalReducedMotion.current) 0.96f else 1f, if (down) tween(120) else moving.bouncySpec())
+    val size = animateFloatAsState(if (down && !LocalReducedMotion.current) 0.97f else 1f, if (down) tween(120) else moving.bouncySpec())
     return graphicsLayer {
         scaleX = size.value
         scaleY = size.value
@@ -206,6 +208,11 @@ internal fun Modifier.tap(
         .combinedClickable(touch, null, enabled, label, role, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = onClick)
         .background(fill, shape)
 }
+
+/** A white sheet on the page with a fine edge, which most things of a page stand on. */
+@Composable
+internal fun Modifier.card(shape: Shape = Corners.Card): Modifier =
+    clip(shape).background(LoomisTheme.colors.card).border(1.dp, LoomisTheme.colors.line, shape)
 
 /** The one shadow, for what floats. */
 @Composable

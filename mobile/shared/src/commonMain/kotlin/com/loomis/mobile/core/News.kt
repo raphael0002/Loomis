@@ -1,5 +1,7 @@
 package com.loomis.mobile.core
 
+import com.loomis.mobile.ui.parts.shortDay
+
 /** A place that has a name of its own in a link. */
 enum class Spot(val word: String) {
     Inbox("inbox"),
@@ -13,7 +15,7 @@ enum class Spot(val word: String) {
     Call("call"),
 }
 
-/** The page a notification or link leads to: a task, by its id or its [key], a chat with the thread it is in, or a [spot], for a timesheet in the week with [day]. */
+/** The page a notification or link leads to: a task, by its id or its [key], a chat with the thread it is in, what a project pays for by its id as [subscriptions], or a [spot], for a timesheet in the week with [day]. */
 data class Target(
     val workspace: String,
     val task: String? = null,
@@ -22,6 +24,7 @@ data class Target(
     val key: String? = null,
     val spot: Spot? = null,
     val day: Int? = null,
+    val subscriptions: String? = null,
 )
 
 /** A notification that came while the app was closed. */
@@ -30,11 +33,11 @@ class News(val id: String, val text: String, val chat: Boolean, val about: Targe
 private val Id = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 /** Null unless it is one page, given by proper ids: they come from outside the app. */
-fun target(workspace: String?, task: String? = null, channel: String? = null, thread: String? = null, spot: String? = null, day: Int? = null): Target? {
-    if (workspace == null || listOfNotNull(task, channel, spot).size != 1) return null
-    if (!listOfNotNull(workspace, task, channel, thread).all(Id::matches)) return null
+fun target(workspace: String?, task: String? = null, channel: String? = null, thread: String? = null, spot: String? = null, day: Int? = null, subscriptions: String? = null): Target? {
+    if (workspace == null || listOfNotNull(task, channel, spot, subscriptions).size != 1) return null
+    if (!listOfNotNull(workspace, task, channel, thread, subscriptions).all(Id::matches)) return null
     val place = Spot.entries.find { it.word == spot }
-    return if (spot != null && place == null) null else Target(workspace, task, channel, thread, spot = place, day = day)
+    return if (spot != null && place == null) null else Target(workspace, task, channel, thread, spot = place, day = day, subscriptions = subscriptions)
 }
 
 private val Link = Regex("loomis://open/([^/]+)/([a-z]+|([A-Z0-9]+)-([0-9]+)|channel-([^/]+))/?")
@@ -48,8 +51,8 @@ fun link(url: String): Target? {
     return number.toUIntOrNull()?.let { Target(workspace.lowercase(), key = what) }
 }
 
-/** The server sends only names and ids, and the words are made here. Null for a kind this app does not know. */
-fun news(data: Map<String, String>): News? {
+/** The server sends only names and ids, and the words are made here. What a project pays for comes without its name, which [subscription] may know by its id. Null for a kind this app does not know. */
+fun news(data: Map<String, String>, subscription: (String) -> String? = { null }): News? {
     val by = data["by"]
     val task = data["task"]
     val kind = data["kind"]
@@ -65,6 +68,10 @@ fun news(data: Map<String, String>): News? {
         "week_submitted" -> "${by ?: "Someone"} sent a week for approval"
         "week_approved" -> if (by == null) "Your week was approved" else "$by approved your week"
         "week_rejected" -> if (by == null) "Your week was sent back" else "$by sent back your week"
+        "renewal" -> when (val name = data["subscription"]?.let(subscription)) {
+            null -> "A subscription renews soon"
+            else -> "$name renews " + (data["day"]?.toIntOrNull()?.let { "on ${shortDay(it, it)}" } ?: "soon")
+        }
         "reply" -> if (by == null) "New reply" else "New reply from $by"
         "missed_call" -> if (by == null) "Missed call" else "Missed call from $by"
         "message" -> if (data["reminder"] != null) (if (by == null) "Your reminder about a message" else "Your reminder about a message from $by")
@@ -73,6 +80,7 @@ fun news(data: Map<String, String>): News? {
     }
     val workspace = data["workspace"]
     val about = when {
+        kind == "renewal" -> target(workspace, subscriptions = data["project"])
         !kind.startsWith("week_") -> target(workspace, data["issue"], data["channel"], data["thread"])
         kind == "week_submitted" -> target(workspace, spot = Spot.Approvals.word)
         else -> target(workspace, spot = Spot.Timesheet.word, day = data["week"]?.toIntOrNull())

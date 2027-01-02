@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -45,9 +47,11 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.loomis.mobile.ui.model.Health
@@ -64,9 +68,9 @@ import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
 import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.Tone
+import com.loomis.mobile.ui.theme.mono
 import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
-
 
 /** The desktop draws a status named for review as its own mark; the category is the same. */
 internal val State.review: Boolean
@@ -75,29 +79,36 @@ internal val State.review: Boolean
 @Composable
 internal fun State.tone(): Tone = LoomisTheme.colors.status(category, review)
 
-private val Half = PathParser().parsePathString("M12 7a5 5 0 0 1 0 10z").toPath()
-private val ThreeQuarters = PathParser().parsePathString("M12 7a5 5 0 1 1-5 5h5z").toPath()
+private val Half = PathParser().parsePathString("M12 7.2a4.8 4.8 0 0 1 0 9.6z").toPath()
+private val ThreeQuarters = PathParser().parsePathString("M12 7.2A4.8 4.8 0 1 1 7.2 12H12z").toPath()
+private val Checked = PathParser().parsePathString("M7.8 12.4l2.9 2.8 5.5-6").toPath()
+private val Crossed = PathParser().parsePathString("M8.8 8.8l6.4 6.4M15.2 8.8l-6.4 6.4").toPath()
+private val Ringed = Stroke(2f)
+private val Dashes = Stroke(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3.3f)))
+private val Signed = Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-/** The status of a task: a dashed ring, half full, three quarters, full. */
+/** The status of a task: a dashed ring, a whole one, half full, three quarters, ticked. */
 @Composable
 fun StatusMark(state: State, modifier: Modifier = Modifier, size: Dp = 19.dp, color: Color = state.tone().mark) {
+    val ground = LoomisTheme.colors.card
     Canvas(modifier.size(size)) {
-        val dash = if (state.category == StatusCategory.Todo || state.category == StatusCategory.Backlog) {
-            PathEffect.dashPathEffect(floatArrayOf(3f, if (state.category == StatusCategory.Backlog) 6.4f else 3.2f))
-        } else {
-            null
-        }
         scale(this.size.minDimension / 24f, Offset.Zero) {
             val middle = Offset(12f, 12f)
-            drawCircle(color, 9f, middle, style = Stroke(2.2f, pathEffect = dash))
             when (state.category) {
-                StatusCategory.InProgress -> drawPath(if (state.review) ThreeQuarters else Half, color)
-                StatusCategory.Done -> drawCircle(color, 6f, middle)
-                StatusCategory.Canceled -> {
-                    drawLine(color, Offset(9f, 9f), Offset(15f, 15f), 2.2f, StrokeCap.Round)
-                    drawLine(color, Offset(15f, 9f), Offset(9f, 15f), 2.2f, StrokeCap.Round)
+                StatusCategory.Backlog -> drawCircle(color, 9f, middle, style = Dashes)
+                StatusCategory.Todo -> drawCircle(color, 9f, middle, style = Ringed)
+                StatusCategory.InProgress -> {
+                    drawCircle(color, 9f, middle, style = Ringed)
+                    drawPath(if (state.review) ThreeQuarters else Half, color)
                 }
-                StatusCategory.Backlog, StatusCategory.Todo -> Unit
+                StatusCategory.Done -> {
+                    drawCircle(color, 10f, middle)
+                    drawPath(Checked, ground, style = Signed)
+                }
+                StatusCategory.Canceled -> {
+                    drawCircle(color, 10f, middle)
+                    drawPath(Crossed, ground, style = Signed)
+                }
             }
         }
     }
@@ -108,54 +119,52 @@ fun StatusMark(state: State, modifier: Modifier = Modifier, size: Dp = 19.dp, co
 fun Tick(on: Boolean, modifier: Modifier = Modifier, shape: Shape = CircleShape, color: Color = DoneGreen) {
     val fill by animateColorAsState(if (on) color else color.copy(alpha = 0f), moving.fastEffectsSpec())
     Box(
-        modifier.size(25.dp).pops(on).background(fill, shape).border(2.dp, if (on) color else LoomisTheme.colors.faint, shape),
+        modifier.size(23.dp).pops(on).background(fill, shape).border(1.8.dp, if (on) color else LoomisTheme.colors.faint, shape),
         Alignment.Center,
-    ) { if (on) Icon(Icons.Tick, null, Modifier.size(14.dp), tint = Color.White) }
+    ) { if (on) Icon(Icons.Tick, null, Modifier.size(13.dp), tint = Color.White) }
 }
 
-/** A card's priority with its name, on a tint of its colour. Urgent alone is filled: the eye finds it first. */
+/**
+ * How much a task matters: a sign, a word and a colour. Each step says it louder: low and medium are
+ * words alone, high stands on a tint, and urgent is filled, so the eye finds it first.
+ */
 @Composable
 fun PriorityTag(priority: Priority, modifier: Modifier = Modifier) {
-    val colors = LoomisTheme.colors
+    val tone = LoomisTheme.colors.priority(priority)
     val urgent = priority == Priority.Urgent
-    val color = if (urgent) BadgeRed else colors.priority(priority)
+    val fill = if (urgent) BadgeRed else if (priority == Priority.High) tone.fill else Clear
+    val stands = urgent || priority == Priority.High
     Row(
-        modifier.background(if (urgent) color else color.copy(alpha = 0.12f), CircleShape).padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+        modifier.background(fill, round(7)).padding(horizontal = if (stands) 7.dp else 0.dp, vertical = 2.dp)
             .clearAndSetSemantics { contentDescription = "${priority.label} priority" },
         Arrangement.spacedBy(4.dp),
         Alignment.CenterVertically,
     ) {
-        PriorityBars(priority, Modifier.size(14.dp), color)
-        Text(priority.label, color = if (urgent) Color.White else colors.text2, style = type(12f, Medium), maxLines = 1)
+        PriorityBars(priority, Modifier.size(14.dp), if (urgent) Color.White else tone.mark, if (urgent) BadgeRed else Color.White)
+        Text(priority.label, color = if (urgent) Color.White else tone.text, style = type(12f, if (urgent) Strong else Medium), maxLines = 1)
     }
 }
 
-/** Bars that fill with importance; urgent is a filled square with a mark, never colour alone. */
+/** Bars that fill with importance, and three dots for none. Urgent is a filled square with a mark in [ink], never colour alone. */
 @Composable
-fun PriorityBars(priority: Priority, modifier: Modifier = Modifier, color: Color = LoomisTheme.colors.priority(priority)) {
-    val empty = LoomisTheme.colors.faint
+fun PriorityBars(priority: Priority, modifier: Modifier = Modifier, color: Color = LoomisTheme.colors.priority(priority).mark, ink: Color = LoomisTheme.colors.card) {
     Canvas(modifier.size(18.dp)) {
-        val unit = size.minDimension / 18f
-        if (priority == Priority.Urgent) {
-            drawRoundRect(color, Offset(1.5f * unit, 1.5f * unit), Size(15f * unit, 15f * unit), CornerRadius(4f * unit))
-            drawLine(Color.White, Offset(9f * unit, 5f * unit), Offset(9f * unit, 9.6f * unit), 2f * unit, StrokeCap.Round)
-            drawCircle(Color.White, 1.2f * unit, Offset(9f * unit, 12.8f * unit))
-            return@Canvas
-        }
-        val filled = when (priority) {
-            Priority.High -> 3
-            Priority.Medium -> 2
-            Priority.Low -> 1
-            else -> 0
-        }
-        repeat(3) { i ->
-            val height = (5f + 4f * i) * unit
-            drawRoundRect(
-                color = if (i < filled) color else empty,
-                topLeft = Offset((2f + 5f * i) * unit, 16f * unit - height),
-                size = Size(3.6f * unit, height),
-                cornerRadius = CornerRadius(1.4f * unit),
-            )
+        scale(size.minDimension / 24f, Offset.Zero) {
+            if (priority == Priority.Urgent) {
+                drawRoundRect(color, Offset(3f, 3f), Size(18f, 18f), CornerRadius(5f))
+                drawLine(ink, Offset(12f, 7.6f), Offset(12f, 12.6f), 2.4f, StrokeCap.Round)
+                return@scale drawCircle(ink, 1.45f, Offset(12f, 16.3f))
+            }
+            if (priority == Priority.None) return@scale repeat(3) { drawCircle(color, 1.6f, Offset(5f + 7f * it, 12f)) }
+            val filled = when (priority) {
+                Priority.High -> 3
+                Priority.Medium -> 2
+                else -> 1
+            }
+            repeat(3) { i ->
+                val tall = 7f + 4.5f * i
+                drawRoundRect(color, Offset(4f + 6f * i, 20f - tall), Size(4f, tall), CornerRadius(1.2f), alpha = if (i < filled) 1f else 0.28f)
+            }
         }
     }
 }
@@ -243,8 +252,8 @@ fun Dot(color: Color, modifier: Modifier = Modifier, size: Dp = 12.dp) = Box(mod
 /** A quiet track and the part of it that is full. */
 @Composable
 fun Meter(part: Float, color: Color, modifier: Modifier = Modifier) {
-    Box(modifier.height(8.dp).clip(round(4)).background(LoomisTheme.colors.track)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(part.coerceIn(0f, 1f)).fills().background(color, round(4)))
+    Box(modifier.height(6.dp).clip(round(3)).background(LoomisTheme.colors.track)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(part.coerceIn(0f, 1f)).fills().background(color, round(3)))
     }
 }
 
@@ -273,3 +282,18 @@ internal val Health.label: String
         Health.AtRisk -> "At risk"
         Health.OffTrack -> "Off track"
     }
+
+/** How much waits, on the corner of a sign. */
+@Composable
+internal fun Badge(count: Int, modifier: Modifier) {
+    val letters = with(LocalDensity.current) { 11.dp.toSp() }
+    val text = if (count > 99) "99+" else "$count"
+    // Its left edge stands 5 right of the middle of the icon, however wide it is.
+    Box(
+        modifier.layout { measurable, limits ->
+            val badge = measurable.measure(limits.copy(minWidth = 0, minHeight = 0))
+            layout(0, 0) { badge.place(4.dp.roundToPx(), -3.dp.roundToPx()) }
+        }.semantics { contentDescription = "$count waiting" }.pops(true).background(BadgeRed, round(9)).defaultMinSize(18.dp, 18.dp).padding(horizontal = 5.dp),
+        Alignment.Center,
+    ) { Text(text, Modifier.clearAndSetSemantics { }, Color.White, fontFamily = mono, fontSize = letters, lineHeight = letters, fontWeight = Medium, maxLines = 1, softWrap = false) }
+}

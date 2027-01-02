@@ -11,7 +11,10 @@ name: release
 # The repository variable LOOMIS_SERVER_URL, if set, replaces the hosted server the app starts with.
 # Apps update themselves only with both of these (ADR 0014): the variable LOOMIS_UPDATE_KEYS, the
 # public keys the app trusts with a comma between them, and the secret LOOMIS_UPDATE_KEY, the private
-# half of one. Without them the app tells about a new version and opens the Releases page.
+# half of one; installer/update-keys.sh makes them. Without them the app tells about a new version and
+# opens the Releases page.
+# The jobs that sign run in the environment "release". Let only `v*` tags use it, and keep the
+# secrets for signing in it: then a push to a branch cannot reach them.
 # A change to how the Mac app is packed builds, installs and starts that one before it is merged, and
 # releases nothing.
 on:
@@ -105,12 +108,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The only place with the private key. It builds nothing and runs nothing that was built: whatever
-  # a dependency's build could do, it does not do here.
+  # The only place with that private key, beside `sign-android`. It builds nothing and runs nothing
+  # that was built: whatever a dependency's build could do, it does not do here.
   sign:
     name: Sign the update
     needs: windows
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       actions: read
       contents: read
@@ -340,32 +344,17 @@ jobs:
           ndk=$(sed -n 's/^ndk = "\(.*\)"/\1/p' mobile/gradle/libs.versions.toml)
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
-      - name: Build, signed with the release key
+      # Without the key: what a dependency's build could do with it, it does not do here.
+      - name: Build, not signed
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          LOOMIS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          LOOMIS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
         run: |
-          for name in KEYSTORE_BASE64 LOOMIS_KEYSTORE_PASSWORD LOOMIS_KEY_ALIAS GOOGLE_SERVICES_JSON; do
-            [ -n "${!name}" ] || { echo "::error::The secret for $name is missing"; exit 1; }
-          done
-          umask 077
-          export LOOMIS_KEYSTORE="$RUNNER_TEMP/loomis.jks"
-          trap 'rm -f "$LOOMIS_KEYSTORE" mobile/androidApp/google-services.json' EXIT
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$LOOMIS_KEYSTORE"
+          [ -n "$GOOGLE_SERVICES_JSON" ] || { echo "::error::The secret for GOOGLE_SERVICES_JSON is missing"; exit 1; }
+          trap 'rm -f mobile/androidApp/google-services.json' EXIT
           printf '%s' "$GOOGLE_SERVICES_JSON" > mobile/androidApp/google-services.json
           (cd mobile && sh gradlew --no-daemon :androidApp:core && sh gradlew --no-daemon :androidApp:assembleRelease)
-          apk="Loomis-${GITHUB_REF_NAME#v}.apk"
-          mv mobile/androidApp/build/outputs/apk/release/androidApp-release.apk "$apk"
-          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          certs=$("$tools/apksigner" verify --print-certs "$apk")
-          if grep -q "CN=Android Debug" <<< "$certs"; then
-            echo "::error::The APK is signed with a debug key"
-            exit 1
-          fi
-          "$tools/aapt2" dump badging "$apk" | grep "versionName='${GITHUB_REF_NAME#v}'"
+          mv mobile/androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk unsigned.apk
       # Cargo.lock does not name these. Without the list the app is released all the same.
       - name: The Android libraries inside
         continue-on-error: true
@@ -375,10 +364,83 @@ jobs:
           mv "$RUNNER_TEMP/libraries.txt" "Loomis-${GITHUB_REF_NAME#v}-android-libraries.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: loomis-android
+          name: loomis-android-unsigned
           path: |
-            Loomis-*.apk
+            unsigned.apk
             Loomis-*-android-libraries.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  # As `sign`, for the phone: the keys, and nothing that was built runs here.
+  sign-android:
+    name: Sign the Android app and its update
+    needs: android
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The app that was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name loomis-android-unsigned --dir built
+      - name: Sign the app with the release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS; do
+            [ -n "${!name}" ] || { echo "::error::The secret ANDROID_$name is missing"; exit 1; }
+          done
+          umask 077
+          keystore="$RUNNER_TEMP/loomis.jks"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apk="built/Loomis-${GITHUB_REF_NAME#v}.apk"
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/zipalign" -P 16 -f 4 built/unsigned.apk "$apk"
+          rm built/unsigned.apk
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD "$apk"
+          rm -f "$apk.idsig"
+          chmod 644 "$apk"
+          certs=$("$tools/apksigner" verify --print-certs "$apk")
+          if grep -q "CN=Android Debug" <<< "$certs"; then
+            echo "::error::The APK is signed with a debug key"
+            exit 1
+          fi
+          "$tools/aapt2" dump badging "$apk" | grep "versionName='${GITHUB_REF_NAME#v}'"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-android
+          path: built/Loomis-*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Sign
+        id: sign
+        env:
+          LOOMIS_UPDATE_KEY: ${{ secrets.LOOMIS_UPDATE_KEY }}
+        run: |
+          if [ -z "$LOOMIS_UPDATE_KEY" ]; then
+            echo "::notice::No LOOMIS_UPDATE_KEY: phones only tell about this version"
+            exit 0
+          fi
+          version=${GITHUB_REF_NAME#v}
+          bash installer/sign-update.sh "built/Loomis-$version.apk" "$version"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.sign.outputs.signed == 'yes' }}
+        with:
+          name: loomis-phone-update
+          path: built/Loomis-phone-update.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -411,7 +473,7 @@ jobs:
   # One of these missing does not keep the others from the release.
   publish:
     name: Publish the Mac and Android apps
-    needs: [release, macos, android, contents]
+    needs: [release, macos, sign-android, contents]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -423,8 +485,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           MACOS: ${{ needs.macos.result }}
-          ANDROID: ${{ needs.android.result }}
+          ANDROID: ${{ needs.sign-android.result }}
           CONTENTS: ${{ needs.contents.result }}
+          SIGNED: ${{ needs.sign-android.outputs.signed }}
         run: |
           [ "$MACOS" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-macos
           [ "$ANDROID" != success ] || gh run download "$GITHUB_RUN_ID" --name loomis-android
@@ -438,12 +501,17 @@ jobs:
           done
           sha256sum -- "${files[@]}" >> SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" --clobber -- "${files[@]}" SHA256SUMS.txt
+          # Last: with it, phones begin to fetch the app.
+          if [ "$SIGNED" = yes ]; then
+            gh run download "$GITHUB_RUN_ID" --name loomis-phone-update
+            gh release upload "$GITHUB_REF_NAME" --clobber -- Loomis-phone-update.txt
+          fi
 
   # Proof that these files came from this workflow and commit, for `gh attestation verify`. Last, so
   # that a fault here leaves the release as it is.
   attest:
     name: Attest where the files were built
-    needs: [release, macos, android, contents, publish]
+    needs: [release, macos, sign-android, contents, publish]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -458,7 +526,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh run download "$GITHUB_RUN_ID" --dir built \
-            --name loomis-windows --name loomis-update --name loomis-macos --name loomis-android --name loomis-contents
+            --name loomis-windows --name loomis-update --name loomis-macos --name loomis-android \
+            --name loomis-phone-update --name loomis-contents
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: built/*/*

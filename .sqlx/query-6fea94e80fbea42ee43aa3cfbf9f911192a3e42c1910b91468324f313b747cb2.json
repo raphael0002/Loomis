@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT n.user_id, n.kind, n.mail_at <= now() AS \"due!\", a.name AS \"actor?\",\n               i.project_id AS \"project_id?\", p.key AS \"key?\", i.number AS \"number?\",\n               i.title AS \"title?\", s.name AS \"state?\", c.body_md AS \"comment?\",\n               m.channel_id AS \"channel_id?\", m.body AS \"message?\", ch.name AS \"channel?\",\n               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS \"week?\"\n           FROM notifications n\n           LEFT JOIN users a ON a.id = n.actor_id\n           LEFT JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN projects p ON p.id = i.project_id\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           LEFT JOIN messages m ON m.id = n.message_id\n           LEFT JOIN channels ch ON ch.id = m.channel_id\n           LEFT JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = n.user_id\n           LEFT JOIN week_approvals wa ON wa.user_id = n.week_user AND wa.week_start = n.week_start\n           WHERE n.mail_at IS NOT NULL AND n.read_at IS NULL\n             AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL\n             AND p.archived_at IS NULL\n             AND (m.id IS NULL OR m.thread_id IS NOT NULL\n                  OR coalesce(greatest(cm.read_up_to, cm.seen_up_to), 0) < m.number)\n             AND coalesce(cm.muted_until <= now(), true)\n             AND (n.kind <> 'week_submitted' OR wa.status = 'submitted')\n           ORDER BY n.created_at",
+  "query": "SELECT n.user_id, n.kind, n.mail_at <= now() AS \"due!\", a.name AS \"actor?\",\n               i.project_id AS \"project_id?\", p.key AS \"key?\", i.number AS \"number?\",\n               i.title AS \"title?\", s.name AS \"state?\", c.body_md AS \"comment?\",\n               m.channel_id AS \"channel_id?\", m.body AS \"message?\", ch.name AS \"channel?\",\n               n.week_user, to_char(n.week_start, 'FMMon FMDD, YYYY') AS \"week?\",\n               sb.project_id AS \"pays_id?\", sb.name AS \"paid?\", sp.name AS \"pays?\",\n               to_char(n.renews_on, 'FMMon FMDD, YYYY') AS \"renews?\"\n           FROM notifications n\n           LEFT JOIN users a ON a.id = n.actor_id\n           LEFT JOIN issues i ON i.id = n.issue_id\n           LEFT JOIN projects p ON p.id = i.project_id\n           LEFT JOIN workflow_states s ON s.id = i.state_id\n           LEFT JOIN comments c ON c.id = n.comment_id\n           LEFT JOIN messages m ON m.id = n.message_id\n           LEFT JOIN channels ch ON ch.id = m.channel_id\n           LEFT JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = n.user_id\n           LEFT JOIN week_approvals wa ON wa.user_id = n.week_user AND wa.week_start = n.week_start\n           LEFT JOIN subscriptions sb ON sb.id = n.subscription_id\n           LEFT JOIN projects sp ON sp.id = sb.project_id\n           WHERE n.mail_at IS NOT NULL AND n.read_at IS NULL\n             AND sb.archived_at IS NULL AND sp.archived_at IS NULL\n             AND (sb.id IS NULL OR (sb.state = 'active' AND sb.next_on = n.renews_on))\n             AND c.archived_at IS NULL AND m.deleted_at IS NULL AND i.archived_at IS NULL\n             AND p.archived_at IS NULL\n             AND (m.id IS NULL OR m.thread_id IS NOT NULL\n                  OR coalesce(greatest(cm.read_up_to, cm.seen_up_to), 0) < m.number)\n             AND coalesce(cm.muted_until <= now(), true)\n             AND (n.kind <> 'week_submitted' OR wa.status = 'submitted')\n           ORDER BY n.created_at",
   "describe": {
     "columns": [
       {
@@ -157,6 +157,45 @@
         "name": "week?",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "pays_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "subscriptions",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "paid?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "subscriptions",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "pays?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "renews?",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -177,8 +216,12 @@
       false,
       false,
       true,
+      null,
+      false,
+      false,
+      false,
       null
     ]
   },
-  "hash": "c49a82a131424c33db840851146ff41084fac41bda4335f01cd6b6e54b947804"
+  "hash": "6fea94e80fbea42ee43aa3cfbf9f911192a3e42c1910b91468324f313b747cb2"
 }

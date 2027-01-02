@@ -1,16 +1,18 @@
 //! Client write requests. The server validates, applies and acknowledges each one.
 use domain::{
-    AttachmentId, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter, FolderId,
-    GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
+    AttachmentId, Cadence, ChannelId, ChannelKind, CommentId, CycleId, Day, ExpenseId, Filter,
+    FolderId, GitLinkId, Grouping, Health, InvitationId, IssueId, IssueType, LabelId, Layout, Link,
     LinkedMoves, MessageId, MilestoneId, MilestoneKind, NotificationId, Notify, Order, PlanItem,
     Priority, ProjectId, ProjectRole, RateId, Reaction, RecurringId, RepoId, Rights, RingsFrom,
-    RoleId, Shout, SortKey, Span, TemplateId, TimeEntryId, UserId, ViewId, Visibility, WebhookId,
-    WorkflowStateId, WorkspaceRole, Writers,
+    RoleId, Shout, SortKey, Span, SubscriptionId, SubscriptionKind, SubscriptionState, TemplateId,
+    TimeEntryId, UserId, ViewId, Visibility, WebhookId, WorkflowStateId, WorkspaceRole, Writers,
+    edited_anchor, renewal_anchor,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Billing, BudgetKind, ChannelLayout, GitKind, GitState, Provider, VoiceNote, WebhookKind,
+    Billing, BudgetKind, ChannelLayout, GitKind, GitState, Provider, SubscriptionRow, VoiceNote,
+    WebhookKind,
 };
 use uuid::Uuid;
 
@@ -395,6 +397,29 @@ pub enum Op {
         billable: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archived: Option<bool>,
+    },
+    /// Adds what a project pays for again and again, in the workspace currency; whoever may log its
+    /// expenses, like the two below.
+    AddSubscription {
+        id: SubscriptionId,
+        project: ProjectId,
+        fields: SubscriptionFields,
+    },
+    /// Changes, pauses, cancels or archives one, or takes any of that back.
+    UpdateSubscription {
+        id: SubscriptionId,
+        patch: SubscriptionPatch,
+    },
+    /// The renewal of `due` was paid: writes it as the expense `expense` of `day` and moves the
+    /// date on. Nothing happens for one that was recorded before.
+    RenewSubscription {
+        id: SubscriptionId,
+        due: Day,
+        expense: ExpenseId,
+        day: Day,
+        /// Set by Undo: archives that expense and has `due` wait again, if nothing moved it since.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        undo: bool,
     },
     /// How a project bills its work, with the fee for a fixed fee; `None` clears the fee.
     SetBilling {
@@ -888,6 +913,151 @@ pub struct CyclePatch {
     pub starts: Option<Day>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<Day>,
+}
+
+/// A subscription as it is added; its fields are those of `SubscriptionRow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionFields {
+    pub name: String,
+    #[serde(default)]
+    pub provider: String,
+    pub kind: SubscriptionKind,
+    pub amount_minor: i64,
+    pub cadence: Cadence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Day>,
+    pub next: Day,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<UserId>,
+}
+
+/// A subscription's changed fields only, as `IssuePatch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SubscriptionKind>,
+    /// In the workspace currency, which the price then has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_minor: Option<i64>,
+    /// The currency `amount_minor` was meant in, when it may have changed since, as in an undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<Cadence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Set<Day>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Day>,
+    /// The day of the month an undo puts back with the dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Assignee>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<SubscriptionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+impl SubscriptionFields {
+    /// The new subscription `id` of `project`, priced in `currency`.
+    pub fn into_row(
+        self,
+        id: SubscriptionId,
+        project: ProjectId,
+        currency: String,
+    ) -> SubscriptionRow {
+        SubscriptionRow {
+            id,
+            project,
+            name: self.name,
+            provider: self.provider,
+            kind: self.kind,
+            amount_minor: self.amount_minor,
+            currency,
+            cadence: self.cadence,
+            started: self.started,
+            next: self.next,
+            anchor: renewal_anchor(self.started, self.next),
+            renewed: None,
+            auto: self.auto,
+            state: SubscriptionState::Active,
+            url: self.url,
+            note: self.note,
+            person: self.person,
+            archived: false,
+        }
+    }
+}
+
+impl SubscriptionPatch {
+    /// Whether its price, if it has one, can be taken as one in `currency`.
+    pub fn meant_in(&self, currency: &str) -> bool {
+        self.currency
+            .as_deref()
+            .is_none_or(|meant| meant == currency)
+    }
+
+    /// Changes `row`; a new price is in `currency`. Renewals keep to the day of a new date, and
+    /// one that was recorded for a later day no longer counts.
+    pub fn apply(self, row: &mut SubscriptionRow, currency: &str) {
+        let meant = self.meant_in(currency);
+        if let Some(amount) = self.amount_minor.filter(|_| meant) {
+            row.amount_minor = amount;
+            currency.clone_into(&mut row.currency);
+        }
+        let texts = [
+            (self.name, &mut row.name),
+            (self.provider, &mut row.provider),
+            (self.url, &mut row.url),
+            (self.note, &mut row.note),
+        ];
+        for (text, kept) in texts {
+            if let Some(text) = text {
+                *kept = text;
+            }
+        }
+        row.kind = self.kind.unwrap_or(row.kind);
+        row.cadence = self.cadence.unwrap_or(row.cadence);
+        row.auto = self.auto.unwrap_or(row.auto);
+        row.state = self.state.unwrap_or(row.state);
+        row.archived = self.archived.unwrap_or(row.archived);
+        let days = (row.started, row.next);
+        if let Some(started) = self.started {
+            row.started = started.into_option();
+        }
+        if let Some(next) = self.next.filter(|next| *next != row.next) {
+            row.next = next;
+            row.renewed = row.renewed.filter(|renewed| *renewed < next);
+        }
+        // A start that says no later day of the month says nothing new.
+        let same = days.1 == row.next
+            && (days.0 == row.started
+                || renewal_anchor(row.started, row.next) == renewal_anchor(None, row.next));
+        let kept = same.then_some(row.anchor);
+        row.anchor = edited_anchor(self.anchor.or(kept), row.started, row.next);
+        match self.person {
+            Some(Assignee::User(user)) => row.person = Some(user),
+            Some(Assignee::Nobody) => row.person = None,
+            None => {}
+        }
+    }
 }
 
 /// Changed fields only (per-field last-writer-wins). Absent = unchanged.

@@ -287,6 +287,7 @@ impl Workspace {
         self.calls.stop_test();
         self.close_inbox(window, cx);
         self.close_budget(window, cx);
+        self.close_subscriptions(window, cx);
         self.close_insights(window, cx);
         self.close_github(window, cx);
         self.close_docs(window, cx);

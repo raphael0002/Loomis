@@ -1,6 +1,8 @@
 //! The Inbox and presence as the UI reads them.
 use domain::{IssueId, NotificationId, UserId};
-use protocol::{NotificationKind, NotificationRow, WeekNoticeKind, WeekNoticeRow};
+use protocol::{
+    NotificationKind, NotificationRow, RenewalNoticeRow, WeekNoticeKind, WeekNoticeRow,
+};
 
 use super::{Model, Rows};
 
@@ -14,6 +16,9 @@ pub(super) fn mark(rows: &mut Rows, ids: &[NotificationId], read: bool) {
             notice.read = read;
         }
         if let Some(notice) = rows.week_notices.get_mut(id) {
+            notice.read = read;
+        }
+        if let Some(notice) = rows.renewal_notices.get_mut(id) {
             notice.read = read;
         }
     }
@@ -45,10 +50,16 @@ impl Model {
         self.shown.week_notices.get(&id)
     }
 
-    /// How many of [`Model::inbox`] and [`Model::week_notices`] are unread; the sidebar asks every
-    /// frame, so no sorting.
+    pub fn renewal_notice(&self, id: NotificationId) -> Option<&RenewalNoticeRow> {
+        self.shown.renewal_notices.get(&id)
+    }
+
+    /// How many of [`Model::inbox`], [`Model::week_notices`] and [`Model::renewal_notices`] are
+    /// unread; the sidebar asks every frame, so no sorting.
     pub fn unread(&self) -> usize {
-        self.listed().filter(|n| !n.read).count() + self.week_notices().filter(|n| !n.read).count()
+        self.listed().filter(|n| !n.read).count()
+            + self.week_notices().filter(|n| !n.read).count()
+            + self.renewal_notices().filter(|(n, _)| !n.read).count()
     }
 
     fn listed(&self) -> impl Iterator<Item = &NotificationRow> {

@@ -39,7 +39,7 @@ import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.LocalPhone
 import com.loomis.mobile.ui.parts.MainButton
-import com.loomis.mobile.ui.parts.Plain
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.Waiting
@@ -98,14 +98,12 @@ internal fun InvitePeopleSheet(onClosed: () -> Unit) {
             val wrong = found?.wrong.orEmpty().isNotEmpty()
             Form({ MainButton(if (size > 1 && !wrong) "Send $size invitations" else "Send invitation", ::send, enabled = !sending.busy && !wrong && text.isNotBlank()) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Quiet("Email addresses")
-                    Plain(
+                    Named(
+                        "Email addresses",
                         text,
                         { text = it },
                         "name@company.com, or paste a list",
-                        type(16f),
-                        Modifier.soft().fillMaxWidth(),
-                        KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
+                        keyboard = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
                     )
                     found?.let { Addresses(it) }
                 }
@@ -183,7 +181,7 @@ internal fun InviteLinkSheet(onClosed: () -> Unit) {
         val now = link
         val domain = now?.domain
         val url = now?.url
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 22.dp), Arrangement.spacedBy(12.dp)) {
             when {
                 failed != null -> Quiet(failed.orEmpty(), size = 15f)
                 now == null -> Waiting()

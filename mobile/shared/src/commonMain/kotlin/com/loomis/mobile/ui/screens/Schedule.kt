@@ -1,6 +1,6 @@
 package com.loomis.mobile.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,8 +26,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.loomis.mobile.core.ScheduleCall
 import com.loomis.mobile.core.Reply
+import com.loomis.mobile.core.ScheduleCall
 import com.loomis.mobile.core.Screen
 import com.loomis.mobile.ui.model.Dates
 import com.loomis.mobile.ui.model.LinkRule
@@ -39,6 +39,7 @@ import com.loomis.mobile.ui.parts.Heading
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
+import com.loomis.mobile.ui.parts.Notice
 import com.loomis.mobile.ui.parts.Option
 import com.loomis.mobile.ui.parts.Picker
 import com.loomis.mobile.ui.parts.Quiet
@@ -47,16 +48,16 @@ import com.loomis.mobile.ui.parts.SheetRow
 import com.loomis.mobile.ui.parts.SheetRows
 import com.loomis.mobile.ui.parts.SmallButton
 import com.loomis.mobile.ui.parts.StatusMark
+import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Trouble
 import com.loomis.mobile.ui.parts.Watch
 import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.shortDay
-import com.loomis.mobile.ui.theme.Corners
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
-import com.loomis.mobile.ui.theme.Strong
+import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.serializer
@@ -103,20 +104,23 @@ private fun Actions.moved(reply: Reply, said: String) {
 
 private fun Actions.moveTo(line: PlanLine, dates: Dates, today: Int) = plan(ScheduleCall.MovePlan(line.id, dates.start, dates.end), "${line.name} moved to ${dates.words(today)}")
 
-/** The links that the dates break, each with the move that puts it right. */
+/** The links that the dates break, each with the move that puts it right. The first one stands there; the others would push the plan itself away. */
 @Composable
 internal fun Conflicts(data: ScheduleData) {
     val actions = LocalActions.current
     val colors = LoomisTheme.colors
-    Column(Modifier.padding(horizontal = 20.dp)) {
-        data.links.forEach { link ->
+    var all by rememberSaveable { mutableStateOf(false) }
+    val broken = data.links.filter { data.conflict(it) != null && it.fix != null && data.line(it.after) != null }
+    Column(Modifier.padding(horizontal = 16.dp).animateContentSize(moving.defaultSpatialSpec())) {
+        broken.take(if (all) broken.size else 1).forEach { link ->
             val why = data.conflict(link) ?: return@forEach
             val (after, fix) = (data.line(link.after) ?: return@forEach) to (link.fix ?: return@forEach)
-            Column(Modifier.padding(bottom = 12.dp).arrives().fillMaxWidth().background(colors.bad.fill, Corners.Card).padding(16.dp), Arrangement.spacedBy(3.dp)) {
-                Text("The dates break a link", style = type(15f, Strong))
-                Text(why, color = colors.text2, style = type(14f))
-                if (data.canPlan) SmallButton("Move ${after.name} to ${shortDay(fix.start, data.today)}", { actions.moveTo(after, fix, data.today) }, Modifier.padding(top = 9.dp))
-            }
+            Notice(Icons.Link, "The dates break a link", why, colors.bad, Modifier.padding(bottom = 12.dp).arrives(), if (!data.canPlan) null else ({
+                SmallButton("Move ${after.name} to ${shortDay(fix.start, data.today)}", { actions.moveTo(after, fix, data.today) })
+            }))
+        }
+        if (broken.size > 1) {
+            TextAction(if (all) "Show one" else "${broken.size - 1} more like this", { all = !all }, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
         }
     }
 }
@@ -159,7 +163,7 @@ internal fun DatesSheet(project: String, id: String, onClosed: () -> Unit) {
 private fun DatesOf(data: ScheduleData, id: String, line: PlanLine?, refusal: String?, onStep: (DatesStep) -> Unit, onLink: (PlanLink) -> Unit, onClosed: () -> Unit) {
     val actions = LocalActions.current
     Sheet(line?.name ?: "Dates and links", onClosed) {
-        if (refusal != null) Trouble(refusal, Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp))
+        if (refusal != null) Trouble(refusal, Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp))
         SheetRows {
             val dates = line?.dates
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), Arrangement.spacedBy(2.dp)) {

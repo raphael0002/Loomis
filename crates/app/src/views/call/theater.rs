@@ -8,7 +8,7 @@ use gpui_kit::{
 use voice::Film;
 
 use super::{super::Workspace, films::Shot, tile};
-use crate::{scale::px, theme};
+use crate::{icons::Icon, scale::px, theme, ui};
 
 const ROOM: (f32, f32) = (1120., 660.);
 
@@ -76,7 +76,21 @@ impl View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (label, icon) = if window.is_fullscreen() {
+            ("Leave full screen", Icon::Shrink)
+        } else {
+            ("Full screen", Icon::Enlarge)
+        };
+        let press = |_: &mut Self, window: &mut Window, _: &mut Context<Self>| {
+            window.toggle_fullscreen();
+        };
+        let whole = tile::on_stage("theater-full", label, press, cx)
+            .child(ui::icon(icon, 14., white().into()))
+            .child(label)
+            .opacity(0.)
+            .group_hover("theater", |it| it.opacity(1.))
+            .focus_visible(|it| it.opacity(1.));
         let picture = self.shot.as_ref().map(tile::whole);
         let waits = picture.is_none().then(|| {
             div()
@@ -111,8 +125,10 @@ impl Render for View {
                     _ => {}
                 }
             })
+            .group("theater")
             .children(picture)
             .children(waits)
+            .child(div().absolute().top(px(12.)).right(px(12.)).child(whole))
     }
 }
 

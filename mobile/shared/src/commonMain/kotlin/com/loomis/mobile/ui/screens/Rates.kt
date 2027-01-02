@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,8 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loomis.mobile.core.Call
@@ -63,8 +60,6 @@ import com.loomis.mobile.ui.parts.rememberOnce
 import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.theme.LocalHaptics
 import com.loomis.mobile.ui.theme.LoomisTheme
-import com.loomis.mobile.ui.theme.Strong
-import com.loomis.mobile.ui.theme.type
 
 private sealed interface RateOver {
     /** Every rate of a person so far. */
@@ -91,15 +86,12 @@ internal fun RatesPage() {
         Entering {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = under + 28.dp)) {
                 item("head") {
-                    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
-                        Text("Rates", Modifier.semantics { heading() }, style = type(27f, Strong, -0.03f, 1.16f))
-                        Quiet("What an hour of everyone costs and is billed at, in ${rates.currency}. A project can have its own.")
-                    }
+                    SetupTitle("Rates", "What an hour of everyone costs and is billed at, in ${rates.currency}. A project can have its own.", Modifier.padding(horizontal = 16.dp))
                 }
                 itemsIndexed(rates.people, key = { _, one -> one.person.id }) { at, earner ->
                     val now = earner.now
                     val own = earner.rates.mapNotNull { it.project?.id }.distinct().size
-                    PanelRow(at, rates.people.size, Modifier.padding(horizontal = 20.dp)) {
+                    PanelRow(at, rates.people.size, Modifier.padding(horizontal = 16.dp)) {
                         LinkRow(
                             earner.person.name,
                             now?.words() ?: "No rate yet",

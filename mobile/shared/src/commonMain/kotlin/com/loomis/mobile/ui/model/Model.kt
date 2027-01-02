@@ -22,9 +22,9 @@ enum class Reaction { ThumbsUp, Heart, Party, Laugh, Eyes, Thanks }
 @Serializable
 enum class DueGroup { Overdue, Today, Week, Later, Undated }
 
-/** Named, Answered, Shouted and Called are about a message, those with a week about that, the others about a task. */
+/** Named, Answered, Shouted and Called are about a message, those with a week about that, Renewal about a subscription, the others about a task. Unknown is one of a newer Loomis. */
 @Serializable
-enum class InboxKind { Mention, Assigned, Named, Answered, Shouted, Called, Reminded, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned }
+enum class InboxKind { Mention, Assigned, Named, Answered, Shouted, Called, Reminded, Commented, Moved, PullOpened, PullMerged, PullClosed, WeekSent, WeekApproved, WeekReturned, Renewal, Unknown }
 
 @Serializable
 enum class ChannelKind { Public, Private, Client, Direct }
@@ -275,6 +275,8 @@ data class ProjectCard(
     val people: Int,
     /** Whether its budget opens for this person. */
     val budget: Boolean = false,
+    /** Whether what it pays for again and again opens for this person. */
+    val subscriptions: Boolean = false,
 )
 
 @Serializable
@@ -498,15 +500,20 @@ data class InboxData(val items: List<InboxItem>, val unread: Int)
 @Serializable
 data class InboxItem(
     val id: String,
-    val kind: InboxKind,
+    val kind: InboxKind = InboxKind.Unknown,
     val actor: Person? = null,
     val task: Task? = null,
     val message: Place? = null,
     val week: WeekRef? = null,
+    val renewal: RenewalRef? = null,
     val text: String,
     val createdMs: Long,
     val read: Boolean,
 )
+
+/** A subscription of a project that renews on [day]. */
+@Serializable
+data class RenewalRef(val subscription: String, val project: ProjectRef, val name: String, val day: Int)
 
 /** A timesheet week and how it stands now. */
 @Serializable
@@ -590,6 +597,7 @@ data class ChatData(
     /** Only chosen people write here. */
     val chosen: Boolean = false,
     val pins: Int = 0,
+    val pin: String? = null,
     /** How many messages were not read yet, and the first of them. */
     val news: Int = 0,
     val firstNew: String? = null,

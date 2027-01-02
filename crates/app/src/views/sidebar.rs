@@ -190,7 +190,13 @@ impl Focus {
     /// the page they opened.
     fn bring(&self, project: bool, page: &SharedString, window: &Window) {
         if project {
-            self.show_rows(&self.own_rows, window);
+            let mut rows = self.own_rows.clone();
+            let tall = pitch(window.scale_factor()) * rows.len();
+            if tall > self.scroll.bounds().size.height {
+                // A low window has no room for the project's own row above its pages.
+                rows.start += 1;
+            }
+            self.show_rows(&rows, window);
         }
         let row = self.keyed.get(page);
         if let Some(at) = row.and_then(|row| self.tree.iter().position(|at| at == row)) {

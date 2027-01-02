@@ -415,6 +415,8 @@ pub(crate) async fn log_change(
         Row::SavedMessage(_) => "saved_message",
         Row::ChatNotice(_) => "chat_notice",
         Row::WeekNotice(_) => "week_notice",
+        Row::Subscription(_) => "subscription",
+        Row::RenewalNotice(_) => "renewal_notice",
         Row::TimeOut(_) => "time_out",
         Row::ChannelBan(_) => "channel_ban",
         Row::WorkspaceBan(_) => "workspace_ban",

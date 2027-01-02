@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,10 +46,11 @@ import com.loomis.mobile.core.Screen
 import com.loomis.mobile.core.Spot
 import com.loomis.mobile.ui.model.ChannelKind
 import com.loomis.mobile.ui.model.Chat
+import com.loomis.mobile.ui.model.ChatsData
 import com.loomis.mobile.ui.model.Colleague
 import com.loomis.mobile.ui.model.InboxItem
-import com.loomis.mobile.ui.model.Kin
 import com.loomis.mobile.ui.model.InboxKind
+import com.loomis.mobile.ui.model.Kin
 import com.loomis.mobile.ui.model.Person
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.WeekApproval
@@ -62,31 +64,33 @@ import com.loomis.mobile.ui.parts.Here
 import com.loomis.mobile.ui.parts.IconAction
 import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.Letters
-import com.loomis.mobile.ui.parts.LinkRow
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalHere
 import com.loomis.mobile.ui.parts.MainButton
 import com.loomis.mobile.ui.parts.Message
+import com.loomis.mobile.ui.parts.Named
 import com.loomis.mobile.ui.parts.Option
+import com.loomis.mobile.ui.parts.Panel
+import com.loomis.mobile.ui.parts.PanelRow
 import com.loomis.mobile.ui.parts.Picker
-import com.loomis.mobile.ui.parts.Plain
 import com.loomis.mobile.ui.parts.Quiet
-import com.loomis.mobile.ui.parts.Segments
 import com.loomis.mobile.ui.parts.Sheet
 import com.loomis.mobile.ui.parts.SheetRow
+import com.loomis.mobile.ui.parts.Sheets
+import com.loomis.mobile.ui.parts.TextAction
+import com.loomis.mobile.ui.parts.Tile
 import com.loomis.mobile.ui.parts.Watch
-import com.loomis.mobile.ui.parts.WideButton
 import com.loomis.mobile.ui.parts.Written
 import com.loomis.mobile.ui.parts.among
+import com.loomis.mobile.ui.parts.arrives
 import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.first
-import com.loomis.mobile.ui.parts.layoutOut
 import com.loomis.mobile.ui.parts.line
 import com.loomis.mobile.ui.parts.moment
 import com.loomis.mobile.ui.parts.moves
+import com.loomis.mobile.ui.parts.parted
 import com.loomis.mobile.ui.parts.rememberOnce
-import com.loomis.mobile.ui.parts.soft
-import com.loomis.mobile.ui.parts.round
+import com.loomis.mobile.ui.parts.shortDay
 import com.loomis.mobile.ui.parts.tap
 import com.loomis.mobile.ui.parts.weekSpan
 import com.loomis.mobile.ui.theme.Corners
@@ -97,7 +101,6 @@ import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.moving
 import com.loomis.mobile.ui.theme.type
 import kotlinx.serialization.builtins.serializer
-import com.loomis.mobile.ui.parts.Sheets
 
 /** What one is told in activity: "Rohan mentioned you". */
 internal val InboxItem.said: String
@@ -118,12 +121,16 @@ internal val InboxItem.said: String
             InboxKind.WeekSent -> "$who sent a week for approval"
             InboxKind.WeekApproved -> "$who approved your week"
             InboxKind.WeekReturned -> "$who sent back your week"
+            InboxKind.Renewal -> renewal?.let { "${it.name} renews on ${shortDay(it.day, it.day)}" } ?: "Something renews soon"
+            InboxKind.Unknown -> if (actor == null) "Something new" else "Something new from $who"
         }
     }
 
 /** The words themselves, or else what they are about. */
 internal fun InboxItem.about(today: Int): String {
     if (text.isNotEmpty()) return text
+    if (renewal != null) return renewal.project.name
+    if (kind == InboxKind.Unknown) return "Update Loomis to see what it is"
     if (week == null) return task?.title.orEmpty()
     val now = when (week.approval) {
         WeekApproval.Sent -> "waits for you"
@@ -140,63 +147,34 @@ internal fun InboxItem.open(go: Go, actions: Actions) {
     when {
         message != null -> go.chat(message.channel, message.thread, message.message)
         task != null -> go.task(task.id)
+        renewal != null -> go.subscriptions(renewal.project.id)
+        kind == InboxKind.Unknown -> Unit
         kind == InboxKind.WeekSent -> go.spot(Spot.Approvals)
         else -> go.spot(Spot.Timesheet, week?.monday)
     }
 }
 
-/** Who one can write to, and what happened meanwhile. */
+/** The channels and people one can write to. */
 @Composable
-internal fun ChatsScreen(place: Place) {
+internal fun ChatsScreen() {
     val go = LocalGo.current
     val actions = LocalActions.current
     val session = LocalSession.current
     val here = LocalHere.current
     val calling = LocalCalling.current
-    val activity = place.activity
     var fresh by rememberSaveable { mutableStateOf(false) }
     // By the names of the parts and the ids of the groups.
     var folded by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val sheets = remember { Sheets<ChatsOver>() }
-    Watch(if (activity) Screen.Inbox else Screen.Chats)
+    Watch(Screen.Chats)
     val chats by actions.loomis.chats.collectAsStateWithLifecycle()
-    val inbox by actions.loomis.inbox.collectAsStateWithLifecycle()
     val news = chats?.chats.orEmpty().filter { it.unread > 0 }
-    TabPage("Chat", loaded = session.loaded, fresh = activity) {
+    TabPage("Chat", loaded = session.loaded, end = { ChatWays(chats) }) {
         item("views") {
-            Segments(
-                listOf(View.All to "All", View.Unread to numbered("Unread", news.size), View.Activity to numbered("Notifications", session.unread)),
-                if (activity) View.Activity else if (fresh) View.Unread else View.All,
-                {
-                    place.activity = it == View.Activity
-                    fresh = it == View.Unread
-                },
-                Modifier.padding(start = 20.dp, end = 20.dp, bottom = if (activity || fresh) 14.dp else 4.dp),
-            )
-        }
-        if (!activity) item("hunt") { HuntField({ go.hunt() }, Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)) }
-        if (activity) {
-            val data = inbox
-            if (data == null) {
-                item("wait") { Skeleton() }
-                return@TabPage
+            Row(Modifier.arrives().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
+                ChipButton("All", !fresh, { fresh = false })
+                ChipButton("Unread", fresh, { fresh = true }, count = news.size.takeIf { it > 0 })
             }
-            if (data.items.isEmpty()) item("none") { Message(Icons.Bell, "Nothing new", "What happens on your tasks, messages and timesheets shows up here.") }
-            items(data.items, key = { it.id }) { item ->
-                ActivityRow(item, moment(item.createdMs, here), here.today, { item.open(go, actions) }, moves()) {
-                    actions.send(Call.ReadInbox(listOf(item.id), !item.read), if (item.read) "Marked as unread" else "Marked as read")
-                }
-            }
-            if (data.unread > 0) {
-                item("read") {
-                    WideButton(
-                        "Mark all as read",
-                        { actions.send(Call.ReadInbox(data.items.filter { !it.read }.map { it.id }, true), "All read") },
-                        Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp),
-                    )
-                }
-            }
-            return@TabPage
         }
         val data = chats
         if (data == null) {
@@ -223,7 +201,7 @@ internal fun ChatsScreen(place: Place) {
                 val more = PartEnd(Icons.More, "About ${group.name}") { sheets.show(ChatsOver.Group(group)) }.takeIf { group.id != null }
                 PartHead(group.name, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - key else folded + key }, more, moves())
             }
-            if (!shut && chats.isEmpty()) item("$key empty") { Quiet("Hold a channel to move it here.", moves().padding(horizontal = 20.dp, vertical = 8.dp), 14f) }
+            if (!shut && chats.isEmpty()) item("$key empty") { Quiet("Hold a channel to move it here.", moves().padding(horizontal = 16.dp, vertical = 8.dp), 14f) }
             if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves(), sort(chat)) }
         }
         Part.entries.forEach { part ->
@@ -236,19 +214,6 @@ internal fun ChatsScreen(place: Place) {
                 PartHead(part.title, shut, chats.sumOf { it.unread }, { folded = if (shut) folded - part.name else folded + part.name }, end, moves())
             }
             if (!shut) items(chats, key = { it.id }) { chat -> ChatRow(chat, here, { open(chat) }, moves(), sort(chat)) }
-        }
-        item("decisions") {
-            Box(moves().padding(top = 14.dp)) {
-                LinkRow("Decisions", "What was agreed, from every channel", go::decisions) { Sign(Icons.Check, 44.dp) }
-            }
-        }
-        if (data.saved + data.waiting > 0) {
-            item("saved") {
-                Box(moves()) {
-                    val kept = listOfNotNull(count(data.saved, "message").takeIf { data.saved > 0 }, "${data.waiting} with a time".takeIf { data.waiting > 0 })
-                    LinkRow("Saved for later", kept.joinToString(), { go.open(Over.Saved) }) { Sign(Icons.Keep, 44.dp) }
-                }
-            }
         }
     }
     key(sheets.open) {
@@ -265,9 +230,17 @@ private sealed interface ChatsOver {
     data class Group(val group: Kin) : ChatsOver
 }
 
-private enum class View { All, Unread, Activity }
+/** What is kept from the chats, beside their name: messages to look for, those saved for later, and what was decided. */
+@Composable
+private fun ChatWays(data: ChatsData?) {
+    val go = LocalGo.current
+    val kept = (data?.saved ?: 0) + (data?.waiting ?: 0)
+    HeadAction(Icons.Search, "Search messages", { go.hunt() })
+    HeadAction(Icons.Keep, if (kept == 0) "Saved for later" else "Saved for later, ${count(kept, "message")}", { go.open(Over.Saved) })
+    HeadAction(Icons.Decision, "Decisions, from every channel", go::decisions)
+}
 
-private fun numbered(name: String, count: Int) = if (count > 0) "$name $count" else name
+internal fun numbered(name: String, count: Int) = if (count > 0) "$name $count" else name
 
 /** The parts of the list, as the desktop has them. */
 internal enum class Part(val title: String) { Channels("Channels"), Voice("Voice"), Direct("Direct messages") }
@@ -306,10 +279,10 @@ private fun PartHead(title: String, shut: Boolean, unread: Int, onFold: () -> Un
     }
 }
 
-/** An icon on a quiet square, as wide as a face. */
+/** A bare sign that takes the room of a face, so that all names stand in one column. */
 @Composable
-private fun Sign(icon: ImageVector, size: Dp, tint: Color = LoomisTheme.colors.text2) =
-    Box(Modifier.size(size).background(LoomisTheme.colors.track, round(if (size > 40.dp) 15 else 12)), Alignment.Center) { Icon(icon, null, Modifier.size(size * 0.46f), tint = tint) }
+private fun Mark(icon: ImageVector, size: Dp, tint: Color = LoomisTheme.colors.text2) =
+    Box(Modifier.size(size), Alignment.Center) { Icon(icon, null, Modifier.size(24.dp), tint = tint) }
 
 @Composable
 private fun UnreadMark(count: Int) {
@@ -327,7 +300,7 @@ internal fun ChatMark(chat: Chat, size: Dp) {
     if (person != null) return Avatar(person, size = size)
     val icon = if (chat.voice) Icons.Sound else if (chat.kind == ChannelKind.Private) Icons.Lock else Icons.Hash
     val colors = LoomisTheme.colors
-    Sign(icon, size, if (chat.kind == ChannelKind.Client) colors.warn.text else if (chat.inCall.isNotEmpty()) colors.ok.text else colors.text2)
+    Mark(icon, size, if (chat.kind == ChannelKind.Client) colors.warn.text else if (chat.inCall.isNotEmpty()) colors.ok.text else colors.text2)
 }
 
 @Composable
@@ -336,7 +309,7 @@ private fun ChatRow(chat: Chat, here: Here, onOpen: () -> Unit, modifier: Modifi
     val new = chat.unread > 0
     val states = listOfNotNull(chat.status?.line(here), "Muted".takeIf { chat.quiet }, "Not sent yet".takeIf { chat.draft }, "In the call: ${chat.inCall.joinToString { it.first }}".takeIf { chat.inCall.isNotEmpty() })
     Row(
-        modifier.fillMaxWidth().tap(onOpen, holdLabel = "Move it in the list", onHold = onHold).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().tap(onOpen, holdLabel = "Move it in the list", onHold = onHold).semantics { if (states.isNotEmpty()) stateDescription = states.joinToString() }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
@@ -422,18 +395,57 @@ private fun Faces(people: List<Person>) {
 
 private const val FACES = 3
 
+/** What happened on this person's tasks, messages and weeks. Hold one to mark it read or unread. */
+@Composable
+internal fun NewsPage() {
+    Watch(Screen.Inbox)
+    val go = LocalGo.current
+    val actions = LocalActions.current
+    val here = LocalHere.current
+    val inbox by actions.loomis.inbox.collectAsStateWithLifecycle()
+    var fresh by rememberSaveable { mutableStateOf(false) }
+    val data = inbox
+    val unread = data?.unread ?: 0
+    Floating(null, null) {
+        SetupPage("Notifications", ready = data != null, end = {
+            if (data != null && unread > 0) TextAction("Mark all read", { actions.send(Call.ReadInbox(data.items.filter { !it.read }.map { it.id }, true), "All read") })
+        }) {
+            if (data == null) return@SetupPage
+            if (data.items.isEmpty()) {
+                item("none") { Message(Icons.Bell, "Nothing new", "What happens on your tasks, messages and timesheets shows up here.") }
+                return@SetupPage
+            }
+            item("views") {
+                Row(Modifier.arrives().padding(bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
+                    ChipButton("All", !fresh, { fresh = false })
+                    ChipButton("Unread", fresh, { fresh = true }, count = unread.takeIf { it > 0 })
+                }
+            }
+            val shown = if (fresh) data.items.filter { !it.read } else data.items
+            if (shown.isEmpty()) item("read") { Message(Icons.Approve, "All read", "What is new shows up here until you read it.", tone = LoomisTheme.colors.ok) }
+            itemsIndexed(shown, key = { _, it -> it.id }) { at, item ->
+                PanelRow(at, shown.size, moves().arrives()) {
+                    ActivityRow(item, moment(item.createdMs, here), here.today, { item.open(go, actions) }, Modifier) {
+                        actions.send(Call.ReadInbox(listOf(item.id), !item.read), if (item.read) "Marked as unread" else "Marked as read")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ActivityRow(item: InboxItem, at: String, today: Int, onOpen: () -> Unit, modifier: Modifier, onHold: () -> Unit) {
     Row(
         modifier.fillMaxWidth().tap(onOpen, holdLabel = if (item.read) "Mark as unread" else "Mark as read", onHold = onHold)
             .semantics { if (!item.read) stateDescription = "New" }
-            .heightIn(min = 72.dp).padding(horizontal = 20.dp, vertical = 11.dp),
-        Arrangement.spacedBy(14.dp),
+            .parted(68.dp).heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
         if (item.actor == null && item.kind.name.startsWith("Pull")) {
             val colors = LoomisTheme.colors
-            Box(Modifier.size(42.dp).background(colors.track, CircleShape), Alignment.Center) { Icon(Icons.GitHub, null, Modifier.size(21.dp), tint = colors.text2) }
+            Mark(Icons.GitHub, 42.dp, colors.text)
         } else {
             Avatar(item.actor, size = 42.dp)
         }
@@ -466,7 +478,7 @@ internal fun PeopleSheet(onClosed: () -> Unit) {
         if (user == null) go.open(Over.NewChannel) else openDirect(user, go, actions)
     }, onClosed, foot = { close ->
         if (data?.canCreate == true && data?.voice == true) {
-            SheetRow("Call several people", "Rings them all at once", mark = { Sign(Icons.Phone, 36.dp) }) {
+            SheetRow("Call several people", "Rings them all at once", mark = { Mark(Icons.Phone, 36.dp) }) {
                 go.open(Over.CallPeople)
                 close()
             }
@@ -510,10 +522,24 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
             }
             LaunchedEffect(Unit) { focus.requestFocus() }
             Form({ MainButton("Create channel", ::create, enabled = !sending.busy) }) {
-                Plain(name, { name = channelText(it) }, "What is it about?", type(22f, Medium, -0.02f), Modifier.focusRequester(focus), onDone = ::create)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Quiet("Topic (optional)")
-                    Plain(topic, { topic = it.replace('\n', ' ') }, "What belongs here", type(16f), Modifier.soft().fillMaxWidth(), onDone = ::create)
+                Named("Name", name, { name = channelText(it) }, "launch-week", Modifier.focusRequester(focus), onDone = ::create)
+                Named("What is it for?", topic, { topic = it.replace('\n', ' ') }, "One short line", onDone = ::create)
+                Panel("Who can join") {
+                    @Composable
+                    fun Kind(name: String, about: String, icon: ImageVector, on: Boolean, closed: Boolean, guests: Boolean) = SheetRow(name, about, chosen = on, mark = { Tile(icon) }) {
+                        haptics.tick()
+                        private = closed
+                        client = guests
+                    }
+                    Kind("Public", "Everyone in the workspace", Icons.Hash, !private && !client, closed = false, guests = false)
+                    Kind("Private", "Only the people in it can find and read it", Icons.Lock, private, closed = true, guests = false)
+                    Kind("With a client", "Guests you add read and write here. Everyone sees that they do", Icons.People, client, closed = false, guests = true)
+                }
+                if (data?.voice == true) Panel(null) {
+                    SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice, mark = { Tile(Icons.Sound) }) {
+                        haptics.toggle(!voice)
+                        voice = !voice
+                    }
                 }
                 Group("Who is in it") {
                     // Guests are only offered where they can be.
@@ -521,24 +547,6 @@ internal fun ChannelSheet(onClosed: () -> Unit) {
                     people.forEach { person ->
                         val on = person.id in members
                         ChipButton(person.among(people), on, { members = if (on) members - person.id else members + person.id })
-                    }
-                }
-                Column(Modifier.layoutOut(12.dp)) {
-                    if (data?.voice == true) {
-                        SheetRow("Voice channel", "For calls, with a chat beside them", turned = voice) {
-                            haptics.toggle(!voice)
-                            voice = !voice
-                        }
-                    }
-                    SheetRow("Private", "Only the people in it can find and read it", turned = private) {
-                        haptics.toggle(!private)
-                        private = !private
-                        client = false
-                    }
-                    SheetRow("For a client", "Guests you add read and write here. Everyone sees that they do", turned = client) {
-                        haptics.toggle(!client)
-                        client = !client
-                        private = false
                     }
                 }
             }

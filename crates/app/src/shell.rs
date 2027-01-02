@@ -5,8 +5,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crate::scale::px;
 use client::{
-    Auth, AuthError, Cache, CacheError, Config, Ended, Engine, HOSTED_SERVER, LastSession, Leaving,
-    Prefs, Seal, TokenStore, address, cache_path, keep_fresh, prefs_path,
+    Auth, AuthError, Cache, CacheError, Config, Ended, Engine, EngineError, HOSTED_SERVER,
+    LastSession, Leaving, Prefs, Seal, TokenStore, address, cache_path, keep_fresh, prefs_path,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, Div, Entity, FocusHandle, FontWeight, Role, SharedString,
@@ -90,6 +90,52 @@ impl Profile {
     }
 }
 
+/// What a start reads from the disk, which takes the longest and needs no window.
+pub(crate) struct Loaded {
+    unfinished: Option<Leaving>,
+    signed_in: Option<(LastSession, String)>,
+    started: Option<Result<(Engine, Prefs), EngineError>>,
+}
+
+impl Loaded {
+    pub(crate) fn of(profile: &Profile) -> Self {
+        let unfinished = Leaving::load(&profile.dir);
+        let refresh = profile.tokens.load().ok().flatten();
+        let refresh = refresh.filter(|_| unfinished.is_none());
+        let signed_in = LastSession::load(&profile.dir).zip(refresh);
+        // The cache shows at once; the engine connects once the refresh brings a token.
+        let start = |(last, _): &(LastSession, _)| start(profile, last, String::new());
+        Self {
+            unfinished,
+            started: signed_in.as_ref().map(start),
+            signed_in,
+        }
+    }
+}
+
+/// The engine of `last`'s workspace, on its cache, and its settings on this computer.
+fn start(
+    profile: &Profile,
+    last: &LastSession,
+    access: String,
+) -> Result<(Engine, Prefs), EngineError> {
+    let cache = cache_of(profile, last);
+    let seal = Seal::of(&profile.store, &profile.name).map_err(CacheError::from)?;
+    let store = Cache::open(&cache)?.sealed(seal)?;
+    let prefs = Prefs::open(&prefs_path(&cache))?;
+    let config = Config {
+        server: profile.server.clone(),
+        workspace: last.workspace,
+        user: last.user,
+        token: access,
+    };
+    Ok((Engine::start(config, store)?, prefs))
+}
+
+fn cache_of(profile: &Profile, last: &LastSession) -> PathBuf {
+    cache_path(&profile.dir, &profile.server, last.workspace, last.user)
+}
+
 enum Screen {
     SignIn {
         /// The sign-in the browser has, while one is under way.
@@ -170,7 +216,18 @@ const SAVE_FAILED: &str =
     "Loomis could not remember this sign-in on this computer. You will sign in again next time.";
 
 impl Shell {
+    #[cfg(test)]
     pub(crate) fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let loaded = Loaded::of(&profile);
+        Self::with(profile, loaded, window, cx)
+    }
+
+    pub(crate) fn with(
+        profile: Profile,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut shell = Self {
             profile: Arc::new(profile),
             server: None,
@@ -191,22 +248,18 @@ impl Shell {
             // The film holds still while another window is in front.
             _front: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         };
-        let unfinished = Leaving::load(&shell.profile.dir);
-        let signed_in = unfinished.is_none();
-        if let Some(leaving) = unfinished {
+        if let Some(leaving) = loaded.unfinished {
             shell.leave(leaving, cx);
         }
-        let refresh = shell.profile.tokens.load().ok().flatten();
-        let refresh = refresh.filter(|_| signed_in);
-        match (LastSession::load(&shell.profile.dir), refresh) {
-            // Show the cache at once; the engine connects once the refresh brings a token.
-            (Some(last), Some(refresh)) if shell.open(&last, String::new(), window, cx) => {
+        if let Some(((last, refresh), started)) = loaded.signed_in.zip(loaded.started) {
+            if shell.show(&last, started, window, cx) {
                 shell.start_refresh(refresh, 0, window, cx);
-            }
-            _ => {
-                shell.sign_in.focus(window, cx);
+            } else {
                 shell.load_providers(window, cx);
             }
+        } else {
+            shell.sign_in.focus(window, cx);
+            shell.load_providers(window, cx);
         }
         shell
     }
@@ -258,32 +311,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let cache = cache_path(
-            &self.profile.dir,
-            &self.profile.server,
-            last.workspace,
-            last.user,
-        );
-        let started = Seal::of(&self.profile.store, &self.profile.name)
-            .map_err(CacheError::from)
-            .and_then(|seal| Cache::open(&cache)?.sealed(seal))
-            .and_then(|store| {
-                let mut prefs = Prefs::open(&prefs_path(&cache))?;
-                if let Screen::Ready { workspace, .. } = &self.screen {
-                    prefs.follow(workspace.read(cx).prefs())?;
-                }
-                Ok((store, prefs))
-            })
-            .map_err(client::EngineError::from)
-            .and_then(|(store, prefs)| {
-                let config = Config {
-                    server: self.profile.server.clone(),
-                    workspace: last.workspace,
-                    user: last.user,
-                    token: access,
-                };
-                Engine::start(config, store).map(|engine| (engine, prefs))
-            });
+        let mut started = start(&self.profile, last, access);
+        if let (Screen::Ready { workspace, .. }, Ok((_, prefs))) = (&self.screen, &mut started)
+            && let Err(error) = prefs.follow(workspace.read(cx).prefs())
+        {
+            started = Err(error.into());
+        }
+        self.show(last, started, window, cx)
+    }
+
+    fn show(
+        &mut self,
+        last: &LastSession,
+        started: Result<(Engine, Prefs), EngineError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (engine, prefs) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -334,7 +377,7 @@ impl Shell {
         );
         self.screen = Screen::Ready {
             workspace,
-            cache,
+            cache: cache_of(&self.profile, last),
             _events: events,
         };
         self.last = Some(last.clone());

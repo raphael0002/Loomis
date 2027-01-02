@@ -6,7 +6,8 @@ use domain::{
     FileKind, FileRules, FolderId, Health, InvitationId, IssueId, IssueType, LabelId, Layout,
     MessageId, MilestoneId, NotificationId, Notify, PictureId, Presence, Priority, ProjectId,
     ProjectRole, RateId, Reach, Reaction, RingsFrom, RoleId, Shout, Show, Shown, StatusCategory,
-    TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId, WorkspaceRole, usual_look,
+    SubscriptionId, SubscriptionState, TimeEntryId, UserId, ViewId, WorkflowStateId, WorkspaceId,
+    WorkspaceRole, usual_look,
 };
 use protocol::{CallAction, EmailChoices, FileListing, InviteLinkChange, Provider};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ mod schedule;
 mod setup;
 mod sprints;
 mod storage;
+mod subscriptions;
 mod team;
 mod triage;
 mod voice;
@@ -42,6 +44,7 @@ pub use schedule::*;
 pub use setup::*;
 pub use sprints::*;
 pub use storage::*;
+pub use subscriptions::*;
 pub use team::*;
 pub use triage::*;
 pub use voice::*;
@@ -820,6 +823,31 @@ pub enum Call {
     RemoveExpense {
         id: ExpenseId,
     },
+    /// Writes down what a project pays for again and again, or changes the one that `id` names.
+    SaveSubscription {
+        project: ProjectId,
+        #[serde(default)]
+        id: Option<SubscriptionId>,
+        draft: Box<SubscriptionDraft>,
+        /// What the sheet opened with, when it changes one: the rest stays as others made it since.
+        #[serde(default)]
+        opened: Option<Box<SubscriptionDraft>>,
+    },
+    /// Pauses, resumes or cancels one.
+    TurnSubscription {
+        id: SubscriptionId,
+        state: SubscriptionState,
+    },
+    ArchiveSubscription {
+        id: SubscriptionId,
+        archived: bool,
+    },
+    /// The renewal of `due` was paid: it becomes an expense of today and the date moves on. Only
+    /// the first of several calls for one day does anything.
+    RenewSubscription {
+        id: SubscriptionId,
+        due: Day,
+    },
     /// What an hour of someone costs and is billed at from a day on, in one project or in every
     /// one without its own. It takes the place of the one that starts that day.
     SaveRate {
@@ -1047,6 +1075,10 @@ pub enum Screen {
     Budget {
         id: ProjectId,
     },
+    /// What a project pays for again and again, for people who may see money.
+    Subscriptions {
+        id: ProjectId,
+    },
     /// What an hour of everyone costs, for those who set it.
     Rates,
     /// What the new-task sheet offers.
@@ -1092,6 +1124,7 @@ pub enum Event {
     Reports(ReportsData),
     Insights(Box<InsightsData>),
     Budget(Box<BudgetData>),
+    Subscriptions(Box<SubscriptionsData>),
     Rates(RatesData),
     Compose(ComposeData),
     /// A watched project or task that is gone, or was never this person's to see.
@@ -1118,10 +1151,19 @@ pub struct Newer {
     pub version: String,
     /// What is new in it.
     pub page: String,
-    /// The file that puts it on an Android phone.
-    pub file: String,
+    /// The file that puts it on an Android phone. `None` when nobody vouches for one: the page is
+    /// all there is.
+    pub file: Option<NewerFile>,
     /// Whether to ask about it now; else it only waits on Today.
     pub asks: bool,
+}
+
+/// An app file as it was signed; one of another size or sum is not it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewerFile {
+    pub address: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1560,6 +1602,9 @@ pub struct ProjectCard {
     /// Whether its budget opens for this person.
     #[serde(default)]
     pub budget: bool,
+    /// Whether its subscriptions open for this person.
+    #[serde(default)]
+    pub subscriptions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1778,6 +1823,8 @@ pub enum InboxKind {
     /// Their own week.
     WeekApproved,
     WeekReturned,
+    /// Something a project pays for renews soon.
+    Renewal,
 }
 
 /// A timesheet week and how it stands now.
@@ -1794,10 +1841,12 @@ pub struct InboxItem {
     pub kind: InboxKind,
     /// `None` for an integration.
     pub actor: Option<Person>,
-    /// What it is about: a task, a message or a week.
+    /// What it is about: a task, a message, a week or a renewal.
     pub task: Option<Task>,
     pub message: Option<Place>,
     pub week: Option<WeekRef>,
+    #[serde(default)]
+    pub renewal: Option<RenewalRef>,
     /// The comment, message or note in one line, empty when there is none here.
     pub text: String,
     pub created_ms: i64,
@@ -1920,6 +1969,9 @@ pub struct ChatData {
     pub chosen: bool,
     /// How many messages are pinned.
     pub pins: usize,
+    /// What the message says that was pinned last, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
     /// How many messages here this person has not read, muted or not, and the first of them.
     pub news: usize,
     pub first_new: Option<MessageId>,

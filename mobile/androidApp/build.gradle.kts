@@ -23,7 +23,10 @@ android {
         applicationId = "com.loomis.mobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = shipped.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionCode = shipped.split(".").map(String::toInt).fold(0) { code, part ->
+            require(part < 100) { "$shipped would count as another version: each part has two digits in the version code" }
+            code * 100 + part
+        }
         versionName = shipped
         // Libraries bring files for more processors than the Rust core is built for.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -50,6 +53,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep-rules.pro")
+        }
+        // What people get, on a computer without the real key: to see how fast it is.
+        create("trial") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 

@@ -1,15 +1,25 @@
 package com.loomis.mobile.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +28,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -26,25 +38,41 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.loomis.mobile.core.Call
 import com.loomis.mobile.core.Event
 import com.loomis.mobile.core.Session
@@ -59,6 +87,7 @@ import com.loomis.mobile.ui.model.Status as Presence
 import com.loomis.mobile.ui.model.Task
 import com.loomis.mobile.ui.model.Unsent
 import com.loomis.mobile.ui.parts.Avatar
+import com.loomis.mobile.ui.parts.Badge
 import com.loomis.mobile.ui.parts.Entering
 import com.loomis.mobile.ui.parts.Field
 import com.loomis.mobile.ui.parts.IconAction
@@ -66,30 +95,36 @@ import com.loomis.mobile.ui.parts.Icons
 import com.loomis.mobile.ui.parts.LocalActions
 import com.loomis.mobile.ui.parts.LocalBottomSpace
 import com.loomis.mobile.ui.parts.LocalHere
+import com.loomis.mobile.ui.parts.Quiet
 import com.loomis.mobile.ui.parts.TextAction
 import com.loomis.mobile.ui.parts.Title
 import com.loomis.mobile.ui.parts.WorkspaceMark
 import com.loomis.mobile.ui.parts.arrives
+import com.loomis.mobile.ui.parts.count
 import com.loomis.mobile.ui.parts.press
 import com.loomis.mobile.ui.parts.pulses
 import com.loomis.mobile.ui.parts.round
 import com.loomis.mobile.ui.parts.underline
 import com.loomis.mobile.ui.theme.Corners
+import com.loomis.mobile.ui.theme.LocalReducedMotion
 import com.loomis.mobile.ui.theme.LoomisTheme
 import com.loomis.mobile.ui.theme.Medium
+import com.loomis.mobile.ui.theme.Strong
 import com.loomis.mobile.ui.theme.type
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 /** The five places of the bar at the bottom. */
 enum class Tab(val title: String, val icon: ImageVector) {
-    Today("Today", Icons.Today),
+    Home("Home", Icons.Home),
     Tasks("Tasks", Icons.Tasks),
     Chat("Chat", Icons.Chat),
     Time("Time", Icons.Clock),
-    Reports("Reports", Icons.Reports),
+    More("More", Icons.Everything),
 }
 
-enum class TaskView(val title: String) { Board("Board"), List("List") }
+/** How the tasks of a project show, and the project itself at a glance. */
+enum class TaskView(val title: String) { Board("Board"), List("List"), Overview("Overview") }
 
 /** The sheets that any page can open. */
 sealed interface Over {
@@ -138,6 +173,9 @@ sealed interface Over {
     data object InviteLink : Over
     data object NewWorkspace : Over
     data object Switch : Over
+
+    /** The workspaces this person is in. */
+    data object Workspaces : Over
     data object Alerts : Over
     data class Update(val found: Event.Update) : Over
     data class Join(val channel: String) : Over
@@ -154,7 +192,7 @@ sealed interface Over {
 }
 
 /** Where the screens can send a person. */
-interface Go {
+internal interface Go {
     fun task(id: String)
 
     /** [at] is the message to show there. */
@@ -165,7 +203,16 @@ interface Go {
     fun hunt(channel: String? = null)
     fun timer()
     fun tab(tab: Tab)
+
+    /** What happened to this person's tasks, messages and weeks. */
+    fun notifications()
+
+    /** How the company does, and the weeks that wait for a yes. */
+    fun reports()
     fun project(id: String, view: TaskView)
+
+    /** Another page of a project, in the place of the one that is open. */
+    fun turn(page: ProjectPage, project: String)
     fun timeline(project: String)
 
     /** The milestones and releases of a project. */
@@ -176,6 +223,9 @@ interface Go {
 
     /** What a project may cost and costs, for people who may see money. */
     fun budget(project: String)
+
+    /** What a project pays for again and again, for people who may see money. */
+    fun subscriptions(project: String)
 
     /** What an hour of everyone costs, for those who set it. */
     fun rates()
@@ -255,8 +305,13 @@ interface Go {
     fun callPeople(name: String, users: List<String>)
 }
 
-val LocalGo = staticCompositionLocalOf<Go> { error("no Go") }
+internal val LocalGo = staticCompositionLocalOf<Go> { error("no Go") }
 val LocalSession = staticCompositionLocalOf<Session.SignedIn> { error("not signed in") }
+
+/** How much room there is: a phone has its tabs at the foot, a tablet at the side, and a wide window shows two pages beside each other. */
+internal enum class Room { Phone, Rail, Wide }
+
+internal val LocalRoom = staticCompositionLocalOf { Room.Phone }
 
 /** Tasks that were opened, the latest first. */
 internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>() }
@@ -264,24 +319,91 @@ internal val LocalRecent = staticCompositionLocalOf { mutableStateListOf<Task>()
 /** Comments that were begun on tasks and not sent, with what they answer: they are there again when the task is. */
 internal val LocalUnsent = staticCompositionLocalOf { mutableMapOf<String, Unsent>() }
 
+/** What the page in view asks before it is left, if something on it is not saved. */
+internal class Leave {
+    var asks: ((then: () -> Unit) -> Unit)? = null
+
+    /** Goes on with [then] once the page may be left. */
+    fun first(then: () -> Unit) = asks?.invoke(then) ?: then()
+}
+
+internal val LocalLeave = staticCompositionLocalOf { Leave() }
+
+/** While something is not saved, [ask] comes before the page is left: by Back, and by a pick at its left in a wide window. */
+@Composable
+internal fun AsksFirst(unsaved: Boolean, ask: (then: () -> Unit) -> Unit) {
+    val go = LocalGo.current
+    val leave = LocalLeave.current
+    val now by rememberUpdatedState(ask)
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = unsaved) { now(go::back) }
+    if (unsaved) DisposableEffect(leave) {
+        val asks: (() -> Unit) -> Unit = { now(it) }
+        leave.asks = asks
+        // The next page may have put its own there already.
+        onDispose { if (leave.asks === asks) leave.asks = null }
+    }
+}
+
 /** Goes up when the tab in view is pressed again: its page returns to the top. */
 internal val LocalTop = compositionLocalOf { 0 }
 
 /** Something above the pages keeps clear of the phone's own bar already. */
 internal val LocalCovered = compositionLocalOf { false }
 
+/** The head of this page is away, so that what is below gets its room. */
+internal val LocalFolded = compositionLocalOf { false }
+
+/** In a window this low, as on a phone on its side, heads and bars would leave next to nothing for the page itself. */
+private val LOW = 480.dp
+
+/** In a low window what [Folds] goes away while the page is scrolled down, and comes back as soon as it is scrolled up. Another page [of] the same place starts with all of it. */
+@Composable
+internal fun Folding(of: Any?, content: @Composable () -> Unit) {
+    val low = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < LOW
+    var folded by remember(of, low) { mutableStateOf(false) }
+    val scroll = remember(of, low) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (abs(available.y) > maxOf(1f, abs(available.x))) folded = available.y < 0
+                return Offset.Zero
+            }
+        }
+    }
+    CompositionLocalProvider(LocalFolded provides folded) {
+        Box(if (low) Modifier.nestedScroll(scroll) else Modifier) { content() }
+    }
+}
+
+/** A part of a page that makes room in a low window. */
+@Composable
+internal fun Folds(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val still = LocalReducedMotion.current
+    val size: FiniteAnimationSpec<IntSize> = if (still) snap() else spring(0.9f, 480f)
+    AnimatedVisibility(!LocalFolded.current, modifier, expandVertically(size) + fadeIn(tween(160)), shrinkVertically(size) + fadeOut(tween(120))) { Column { content() } }
+}
+
+/** The same for the head of a page: without it the phone's own bar still has its room. */
+@Composable
+internal fun FoldingHead(content: @Composable () -> Unit) = Box(Modifier.fillMaxWidth().background(LoomisTheme.colors.ground)) {
+    Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+    Folds(content = content)
+}
+
 /** The page that came in last. Coming back to it from a task, it stands there already. */
 internal val LocalEntered = staticCompositionLocalOf { arrayOfNulls<Any>(1) }
 
-/** A tab's page: who and where, search, a big title, then what is there. [fresh] things come in again. */
+/** Wider than this a page of words and rows is hard to read: it stays in the middle. */
+internal val READS = 720.dp
+
+/** A tab's page: who and where, a big title with what belongs beside it, then what is there. [fresh] things come in again. */
 @Composable
 internal fun TabPage(
-    title: String?,
+    title: String,
     loaded: Boolean,
     list: LazyListState = rememberLazyListState(),
     fresh: Any = Unit,
-    scrolls: Boolean = true,
-    bottom: Dp = LocalBottomSpace.current,
+    over: String? = null,
+    end: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val top = LocalTop.current
@@ -290,53 +412,113 @@ internal fun TabPage(
         if (top != seen[0]) list.animateScrollToItem(0)
         seen[0] = top
     }
-    val status = if (LocalCovered.current) 8.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val scrolled by remember(list) { derivedStateOf { list.canScrollBackward } }
     val entered = LocalEntered.current
-    key(fresh, loaded) {
-        val now = listOf(title, fresh, loaded)
-        val comes = remember { entered[0] != now }
-        SideEffect { entered[0] = now }
-        Entering(comes) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                list,
-                PaddingValues(top = status, bottom = bottom),
-                userScrollEnabled = scrolls,
-            ) {
-                item("who") { Who() }
-                item("offline") { OfflineBanner() }
-                if (title != null) item("title") { Title(title, Modifier.arrives().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 14.dp)) }
-                if (loaded) content() else item("wait") { Skeleton() }
+    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground), horizontalAlignment = Alignment.CenterHorizontally) {
+        Who(scrolled)
+        OfflineBanner()
+        key(fresh, loaded) {
+            val now = listOf(title, fresh, loaded)
+            val comes = remember { entered[0] != now }
+            SideEffect { entered[0] = now }
+            Entering(comes) {
+                LazyColumn(Modifier.weight(1f).widthIn(max = READS).fillMaxWidth(), list, PaddingValues(bottom = LocalBottomSpace.current)) {
+                    item("title") { PageTitle(title, over, end) }
+                    if (loaded) content() else item("wait") { Skeleton() }
+                }
             }
         }
     }
 }
 
+/** The same for a page that does not scroll as a whole, such as a board: what is in [content] stays where it is. */
 @Composable
-private fun Who() {
+internal fun TabFrame(title: String, over: String? = null, end: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxSize().background(LoomisTheme.colors.ground)) {
+        FoldingHead {
+            Who(false)
+            OfflineBanner()
+        }
+        Entering {
+            Folds { PageTitle(title, over, end) }
+            content()
+        }
+    }
+
+/** The name of a tab's page, a quiet line [over] it, and what belongs beside it. */
+@Composable
+internal fun PageTitle(title: String, over: String? = null, end: (@Composable () -> Unit)? = null) =
+    Row(Modifier.arrives().fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            if (over != null) Quiet(over, size = 13.5f)
+            Title(title)
+        }
+        end?.invoke()
+    }
+
+/** The workspace, which a press changes, whether all is sent, and the ways that lead out of every tab. A line parts it from what scrolled under it. */
+@Composable
+internal fun Who(scrolled: Boolean) {
     val go = LocalGo.current
     val session = LocalSession.current
     val said = session.said(LocalHere.current)
-    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    val line = LoomisTheme.colors.line
+    val part by animateColorAsState(if (scrolled) line else line.copy(alpha = 0f), tween(180))
+    Row(
+        Modifier.fillMaxWidth().drawBehind { drawLine(part, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+            .statusBarsPadding().padding(start = 12.dp, end = 8.dp, top = if (LocalCovered.current) 8.dp else 0.dp).heightIn(min = 52.dp),
+        Arrangement.SpaceBetween,
+        Alignment.CenterVertically,
+    ) {
         Row(
-            Modifier.weight(1f, fill = false).press({ go.account() }, CircleShape).semantics { contentDescription = "Your account, status and settings"; stateDescription = said }
-                .heightIn(min = 48.dp).padding(start = 6.dp, end = 8.dp),
-            Arrangement.spacedBy(10.dp),
+            Modifier.weight(1f, fill = false).press({ go.open(Over.Workspaces) }, Corners.Control, label = "Change workspace").heightIn(min = 48.dp).padding(horizontal = 4.dp),
+            Arrangement.spacedBy(9.dp),
             Alignment.CenterVertically,
         ) {
-            Avatar(session.me, size = 34.dp)
-            WorkspaceMark(session.mark, size = 20.dp)
-            Text(session.workspaceName, color = LoomisTheme.colors.text2, style = type(14f, Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            WorkspaceMark(session.mark, size = 28.dp)
+            Text(session.workspaceName, Modifier.weight(1f, fill = false), style = type(15.5f, Strong, -0.015f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.UpDown, null, Modifier.size(15.dp), tint = LoomisTheme.colors.quiet)
         }
-        IconAction(Icons.Search, "Search", go::search, size = 22.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Synced()
+            HeadAction(Icons.Search, "Search", go::search)
+            HeadAction(Icons.Bell, if (session.unread > 0) "Notifications, ${session.unread} new" else "Notifications", go::notifications, count = session.unread)
+            Box(
+                Modifier.press(go::account, CircleShape).semantics { contentDescription = "Your account, status and settings"; stateDescription = said }.size(44.dp, 48.dp),
+                Alignment.Center,
+            ) { Avatar(session.me, size = 31.dp) }
+        }
     }
+}
+
+/** A sign in the head of a page, and how much waits behind it. */
+@Composable
+internal fun HeadAction(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, tint: Color = LoomisTheme.colors.text, count: Int = 0) =
+    Box(modifier.press(onClick, Corners.Control).semantics { contentDescription = label }.size(44.dp, 48.dp), Alignment.Center) {
+        Icon(icon, null, Modifier.size(22.dp), tint = tint)
+        if (count > 0) Badge(count, Modifier.align(Alignment.TopCenter).padding(top = 8.dp).clearAndSetSemantics { })
+    }
+
+/** Whether everything is sent. A press tries again. */
+@Composable
+private fun Synced() {
+    val session = LocalSession.current
+    val actions = LocalActions.current
+    val colors = LoomisTheme.colors
+    val waits = session.waiting
+    val (icon, tint, said) = when {
+        session.link == Link.Online && waits == 0 -> Triple(Icons.Synced, colors.quiet, "Everything is sent")
+        session.link == Link.Online || session.link == Link.Connecting -> Triple(Icons.Refresh, colors.quiet, if (waits == 0) "Connecting" else "Sending ${count(waits, "change")}")
+        else -> Triple(Icons.Offline, colors.warn.mark, if (waits == 0) "Not connected" else "${count(waits, "change")} not sent yet")
+    }
+    HeadAction(icon, said, { if (session.link == Link.Offline) actions.send(Call.Retry) else actions.say(said) }, Modifier.pulses(icon == Icons.Refresh), tint)
 }
 
 /** The head of a page over the tabs. */
 @Composable
 internal fun PageHead(line: Boolean = false, onBack: () -> Unit = LocalGo.current::back, end: @Composable () -> Unit = { }, middle: @Composable RowScope.() -> Unit) {
     Row(
-        (if (line) Modifier.underline() else Modifier).fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp, bottom = if (line) 8.dp else 4.dp).heightIn(min = 48.dp),
+        (if (line) Modifier.underline() else Modifier).fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 8.dp, bottom = if (line) 4.dp else 0.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Icons.Back, "Back", onBack)
@@ -373,7 +555,7 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
     val tone = LoomisTheme.colors.warn
     AnimatedVisibility(shown != null, modifier) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).background(tone.fill, Corners.Control).heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).background(tone.fill, Corners.Control).heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
             Arrangement.spacedBy(12.dp),
             Alignment.CenterVertically,
         ) {
@@ -400,7 +582,7 @@ fun Skeleton(modifier: Modifier = Modifier) {
     if (!late) return
     val fill = LoomisTheme.colors.track
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp).semantics { contentDescription = "Loading" }.pulses(),
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics { contentDescription = "Loading" }.pulses(),
         Arrangement.spacedBy(18.dp),
     ) {
         Box(Modifier.fillMaxWidth(0.5f).height(26.dp).background(fill, round(9)))
