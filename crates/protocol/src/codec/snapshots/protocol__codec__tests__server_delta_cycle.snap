@@ -1,0 +1,98 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739282a773796e635f69641ea3726f7787a1
+74a54379636c65a26964c4100000000000000000000000000000005aa770726f
+6a656374c4100000000000000000000000000000000ba66e756d62657202a673
+7461727473cd5140a4656e6473cd514da86172636869766564c282a773796e63
+5f69641fa3726f778ea174a54973737565a26964c41000000000000000000000
+00000000000aa770726f6a656374c4100000000000000000000000000000000b
+a66e756d6265727ba57469746c65b2466978206c6f67696e2072656469726563
+74ae6465736372697074696f6e5f6d64d925e0a4a8e0a587e0a4aae0a4bee0a4
+b2e0a580202a2a626f6c642a2a20e697a5e69cace8aa9ea57374617465c41000
+00000000000000000000000000000caa69737375655f74797065a3427567a870
+72696f72697479a448696768a861737369676e6565c410000000000000000000
+00000000000001a8736f72745f6b6579a26132a86172636869766564c2a56379
+636c65c4100000000000000000000000000000005aa6747269616765c2a57570
+5f746f1f
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 30,
+            row: Cycle(
+                CycleRow {
+                    id: CycleId(
+                        00000000-0000-0000-0000-00000000005a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    number: 2,
+                    starts: Day(
+                        20800,
+                    ),
+                    ends: Day(
+                        20813,
+                    ),
+                    archived: false,
+                    name: "",
+                    goal: "",
+                    completed: None,
+                },
+            ),
+        },
+        Change {
+            sync_id: 31,
+            row: Issue(
+                IssueRow {
+                    id: IssueId(
+                        00000000-0000-0000-0000-00000000000a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    number: 123,
+                    title: "Fix login redirect",
+                    description_md: "न\u{947}पाली **bold** 日本語",
+                    state: WorkflowStateId(
+                        00000000-0000-0000-0000-00000000000c,
+                    ),
+                    issue_type: Bug,
+                    priority: High,
+                    assignee: Some(
+                        UserId(
+                            00000000-0000-0000-0000-000000000001,
+                        ),
+                    ),
+                    sort_key: SortKey(
+                        "a2",
+                    ),
+                    archived: false,
+                    parent: None,
+                    milestone: None,
+                    release: None,
+                    cycle: Some(
+                        CycleId(
+                            00000000-0000-0000-0000-00000000005a,
+                        ),
+                    ),
+                    labels: [],
+                    due: None,
+                    due_minute: None,
+                    start: None,
+                    estimate: None,
+                    logged_minutes: 0,
+                    triage: false,
+                    dates_locked: false,
+                    first_start: None,
+                    first_due: None,
+                    color: None,
+                },
+            ),
+        },
+    ],
+    up_to: 31,
+}

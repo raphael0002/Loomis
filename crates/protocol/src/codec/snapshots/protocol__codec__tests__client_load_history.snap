@@ -1,0 +1,14 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647982a1
+74ab4c6f6164486973746f7279a56973737565c4100000000000000000000000
+000000000a
+
+LoadHistory {
+    issue: IssueId(
+        00000000-0000-0000-0000-00000000000a,
+    ),
+    before: None,
+}

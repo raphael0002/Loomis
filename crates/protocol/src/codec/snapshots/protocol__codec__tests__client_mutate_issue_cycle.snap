@@ -1,0 +1,44 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c41000000000000000000000000000000020a26f70
+83a174ab5570646174654973737565a26964c410000000000000000000000000
+0000000aa5706174636881a56379636c6581a2546fc410000000000000000000
+0000000000005a
+
+Mutate(
+    Mutation {
+        id: 00000000-0000-0000-0000-000000000020,
+        op: UpdateIssue {
+            id: IssueId(
+                00000000-0000-0000-0000-00000000000a,
+            ),
+            patch: IssuePatch {
+                title: None,
+                description_md: None,
+                priority: None,
+                issue_type: None,
+                assignee: None,
+                archived: None,
+                parent: None,
+                milestone: None,
+                release: None,
+                cycle: Some(
+                    To(
+                        CycleId(
+                            00000000-0000-0000-0000-00000000005a,
+                        ),
+                    ),
+                ),
+                labels: None,
+                due: None,
+                due_minute: None,
+                start: None,
+                estimate: None,
+                color: None,
+            },
+        },
+    },
+)

@@ -777,3 +777,6 @@ pub(in crate::views) fn actions(root: Stateful<Div>, cx: &mut Context<Workspace>
         .on_action(cx.listener(|this, _: &PageStart, _, cx| this.scroll_viewer(Move::Start, cx)))
         .on_action(cx.listener(|this, _: &PageEnd, _, cx| this.scroll_viewer(Move::End, cx)))
 }
+
+#[cfg(test)]
+mod tests;

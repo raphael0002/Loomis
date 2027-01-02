@@ -1,0 +1,104 @@
+name: live
+
+# Coolify puts main on the server people use and tells GitHub when it is done. This asks that server
+# whether it is well and runs what it should. Once it runs a version that was never released, that
+# version is tagged and released: the apps of a version need its server. So a release is a merged
+# pull request named "chore: version 1.2.3" that raises the version; its text becomes the release notes.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: The live server
+    if: ${{ startsWith(github.event.deployment.environment, 'loomis:main') && contains(fromJSON('["success", "failure", "error"]'), github.event.deployment_status.state) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: The deployment went well
+        env:
+          STATE: ${{ github.event.deployment_status.state }}
+        run: |
+          [ "$STATE" = success ] || { echo "::error::Coolify could not put this on the server; the one before goes on running"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: It is well and runs this version
+        id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          server=$(grep -oE 'https://loomis\.[a-z0-9.-]+' crates/client/src/http.rs | head -1)
+          for _ in $(seq 20); do
+            health=$(curl -fsS --max-time 10 "$server/healthz" || true)
+            runs=$(curl -fsS --max-time 10 "$server/version" | tr -d '"' || true)
+            if [ "$health" = ok ] && [ "$runs" = "$version" ]; then
+              echo "The server is well and runs $version"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The server says \"$health\" and version \"$runs\", not $version"
+          exit 1
+
+  release:
+    name: Release a new version
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # Two deployments one after the other must not both release. Here and not for all of this file:
+    # an event that is left out below would push a waiting one out.
+    concurrency:
+      group: live-release
+      cancel-in-progress: false
+    permissions:
+      checks: read
+      contents: write
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+          DOWNLOADS: raphael0002/loomis-downloads
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' | sed 's#^refs/tags/v##')
+          if grep -qxF "$VERSION" <<< "$tags"; then
+            if gh api "repos/$DOWNLOADS/releases/tags/v$VERSION" --silent 2> /dev/null; then
+              echo "$VERSION is released already"
+              exit 0
+            fi
+            going=$(gh run list --workflow release.yml --branch "v$VERSION" --json status --jq '[.[] | select(.status != "completed")] | length')
+            if [ "$going" = 0 ]; then
+              gh workflow run release.yml --ref "v$VERSION"
+              echo "::notice::Release of $VERSION started again: it has its tag, but was never published"
+            fi
+            exit 0
+          fi
+          if [ "$(printf '%s\n%s\n' "$tags" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "::error::$VERSION is older than what was released"
+            exit 1
+          fi
+          # Never before all checks of this commit passed: a tag stays for good.
+          while true; do
+            result=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/check-runs?check_name=All%20checks" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | max_by(.id) | .conclusion // "none yet"')
+            case $result in
+              success) break ;;
+              "none yet") sleep 30 ;;
+              *) echo "::error::$VERSION is not released, its checks ended with: $result"; exit 1 ;;
+            esac
+          done
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" --silent
+          # A tag that a workflow makes starts no other, so this one is started by name.
+          gh workflow run release.yml --ref "v$VERSION"
+          echo "::notice::Release of $VERSION started"

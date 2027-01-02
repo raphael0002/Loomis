@@ -1,0 +1,22 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c410019000000000700080000000000000aaa26f70
+83a174a94c6f636b4461746573a46974656d81a94d696c6573746f6e65c41000
+00000000000000000000000000003ca66c6f636b6564c3
+
+Mutate(
+    Mutation {
+        id: 01900000-0000-7000-8000-0000000000aa,
+        op: LockDates {
+            item: Milestone(
+                MilestoneId(
+                    00000000-0000-0000-0000-00000000003c,
+                ),
+            ),
+            locked: true,
+        },
+    },
+)

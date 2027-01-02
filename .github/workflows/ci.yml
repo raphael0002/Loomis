@@ -1,5 +1,8 @@
 name: ci
 
+# What must hold before something reaches main, and with it the server people use. Each part runs on
+# a machine of its own, all at once; "All checks" is the one that main asks for. The tests are here
+# and not in the hook before a push, so that they run for everyone and the same way.
 on:
   pull_request:
   push:
@@ -9,18 +12,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # On main each commit keeps its own result: a release asks for it.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Named, it also stops at a fault in the middle of a pipe.
+defaults:
+  run:
+    shell: bash
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
   SQLX_OFFLINE: "true"
+  PROPTEST_CASES: 256
+  SIM_CLIENTS: 8
+  SIM_OPS: 200
+  SIM_SEEDS: 100
 
 jobs:
-  guard:
-    name: Paths, secrets and markers
+  changed:
+    name: What changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.changed.outputs.app }}
+      server: ${{ steps.changed.outputs.server }}
+      phone: ${{ steps.changed.outputs.phone }}
+      tests: ${{ steps.changed.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge and its two parents.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: What changed
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash .github/changed.sh "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
+  guard:
+    name: Paths, secrets and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,6 +64,8 @@ jobs:
           persist-credentials: false
       - name: Forbidden paths
         run: |
+          sh .github/forbidden-paths.test.sh
+          bash .github/changed.test.sh
           bad=$(git -c core.quotepath=off ls-files | grep -Ei -f .github/forbidden-paths.regex || true)
           if [ -n "$bad" ]; then
             echo "::error::Forbidden files are tracked:"
@@ -41,9 +79,25 @@ jobs:
             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts=HEAD .
+          "$RUNNER_TEMP/gitleaks" git --verbose --no-banner --redact --log-opts=HEAD .
       - name: Shell scripts
-        run: shellcheck deploy/*.sh installer/*.sh installer/macos/*.sh
+        run: shellcheck .github/*.sh deploy/*.sh installer/*.sh installer/macos/*.sh
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: zizmor@1.33.1
+      # A mistake in a workflow shows only when it runs, which for a release is too late.
+      - name: Workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Faults and doubts, not matters of taste.
+          SHELLCHECK_OPTS: --severity=warning
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+          zizmor --min-severity medium .github/workflows
       - name: No TODO markers
         run: |
           if git grep -nE '\b(TODO|FIXME|XXX|HACK)\b' -- '*.rs' '*.toml' '*.sql' '*.yml' ':!.github/workflows/ci.yml'; then
@@ -51,85 +105,120 @@ jobs:
             exit 1
           fi
 
-  windows-x64:
-    name: Windows x64 (fmt, clippy, build)
-    needs: guard
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Read from stdin, a file is checked alone: cargo fmt would look for the test modules, which
-      # stay out of the repository. rustfmt then prints what differs, and ends well all the same. What
-      # is in vendor/ keeps the form LiveKit gave it.
-      - name: Format
-        shell: bash
-        run: |
-          bad=0
-          while read -r file; do
-            if ! out=$(rustfmt --check --edition 2024 < "$file" 2>&1) || [ -n "$out" ]; then
-              echo "$out"
-              echo "::error file=$file::Not formatted"
-              bad=1
-            fi
-          done < <(git ls-files '*.rs' ':!vendor')
-          exit "$bad"
-      - name: Sound library
-        shell: bash
-        run: |
-          library=$(bash installer/webrtc.sh win-x64)
-          echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
-      - run: cargo clippy --workspace --lib --bins --locked -- -D warnings
-      - run: cargo build --workspace --release --locked
-
-  macos:
-    name: macOS (clippy, build, Intel check)
-    needs: guard
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install && rustup target add x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Sound libraries
-        run: |
-          apple=$(bash installer/webrtc.sh mac-arm64)
-          intel=$(bash installer/webrtc.sh mac-x64)
-          printf 'LK_CUSTOM_WEBRTC=%s\nINTEL_WEBRTC=%s\n' "$apple" "$intel" >> "$GITHUB_ENV"
-      - run: cargo clippy -p app --bins --locked -- -D warnings
-      - run: cargo build -p app --release --locked
-      - run: LK_CUSTOM_WEBRTC=$INTEL_WEBRTC cargo check -p app --target x86_64-apple-darwin --locked
-
-  linux-arm64:
-    name: Linux ARM64 (server, cross-built)
-    needs: guard
+  deps:
+    name: Format and dependencies
     runs-on: ubuntu-24.04
-    env:
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy -p server --target aarch64-unknown-linux-gnu --lib --bins --locked -- -D warnings
-      - run: cargo build -p server --target aarch64-unknown-linux-gnu --release --locked
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - run: cargo fmt --all --check
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          name: loomis-server-aarch64-linux
-          path: target/aarch64-unknown-linux-gnu/release/loomis-server
-          if-no-files-found: error
-          retention-days: 7
+          tool: cargo-deny,cargo-machete
+      - run: cargo deny check
+      - run: cargo machete
+      - name: The domain stays pure
+        run: |
+          tree=$(cargo tree -p domain -e normal --prefix none --locked)
+          if grep -E '^(tokio|sqlx|rusqlite|gpui|gpui-kit|reqwest|axum|tungstenite) ' <<< "$tree"; then
+            echo "::error::domain must not depend on I/O, an async runtime, a database or a window"
+            exit 1
+          fi
+
+  server-lint:
+    name: Server (clippy, SQL)
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy -p server -p client -p mobile -p protocol -p domain --all-targets --locked -- -D warnings
+      # Nothing here outlives the job, so PostgreSQL need not wait for a disk.
+      - name: PostgreSQL
+        run: |
+          docker run -d --name db --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
+          until docker exec db pg_isready -q -h 127.0.0.1; do sleep 1; done
+      # What only a phone has would else be compiled for the first time by a release.
+      - name: The core for Android
+        run: |
+          rustup target add aarch64-linux-android
+          tools=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$tools/aarch64-linux-android26-clang
+          export CXX_aarch64_linux_android=$tools/aarch64-linux-android26-clang++
+          export AR_aarch64_linux_android=$tools/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+          export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME
+          cargo clippy -p mobile --lib --target aarch64-linux-android --locked -- -D warnings
+      # The saved answers in .sqlx are what the build trusts: they must be those of the migrations.
+      - name: SQL
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/loomis
+        run: |
+          [ "$(cargo sqlx --version 2> /dev/null)" = "sqlx-cli-sqlx 0.9.1" ] ||
+            cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
+          cargo sqlx database setup --source migrations
+          (cd crates/server && SQLX_OFFLINE=false cargo sqlx prepare)
+          # Which columns can be empty is a guess from the plan of the query, and that changes with what
+          # is in the database. The line above has just compiled the server with the guesses of this one.
+          for folder in .sqlx crates/server/.sqlx; do
+            (cd "$folder" && for file in *.json; do jq -cS --arg file "$file" '[$file, del(.describe.nullable)]' "$file"; done) \
+              > "$RUNNER_TEMP/${folder//\//-}.txt"
+          done
+          diff "$RUNNER_TEMP/.sqlx.txt" "$RUNNER_TEMP/crates-server-.sqlx.txt" ||
+            { echo "::error::Run cargo sqlx prepare --workspace"; exit 1; }
+
+  server-tests:
+    name: Server and core (tests)
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-nextest@0.9.154
+      # Nothing here outlives the job, so PostgreSQL need not wait for a disk.
+      - name: PostgreSQL
+        run: |
+          docker run -d --name db --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
+          until docker exec db pg_isready -q -h 127.0.0.1; do sleep 1; done
+          # Not as the administrator: to that one the walls between workspaces do not apply.
+          docker exec db psql -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB PASSWORD 'ci'" \
+            -c "CREATE DATABASE loomis OWNER loomis"
+      - name: Tests
+        env:
+          DATABASE_URL: postgres://loomis:ci@127.0.0.1:5432/loomis
+          ONLY: ${{ needs.changed.outputs.tests }}
+        run: cargo nextest run --profile ci --locked -p server -p client -p mobile -p protocol -p domain -E "$ONLY"
+      - run: cargo test --doc --locked -p server -p client -p mobile -p protocol -p domain
 
   image:
     name: Server image (ARM64, as the host builds it)
-    needs: guard
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,17 +238,146 @@ jobs:
           docker logs server
           exit 1
 
-  deps:
-    name: Dependencies (deny, machete)
-    needs: guard
-    runs-on: ubuntu-24.04
+  windows:
+    name: Windows app (clippy, build)
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    # The release optimizes across all crates, which takes most of its time and finds no mistakes.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Sound library
+        run: |
+          library=$(bash installer/webrtc.sh win-x64)
+          echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build -p app --release --locked
+
+  windows-tests:
+    name: Windows app (tests)
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-deny,cargo-machete
-      - run: cargo deny check
-      - run: cargo machete
+          tool: cargo-nextest@0.9.154
+      - name: PostgreSQL
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\pg"
+          & "$env:PGBIN\initdb.exe" -D $data -U postgres -A trust -E UTF8 --locale=C | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Content "$data\postgresql.conf" "fsync=off`nsynchronous_commit=off`nfull_page_writes=off`nmax_connections=300"
+          & "$env:PGBIN\pg_ctl.exe" start -w -D $data -l "$env:RUNNER_TEMP\pg.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # As on Linux: not the administrator.
+          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB" `
+            -c "CREATE DATABASE loomis OWNER loomis"
+          exit $LASTEXITCODE
+      - name: Sound library
+        run: |
+          library=$(bash installer/webrtc.sh win-x64)
+          echo "LK_CUSTOM_WEBRTC=$library" >> "$GITHUB_ENV"
+      # The client again, as it keeps sign-ins and updates itself in the way of Windows here.
+      - name: Tests
+        env:
+          DATABASE_URL: postgres://loomis@127.0.0.1:5432/loomis
+        run: cargo nextest run --profile ci --locked -p app -p voice -p client -E 'not binary(=sim)'
+
+  macos:
+    name: macOS app (clippy, build, Intel check)
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves: what a pull request saves, no other can read, and it pushes main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Sound libraries
+        run: |
+          apple=$(bash installer/webrtc.sh mac-arm64)
+          intel=$(bash installer/webrtc.sh mac-x64)
+          printf 'LK_CUSTOM_WEBRTC=%s\nINTEL_WEBRTC=%s\n' "$apple" "$intel" >> "$GITHUB_ENV"
+      - run: cargo clippy -p app --bins --locked -- -D warnings
+      - run: cargo build -p app --release --locked
+      - run: LK_CUSTOM_WEBRTC=$INTEL_WEBRTC cargo check -p app --target x86_64-apple-darwin --locked
+
+  phone:
+    name: Phone app (tests)
+    needs: changed
+    if: ${{ needs.changed.outputs.phone == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: cd mobile && sh gradlew --no-daemon :shared:testAndroidHostTest :androidApp:compileReleaseKotlin
+
+  # Ships nothing by itself: deploy.yml takes it, once there is a host for it.
+  linux-arm64:
+    name: Server for a host of our own
+    if: ${{ github.event_name == 'push' && vars.DEPLOY_HOST != '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build -p server --release --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loomis-server-aarch64-linux
+          path: target/release/loomis-server
+          if-no-files-found: error
+          retention-days: 7
+
+  # The one name that main asks for. A part that was left out is fine, one that failed or was
+  # stopped is not.
+  all:
+    name: All checks
+    needs: [changed, guard, deps, server-lint, server-tests, image, windows, windows-tests, macos, phone, linux-arm64]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$RESULTS"
+          jq -e '.changed.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" > /dev/null

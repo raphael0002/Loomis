@@ -1,0 +1,16 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a8496e736967687473a770726f6a656374c410000000000000000000000000
+0000000ba67265706f7274c0
+
+Insights {
+    project: Some(
+        ProjectId(
+            00000000-0000-0000-0000-00000000000b,
+        ),
+    ),
+    report: None,
+}

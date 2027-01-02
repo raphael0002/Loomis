@@ -1,0 +1,15 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647982a1
+74a850726573656e6365a776696577696e67c410000000000000000000000000
+0000000a
+
+Presence {
+    viewing: Some(
+        IssueId(
+            00000000-0000-0000-0000-00000000000a,
+        ),
+    ),
+}

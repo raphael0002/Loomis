@@ -91,17 +91,13 @@ mcp.json
 *.spec.md
 *.prd.md
 
-# Tests, benches, examples, fuzzing, local tooling
-**/tests/
+# Benches, examples, fuzzing, local tooling
 **/benches/
 **/examples/
-**/fixtures/
 **/test_data/
-/mobile/**/src/*[tT]est/
-**/*_test.rs
-**/tests.rs
-**/proptest-regressions/
-*.snap
+# What a test wrote that is not yet agreed to
+*.snap.new
+*.pending-snap
 *.profraw
 /coverage/
 /local/

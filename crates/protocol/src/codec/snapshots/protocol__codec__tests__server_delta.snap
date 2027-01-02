@@ -1,0 +1,162 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a544656c7461a76368616e6765739482a773796e635f696401a3726f778aa1
+74a750726f6a656374a26964c4100000000000000000000000000000000ba36b
+6579a3574542a46e616d65a757656273697465a5636f6c6f72a7233545364144
+32a46c656164c41000000000000000000000000000000001aa7669736962696c
+697479a65075626c6963a86172636869766564c2a57374617274cd5136a67461
+72676574c082a773796e635f696402a3726f7786a174a55374617465a26964c4
+100000000000000000000000000000000ca770726f6a656374c4100000000000
+000000000000000000000ba46e616d65a9496e20726576696577a86361746567
+6f7279aa496e50726f6772657373a8736f72745f6b6579a2613382a773796e63
+5f696403a3726f778da174a54973737565a26964c41000000000000000000000
+00000000000aa770726f6a656374c4100000000000000000000000000000000b
+a66e756d6265727ba57469746c65b2466978206c6f67696e2072656469726563
+74ae6465736372697074696f6e5f6d64d925e0a4a8e0a587e0a4aae0a4bee0a4
+b2e0a580202a2a626f6c642a2a20e697a5e69cace8aa9ea57374617465c41000
+00000000000000000000000000000caa69737375655f74797065a3427567a870
+72696f72697479a448696768a861737369676e6565c410000000000000000000
+00000000000001a8736f72745f6b6579a26132a86172636869766564c2a67472
+69616765c282a773796e635f696404a3726f778ea174a64d656d626572a47573
+6572c41000000000000000000000000000000001a46e616d65a441736861a472
+6f6c65a541646d696ea6737461747573a6416374697665a5656d61696cb06173
+6861406578616d706c652e636f6da7696e7669746564c2a766696e616e6365c3
+a7726f6c655f6964c41000000000000000000000000000000046a46c656164c4
+1000000000000000000000000000000002a57469746c65a844657369676e6572
+a6737461727473cd021ca4656e6473cd03fcac7765656b5f6d696e75746573cd
+0960a575705f746f04
+
+Delta {
+    changes: [
+        Change {
+            sync_id: 1,
+            row: Project(
+                ProjectRow {
+                    id: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    key: "WEB",
+                    name: "Website",
+                    color: "#5E6AD2",
+                    lead: Some(
+                        UserId(
+                            00000000-0000-0000-0000-000000000001,
+                        ),
+                    ),
+                    visibility: Public,
+                    archived: false,
+                    start: Some(
+                        Day(
+                            20790,
+                        ),
+                    ),
+                    target: None,
+                    health: None,
+                    linked_moves: IfNeeded,
+                },
+            ),
+        },
+        Change {
+            sync_id: 2,
+            row: State(
+                StateRow {
+                    id: WorkflowStateId(
+                        00000000-0000-0000-0000-00000000000c,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    name: "In review",
+                    category: InProgress,
+                    sort_key: SortKey(
+                        "a3",
+                    ),
+                },
+            ),
+        },
+        Change {
+            sync_id: 3,
+            row: Issue(
+                IssueRow {
+                    id: IssueId(
+                        00000000-0000-0000-0000-00000000000a,
+                    ),
+                    project: ProjectId(
+                        00000000-0000-0000-0000-00000000000b,
+                    ),
+                    number: 123,
+                    title: "Fix login redirect",
+                    description_md: "न\u{947}पाली **bold** 日本語",
+                    state: WorkflowStateId(
+                        00000000-0000-0000-0000-00000000000c,
+                    ),
+                    issue_type: Bug,
+                    priority: High,
+                    assignee: Some(
+                        UserId(
+                            00000000-0000-0000-0000-000000000001,
+                        ),
+                    ),
+                    sort_key: SortKey(
+                        "a2",
+                    ),
+                    archived: false,
+                    parent: None,
+                    milestone: None,
+                    release: None,
+                    cycle: None,
+                    labels: [],
+                    due: None,
+                    due_minute: None,
+                    start: None,
+                    estimate: None,
+                    logged_minutes: 0,
+                    triage: false,
+                    dates_locked: false,
+                    first_start: None,
+                    first_due: None,
+                    color: None,
+                },
+            ),
+        },
+        Change {
+            sync_id: 4,
+            row: Member(
+                MemberRow {
+                    user: UserId(
+                        00000000-0000-0000-0000-000000000001,
+                    ),
+                    name: "Asha",
+                    role: Admin,
+                    status: Active,
+                    email: "asha@example.com",
+                    invited: false,
+                    finance: true,
+                    role_id: Some(
+                        RoleId(
+                            00000000-0000-0000-0000-000000000046,
+                        ),
+                    ),
+                    lead: Some(
+                        UserId(
+                            00000000-0000-0000-0000-000000000002,
+                        ),
+                    ),
+                    title: "Designer",
+                    starts: Some(
+                        540,
+                    ),
+                    ends: Some(
+                        1020,
+                    ),
+                    week_minutes: 2400,
+                    picture: None,
+                },
+            ),
+        },
+    ],
+    up_to: 4,
+}

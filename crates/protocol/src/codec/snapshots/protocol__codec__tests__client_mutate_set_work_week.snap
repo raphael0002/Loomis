@@ -1,0 +1,26 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647983a1
+74a64d7574617465a26964c410019000000000700080000000000000aaa26f70
+83a174ab536574576f726b5765656ba47765656b97c3c3c3c3c3c2c2ab646179
+5f6d696e75746573cd01c2
+
+Mutate(
+    Mutation {
+        id: 01900000-0000-7000-8000-0000000000aa,
+        op: SetWorkWeek {
+            week: [
+                true,
+                true,
+                true,
+                true,
+                true,
+                false,
+                false,
+            ],
+            day_minutes: 450,
+        },
+    },
+)

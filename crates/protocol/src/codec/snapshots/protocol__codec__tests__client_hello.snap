@@ -1,0 +1,11 @@
+---
+source: crates/protocol/src/codec/tests.rs
+expression: "format!(\"{}\\n{body:#?}\", hex(&bytes))"
+---
+83a17601a26964c410019000000000700080000000000000aaa4626f647982a1
+74a548656c6c6fac6c6173745f73796e635f69642a
+
+Hello {
+    last_sync_id: 42,
+    here: None,
+}

@@ -1,0 +1,16 @@
+# How GitHub runs the tests: cargo nextest run --profile ci
+[profile.ci]
+# All that is broken is told at once.
+fail-fast = false
+failure-output = "immediate-final"
+status-level = "slow"
+final-status-level = "flaky"
+# No second tries: a test that fails now and then is a fault to find.
+retries = 0
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Many computers, a faulty network and a hundred random courses: by far the longest.
+[[profile.ci.overrides]]
+filter = "binary(=sim)"
+slow-timeout = { period = "300s", terminate-after = 4 }
+threads-required = 2
