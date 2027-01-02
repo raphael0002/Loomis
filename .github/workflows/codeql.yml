@@ -2,6 +2,7 @@ name: codeql
 
 # Looks for weak code. The findings are under Security, Code scanning; nothing waits for them.
 # The C++ in vendor/ is LiveKit's and is left out.
+# GitHub takes findings only from public repositories, so a private one is not looked at.
 on:
   pull_request:
   push:
@@ -19,6 +20,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
