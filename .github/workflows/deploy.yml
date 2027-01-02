@@ -3,7 +3,8 @@ name: deploy
 # Ships the ARM64 server that CI built on main. Dormant until the VM exists: set the repository
 # variables DEPLOY_HOST, DEPLOY_USER and DEPLOY_KNOWN_HOSTS and the secret DEPLOY_SSH_KEY.
 on:
-  workflow_run:
+  # It runs no code of a pull request: the job below takes only what a push to main here has built.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [ci]
     types: [completed]
     branches: [main]
