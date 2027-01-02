@@ -204,10 +204,11 @@ jobs:
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300
           until docker exec db pg_isready -q -h 127.0.0.1; do sleep 1; done
           # Not as the administrator: to that one the walls between workspaces do not apply.
-          docker exec db psql -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB PASSWORD 'ci'"
+          docker exec db psql -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB PASSWORD 'ci'" \
+            -c "CREATE DATABASE loomis OWNER loomis"
       - name: Tests
         env:
-          DATABASE_URL: postgres://loomis:ci@127.0.0.1:5432/postgres
+          DATABASE_URL: postgres://loomis:ci@127.0.0.1:5432/loomis
           ONLY: ${{ needs.changed.outputs.tests }}
         run: cargo nextest run --profile ci --locked -p server -p client -p mobile -p protocol -p domain -E "$ONLY"
       - run: cargo test --doc --locked -p server -p client -p mobile -p protocol -p domain
@@ -291,7 +292,8 @@ jobs:
           & "$env:PGBIN\pg_ctl.exe" start -w -D $data -l "$env:RUNNER_TEMP\pg.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # As on Linux: not the administrator.
-          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB"
+          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -c "CREATE ROLE loomis LOGIN CREATEDB" `
+            -c "CREATE DATABASE loomis OWNER loomis"
           exit $LASTEXITCODE
       - name: Sound library
         run: |
@@ -300,7 +302,7 @@ jobs:
       # The client again, as it keeps sign-ins and updates itself in the way of Windows here.
       - name: Tests
         env:
-          DATABASE_URL: postgres://loomis@127.0.0.1:5432/postgres
+          DATABASE_URL: postgres://loomis@127.0.0.1:5432/loomis
         run: cargo nextest run --profile ci --locked -p app -p voice -p client -E 'not binary(=sim)'
 
   macos:
