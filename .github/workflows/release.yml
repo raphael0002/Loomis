@@ -19,8 +19,8 @@ name: release
 # public keys the app trusts with a comma between them, and the secret LOOMIS_UPDATE_KEY, the private
 # half of one; installer/update-keys.sh makes them. Without them the app tells about a new version and
 # opens the Releases page.
-# The jobs that sign run in the environment "release". Let only `v*` tags use it, and keep the
-# secrets for signing in it: then a push to a branch cannot reach them.
+# The jobs that sign or publish run in the environment "release", which only `v*` tags may use. Keep
+# the secrets in it, all but the Mac's certificate: then a push to a branch cannot reach them.
 # A change to how the Mac app is packed builds, installs and starts that one before it is merged, and
 # releases nothing.
 on:
@@ -82,9 +82,16 @@ jobs:
               *) echo "::error::The checks of this commit ended with: $result"; exit 1 ;;
             esac
           done
+
+  downloads:
+    name: The downloads can be written
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    steps:
       # Only who may write there gets an answer; it changes nothing.
       - name: The downloads can be written
-        if: ${{ github.ref_type == 'tag' }}
         env:
           GH_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
         run: |
@@ -93,7 +100,7 @@ jobs:
 
   windows:
     name: Windows installer
-    needs: settings
+    needs: [settings, downloads]
     if: ${{ github.ref_type == 'tag' }}
     runs-on: windows-2025
     timeout-minutes: 60
@@ -198,6 +205,7 @@ jobs:
     name: Publish the Windows app
     needs: sign
     runs-on: ubuntu-24.04
+    environment: release
     timeout-minutes: 15
     permissions:
       actions: read
@@ -561,6 +569,7 @@ jobs:
     needs: [release, macos, sign-android, contents]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
+    environment: release
     timeout-minutes: 15
     permissions:
       actions: read
