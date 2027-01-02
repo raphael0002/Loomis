@@ -1,7 +1,8 @@
 name: codeql
 
 # Looks for weak code. The findings are under Security, Code scanning; nothing waits for them.
-# The C++ in vendor/ is LiveKit's and is left out.
+# The C++ in vendor/ is LiveKit's and is left out. So are tests: they make up secrets on purpose, and
+# findings about those would hide the real ones. gitleaks (ci.yml) does look for secrets in them.
 # GitHub takes findings only from public repositories, so a private one is not looked at.
 on:
   pull_request:
@@ -54,7 +55,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           config: |
-            paths-ignore: [vendor]
+            paths-ignore: [vendor, '**/tests/**', '**/tests.rs']
       - name: Compile the phone app
         if: matrix.language == 'java-kotlin'
         run: cd mobile && sh gradlew --no-daemon --no-build-cache :androidApp:compileReleaseKotlin
