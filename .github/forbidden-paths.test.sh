@@ -1,7 +1,7 @@
 #!/bin/sh
 # What .github/forbidden-paths.regex must stop and let through. CI and the hook before a push run it.
 set -u
-cd "$(git rev-parse --show-toplevel)"
+cd "$(git rev-parse --show-toplevel)" || exit 1
 RE=.github/forbidden-paths.regex
 [ -f "$RE" ] || { echo "FAIL: $RE missing"; exit 1; }
 fails=0
@@ -26,4 +26,5 @@ for p in README.md .github/assets/board.png Cargo.toml Cargo.lock .gitignore rus
   mobile/shared/src/commonTest/kotlin/ATest.kt; do
   check allow "$p"
 done
-[ "$fails" -eq 0 ] && echo "guard_test: all passed" || { echo "guard_test: $fails failed"; exit 1; }
+[ "$fails" -eq 0 ] || { echo "guard_test: $fails failed"; exit 1; }
+echo "guard_test: all passed"

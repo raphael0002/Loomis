@@ -2,7 +2,10 @@ name: release
 
 # A version tag builds the app for Windows, a Mac and Android, and puts them on the Releases page of
 # LOOMIS_DOWNLOADS, a public repository with nothing but them, as apps cannot see into a private one:
+# live.yml makes the tag and starts this, once the server runs a version that was never released. By
+# hand it is:
 #   git tag v0.1.0 && git push origin v0.1.0
+# The text of the merged pull request "chore: version 0.1.0" becomes the release notes.
 # The secret LOOMIS_DOWNLOADS_TOKEN may write there and nowhere else: a fine-grained token for that one
 # repository, with Contents set to read and write.
 # Android needs these repository secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and
@@ -23,11 +26,16 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
   pull_request:
     paths: ["installer/macos/**", ".github/workflows/release.yml"]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,16 +46,45 @@ env:
 jobs:
   # Before an hour of building, and whether or not this release will be signed.
   settings:
-    name: Update keys and the server needed
+    name: May this be released
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      checks: read
+      contents: read
     steps:
+      - name: Only a tag is released
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' }}
+        run: |
+          echo "::error::Start this on a version tag"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash installer/update-settings.sh
+      - name: The tag names the version, is in main, and passed all checks there
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ "v$version" = "$GITHUB_REF_NAME" ] ||
+            { echo "::error::$GITHUB_REF_NAME is not the version in Cargo.toml, $version"; exit 1; }
+          place=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          [[ $place =~ ^(identical|behind)$ ]] || { echo "::error::$GITHUB_REF_NAME is not in main"; exit 1; }
+          # It may be tagged while they still run.
+          while true; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=All%20checks" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | max_by(.id) | .conclusion // "none yet"')
+            case $result in
+              success) break ;;
+              "none yet") sleep 30 ;;
+              *) echo "::error::The checks of this commit ended with: $result"; exit 1 ;;
+            esac
+          done
       # Only who may write there gets an answer; it changes nothing.
       - name: The downloads can be written
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.ref_type == 'tag' }}
         env:
           GH_TOKEN: ${{ secrets.LOOMIS_DOWNLOADS_TOKEN }}
         run: |
@@ -57,8 +94,9 @@ jobs:
   windows:
     name: Windows installer
     needs: settings
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.ref_type == 'tag' }}
     runs-on: windows-2025
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -67,14 +105,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - name: The tag names the version in Cargo.toml
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "app").version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::$GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_ENV"
       - name: Build
         env:
           LOOMIS_SERVER_URL: ${{ vars.LOOMIS_SERVER_URL }}
@@ -126,6 +157,7 @@ jobs:
     name: Sign the update
     needs: windows
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: release
     permissions:
       actions: read
@@ -166,9 +198,11 @@ jobs:
     name: Publish the Windows app
     needs: sign
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
       - name: Make the release
         env:
@@ -184,8 +218,11 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name loomis-update
             files+=(Loomis-update.txt)
           fi
+          version=${GITHUB_REF_NAME#v}
+          gh pr list --state merged --base main --search "\"chore: version $version\" in:title" --json title,body |
+            jq -r --arg title "chore: version $version" '[.[] | select(.title == $title)][0].body // ""' > notes.txt
           GH_TOKEN=$DOWNLOADS_TOKEN gh release create "$GITHUB_REF_NAME" -R "$LOOMIS_DOWNLOADS" \
-            --title "Loomis ${GITHUB_REF_NAME#v}" --notes "" -- "${files[@]}"
+            --title "Loomis $version" --notes-file notes.txt -- "${files[@]}"
 
   # Each kind of Mac on a machine of its own, as one after the other took twice as long. The
   # certificate is not here: what a dependency's build could do with it, it does not do.
@@ -193,6 +230,7 @@ jobs:
     name: macOS program (${{ matrix.library }})
     needs: settings
     runs-on: macos-26
+    timeout-minutes: 60
     strategy:
       matrix:
         include:
@@ -224,6 +262,7 @@ jobs:
     name: macOS disk image
     needs: mac-programs
     runs-on: macos-26
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: read
@@ -238,14 +277,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: The tag names the version in Cargo.toml
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "app").version')
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::$GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_ENV"
       - name: The programs that were built
         env:
           GH_TOKEN: ${{ github.token }}
@@ -376,8 +408,9 @@ jobs:
   android:
     name: Android app
     needs: settings
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.ref_type == 'tag' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -426,6 +459,7 @@ jobs:
     name: Sign the Android app and its update
     needs: android
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: release
     permissions:
       actions: read
@@ -497,8 +531,9 @@ jobs:
   contents:
     name: List of contents (SBOM)
     needs: settings
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.ref_type == 'tag' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -526,6 +561,7 @@ jobs:
     needs: [release, macos, sign-android, contents]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -559,6 +595,18 @@ jobs:
             downloads upload --clobber -- Loomis-phone-update.txt
           fi
 
+  # As an app and a person get them, without any right to them.
+  check:
+    name: The release as people get it
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash installer/check-release.sh "${GITHUB_REF_NAME#v}" "$LOOMIS_DOWNLOADS"
+
   # Proof that these files came from this workflow and commit, for `gh attestation verify`. Last, so
   # that a fault here leaves the release as it is. GitHub keeps such proofs for public repositories.
   attest:
@@ -566,6 +614,7 @@ jobs:
     needs: [release, macos, sign-android, contents, publish]
     if: ${{ !cancelled() && needs.release.result == 'success' && !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read

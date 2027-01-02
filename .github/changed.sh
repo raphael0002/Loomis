@@ -24,8 +24,7 @@ if [ -n "$files" ]; then
   # Only code of our crates: then the tests of those and of all that is made of them.
   rest=$(grep -vE "$not_server" <<< "$files" || true)
   if [ -n "$rest" ] && ! grep -qvE '^crates/[a-z]+/(src|tests)/' <<< "$rest"; then
-    tests=
-    for crate in $(cut -d/ -f2 <<< "$rest" | sort -u); do tests+="${tests:+ + }rdeps(=$crate)"; done
+    tests=$(cut -d/ -f2 <<< "$rest" | sort -u | sed 's/.*/rdeps(=&)/' | paste -sd+ | sed 's/+/ + /g')
   fi
 fi
 printf 'app=%s\nserver=%s\nphone=%s\ntests=%s\n' "$app" "$server" "$phone" "$tests"

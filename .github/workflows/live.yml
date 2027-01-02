@@ -1,0 +1,79 @@
+name: live
+
+# Coolify puts main on the server people use and tells GitHub when it is done. This asks that server
+# whether it is well and runs what it should. Once it runs a version that was never released, that
+# version is tagged and released: the apps of a version need its server. So a release is a merged
+# pull request named "chore: version 1.2.3" that raises the version; its text becomes the release notes.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: The live server
+    if: ${{ startsWith(github.event.deployment.environment, 'loomis:main') && contains(fromJSON('["success", "failure", "error"]'), github.event.deployment_status.state) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: The deployment went well
+        env:
+          STATE: ${{ github.event.deployment_status.state }}
+        run: |
+          [ "$STATE" = success ] || { echo "::error::Coolify could not put this on the server; the one before goes on running"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: It is well and runs this version
+        id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          server=$(grep -oE 'https://loomis\.[a-z0-9.-]+' crates/client/src/http.rs | head -1)
+          for _ in $(seq 20); do
+            health=$(curl -fsS --max-time 10 "$server/healthz" || true)
+            runs=$(curl -fsS --max-time 10 "$server/version" | tr -d '"' || true)
+            if [ "$health" = ok ] && [ "$runs" = "$version" ]; then
+              echo "The server is well and runs $version"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The server says \"$health\" and version \"$runs\", not $version"
+          exit 1
+
+  release:
+    name: Release a new version
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' | sed 's#^refs/tags/v##')
+          if grep -qxF "$VERSION" <<< "$tags"; then
+            echo "$VERSION is released already"
+            exit 0
+          fi
+          if [ "$(printf '%s\n%s\n' "$tags" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "::error::$VERSION is older than what was released"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" --silent
+          # A tag that a workflow makes starts no other, so this one is started by name.
+          gh workflow run release.yml --ref "v$VERSION"
+          echo "::notice::Release of $VERSION started"
