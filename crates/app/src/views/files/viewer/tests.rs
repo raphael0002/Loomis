@@ -12,6 +12,7 @@ fn item(mime: &str, bytes: u64) -> Item {
         home: Home::Chat(domain::MessageId::from_uuid(uuid::Uuid::nil())),
         by: None,
         at_ms: None,
+        voice: None,
     }
 }
 
