@@ -151,7 +151,14 @@ jobs:
             cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
           cargo sqlx database setup --source migrations
           (cd crates/server && SQLX_OFFLINE=false cargo sqlx prepare)
-          diff -r .sqlx crates/server/.sqlx || { echo "::error::Run cargo sqlx prepare --workspace"; exit 1; }
+          # Which columns can be empty is a guess from the plan of the query, and that changes with what
+          # is in the database. The line above has just compiled the server with the guesses of this one.
+          for folder in .sqlx crates/server/.sqlx; do
+            (cd "$folder" && for file in *.json; do jq -cS --arg file "$file" '[$file, del(.describe.nullable)]' "$file"; done) \
+              > "$RUNNER_TEMP/${folder//\//-}.txt"
+          done
+          diff "$RUNNER_TEMP/.sqlx.txt" "$RUNNER_TEMP/crates-server-.sqlx.txt" ||
+            { echo "::error::Run cargo sqlx prepare --workspace"; exit 1; }
 
   server-tests:
     name: Server and core (tests)
