@@ -27,15 +27,31 @@ env:
   SIM_SEEDS: 100
 
 jobs:
-  guard:
-    name: Paths, secrets and workflows
+  changed:
+    name: What changed
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
       app: ${{ steps.changed.outputs.app }}
       server: ${{ steps.changed.outputs.server }}
       phone: ${{ steps.changed.outputs.phone }}
       tests: ${{ steps.changed.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge and its two parents.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: What changed
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash .github/changed.sh "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
+  guard:
+    name: Paths, secrets and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +74,7 @@ jobs:
             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts=HEAD .
+          "$RUNNER_TEMP/gitleaks" git --verbose --no-banner --redact --log-opts=HEAD .
       - name: Shell scripts
         run: shellcheck .github/*.sh deploy/*.sh installer/*.sh installer/macos/*.sh
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
@@ -81,15 +97,9 @@ jobs:
             echo "::error::Remove TODO markers"
             exit 1
           fi
-      - name: What changed
-        id: changed
-        env:
-          EVENT: ${{ github.event_name }}
-        run: bash .github/changed.sh "$EVENT" | tee -a "$GITHUB_OUTPUT"
 
   deps:
     name: Format and dependencies
-    needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -112,8 +122,8 @@ jobs:
 
   server-lint:
     name: Server (clippy, SQL)
-    needs: guard
-    if: ${{ needs.guard.outputs.server == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -145,8 +155,8 @@ jobs:
 
   server-tests:
     name: Server and core (tests)
-    needs: guard
-    if: ${{ needs.guard.outputs.server == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -170,14 +180,14 @@ jobs:
       - name: Tests
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-          ONLY: ${{ needs.guard.outputs.tests }}
+          ONLY: ${{ needs.changed.outputs.tests }}
         run: cargo nextest run --profile ci --locked -p server -p client -p mobile -p protocol -p domain -E "$ONLY"
       - run: cargo test --doc --locked -p server -p client -p mobile -p protocol -p domain
 
   image:
     name: Server image (ARM64, as the host builds it)
-    needs: guard
-    if: ${{ needs.guard.outputs.server == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.server == 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -201,8 +211,8 @@ jobs:
 
   windows:
     name: Windows app (clippy, build)
-    needs: guard
-    if: ${{ needs.guard.outputs.app == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     # The release optimizes across all crates, which takes most of its time and finds no mistakes.
@@ -228,8 +238,8 @@ jobs:
 
   windows-tests:
     name: Windows app (tests)
-    needs: guard
-    if: ${{ needs.guard.outputs.app == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -265,8 +275,8 @@ jobs:
 
   macos:
     name: macOS app (clippy, build, Intel check)
-    needs: guard
-    if: ${{ needs.guard.outputs.app == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.app == 'true' }}
     runs-on: macos-26
     timeout-minutes: 45
     env:
@@ -292,8 +302,8 @@ jobs:
 
   phone:
     name: Phone app (tests)
-    needs: guard
-    if: ${{ needs.guard.outputs.phone == 'true' }}
+    needs: changed
+    if: ${{ needs.changed.outputs.phone == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -309,7 +319,6 @@ jobs:
   # Ships nothing by itself: deploy.yml takes it, once there is a host for it.
   linux-arm64:
     name: Server for a host of our own
-    needs: guard
     if: ${{ github.event_name == 'push' && vars.DEPLOY_HOST != '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -330,7 +339,7 @@ jobs:
   # stopped is not.
   all:
     name: All checks
-    needs: [guard, deps, server-lint, server-tests, image, windows, windows-tests, macos, phone, linux-arm64]
+    needs: [changed, guard, deps, server-lint, server-tests, image, windows, windows-tests, macos, phone, linux-arm64]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -339,4 +348,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$RESULTS"
-          jq -e '.guard.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" > /dev/null
+          jq -e '.changed.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" > /dev/null
